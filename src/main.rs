@@ -7,9 +7,11 @@ use hrust::vm::Limits;
 const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 
 usage:
-  hrust run FILE.hrs [--fuel N] [--mem SIZE]
+  hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]
   hrust check FILE.hrs
-  hrust repl [--fuel N] [--mem SIZE]
+  hrust repl [--fuel N] [--mem-limit SIZE]
+
+limits: --fuel N (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
 ";
 
 fn parse_size(s: &str) -> Option<u64> {
@@ -32,7 +34,7 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
                 l.fuel = args.get(i + 1).and_then(|s| parse_size(s)).ok_or("--fuel needs a number")?;
                 i += 2;
             }
-            "--mem" => {
+            "--mem" | "--mem-limit" => {
                 l.mem = args.get(i + 1).and_then(|s| parse_size(s)).ok_or("--mem needs a size")?;
                 i += 2;
             }
@@ -216,10 +218,7 @@ fn repl(limits: Limits) -> i32 {
             stmts = cand_stmts;
             if show.is_some() {
                 // the shown value is not part of the session output
-                shown = before;
-                let last = String::from_utf8_lossy(&out.stdout).into_owned();
-                let _ = last;
-                shown = out.stdout.len() - (out.stdout.len() - before).min(out.stdout.len());
+                let _ = before;
                 shown = recompute_shown(&items, &stmts, &limits);
             }
         } else {

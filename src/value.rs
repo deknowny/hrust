@@ -153,6 +153,9 @@ impl HMap {
     pub fn len(&self) -> usize {
         self.index.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
     pub fn get(&self, k: &Value) -> Option<&Value> {
         self.index.get(k).and_then(|&i| self.entries[i].as_ref().map(|e| &e.1))
     }
@@ -272,8 +275,9 @@ pub struct Place {
 
 // ------------------------------------------------------------------ values
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum Value {
+    #[default]
     Unit,
     Bool(bool),
     Int(i64),
@@ -294,12 +298,6 @@ pub enum Value {
     Closure(Rc<Closure>),
     Ref(Rc<Place>),
     Iter(Rc<RefCell<IterObj>>),
-}
-
-impl Default for Value {
-    fn default() -> Value {
-        Value::Unit
-    }
 }
 
 impl Value {

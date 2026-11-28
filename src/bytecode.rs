@@ -1,6 +1,6 @@
 //! Register bytecode: typed opcodes, functions, program.
 
-use crate::ast::{FmtSpec, Count};
+use crate::ast::{Count, FmtSpec};
 use crate::check::AdtDef;
 use crate::diag::Pos;
 use crate::types::{FloatTy, IntTy, Ty};
@@ -144,7 +144,16 @@ impl Op {
         match *self {
             Fuel(_) | Jmp(_) | Unreachable => 0,
             Const(d, _) | Int(d, _) | Unit(d) | Variant(d, _) | FuncRef(d, _) => m(&[d]),
-            Move(a, b) | Take(a, b) | Load(a, b) | FNeg(a, b) | Not(a, b) | ProjDeref(a, b) | Tag(a, b) | Len(a, b) | RefLocal(a, b) | StoreRef(a, b) => m(&[a, b]),
+            Move(a, b)
+            | Take(a, b)
+            | Load(a, b)
+            | FNeg(a, b)
+            | Not(a, b)
+            | ProjDeref(a, b)
+            | Tag(a, b)
+            | Len(a, b)
+            | RefLocal(a, b)
+            | StoreRef(a, b) => m(&[a, b]),
             INeg(_, a, b) | INot(_, a, b) | Cast(_, _, a, b) => m(&[a, b]),
             IBin(_, _, d, a, b) | FBin(_, _, d, a, b) | ICmp(_, _, d, a, b) => m(&[d, a, b]),
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
@@ -153,7 +162,9 @@ impl Op {
             CallValue(f, a, n, d) => m(&[f, d]).max(a + n),
             Native(_, a, n, d, _) => m(&[d]).max(a + n),
             MakeTuple(d, b, n) | MakeVec(d, b, n) | MakeEnum(d, _, b, n) | MakeClosure(d, _, b, n, _) => m(&[d]).max(b + n),
-            Field(d, s, _) | Proj(d, s, _) | IsTag(d, s, _) | ProjIndex(d, s, _, _) | ProjSlice(d, s, _, _) | RefField(d, s, _) => m(&[d, s]),
+            Field(d, s, _) | Proj(d, s, _) | IsTag(d, s, _) | ProjIndex(d, s, _, _) | ProjSlice(d, s, _, _) | RefField(d, s, _) => {
+                m(&[d, s])
+            }
             Format(d, _, a) => m(&[d, a]),
             IntoIter(d, s, _) => m(&[d, s]),
             IterNext(d, s, _) => m(&[d, s]),

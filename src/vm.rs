@@ -82,7 +82,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { fuel: 10_000_000_000, mem: 1 << 30 }
+        Limits { fuel: 1_000_000_000, mem: 256 << 20 }
     }
 }
 
@@ -148,7 +148,11 @@ pub fn int_bin(op: IntOp, t: IntTy, a: i64, b: i64) -> VResult<i64> {
         IntOp::Shl | IntOp::Shr => {
             // b is the raw shift amount (already canonical for its own type)
             if b < 0 || b >= t.bits() as i64 {
-                return Err(Trap::panic(if op == IntOp::Shl { "attempt to shift left with overflow" } else { "attempt to shift right with overflow" }));
+                return Err(Trap::panic(if op == IntOp::Shl {
+                    "attempt to shift left with overflow"
+                } else {
+                    "attempt to shift right with overflow"
+                }));
             }
             if op == IntOp::Shl {
                 wrap(t, ((a as u64 as u128) << b) as i128)
@@ -203,7 +207,17 @@ pub fn type_err(what: &str, v: &Value) -> Trap {
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, limits: &Limits, out: Sink) -> Vm<'p> {
         mem_reset(limits.mem);
-        Vm { prog, stack: Vec::new(), frames: Vec::new(), fuel: limits.fuel, out, err_out: Vec::new(), capture_err: false, native_ret: Value::Unit, native_depth: 0 }
+        Vm {
+            prog,
+            stack: Vec::new(),
+            frames: Vec::new(),
+            fuel: limits.fuel,
+            out,
+            err_out: Vec::new(),
+            capture_err: false,
+            native_ret: Value::Unit,
+            native_depth: 0,
+        }
     }
 
     pub fn write_out(&mut self, s: &str, err: bool) {

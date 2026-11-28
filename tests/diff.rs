@@ -34,7 +34,8 @@ fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
     let rs = out_dir.join(format!("{}.rs", name));
     std::fs::copy(src, &rs).map_err(|e| e.to_string())?;
     let exe = out_dir.join(&name);
-    let c = Command::new("rustc").args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&rs).output().map_err(|e| format!("rustc: {}", e))?;
+    let c =
+        Command::new("rustc").args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&rs).output().map_err(|e| format!("rustc: {}", e))?;
     if !c.status.success() {
         return Err(format!("rustc rejected {}:\n{}", src.display(), String::from_utf8_lossy(&c.stderr)));
     }
@@ -59,7 +60,11 @@ fn run_hrust(src: &Path) -> Result<Run, String> {
 
 fn programs() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
-    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map(|e| e == "hrs").unwrap_or(false)).collect();
+    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().map(|e| e == "hrs").unwrap_or(false))
+        .collect();
     v.sort();
     if let Ok(only) = std::env::var("HRUST_ONLY") {
         v.retain(|p| p.to_string_lossy().contains(&only));

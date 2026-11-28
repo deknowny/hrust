@@ -1,0 +1,7 @@
+fn down(n: u64) -> u64 {
+    down(n + 1) + 1
+}
+
+fn main() {
+    println!("{}", down(0));
+}

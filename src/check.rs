@@ -119,8 +119,15 @@ pub enum Res {
     StructCtor(AdtId),
     Native(String, Aux),
     NumConst(ConstVal),
-    Method { target: MethodTarget, self_kind: SelfKind, recv_iter: bool },
-    Try { option: bool, conv: Option<FnId> },
+    Method {
+        target: MethodTarget,
+        self_kind: SelfKind,
+        recv_iter: bool,
+    },
+    Try {
+        option: bool,
+        conv: Option<FnId>,
+    },
     /// user `impl Default` or derive(Default) or builtin default of the type
     Default(Ty),
 }
@@ -223,6 +230,9 @@ pub struct Checker {
 
 type CResult<T> = Result<T, Diag>;
 
+/// (native key, self kind, parameter types, return type, receiver kind)
+type BuiltinMethod = (String, SelfKind, Vec<Ty>, Ty, &'static str);
+
 const STD_ITEMS: &[(&str, &str)] = &[
     ("collections::HashMap", "HashMap"),
     ("collections::HashSet", "HashSet"),
@@ -284,9 +294,42 @@ const STD_ITEMS: &[(&str, &str)] = &[
 ];
 
 const PRELUDE: &[&str] = &[
-    "Vec", "String", "Option", "Some", "None", "Result", "Ok", "Err", "Box", "Default", "From", "Into", "ToString", "Iterator",
-    "IntoIterator", "Clone", "Copy", "PartialEq", "Eq", "PartialOrd", "Ord", "drop", "FromIterator", "DoubleEndedIterator",
-    "ExactSizeIterator", "Extend", "TryFrom", "TryInto", "AsRef", "Send", "Sync", "Sized", "Fn", "FnMut", "FnOnce", "Hash",
+    "Vec",
+    "String",
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "Box",
+    "Default",
+    "From",
+    "Into",
+    "ToString",
+    "Iterator",
+    "IntoIterator",
+    "Clone",
+    "Copy",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "drop",
+    "FromIterator",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Extend",
+    "TryFrom",
+    "TryInto",
+    "AsRef",
+    "Send",
+    "Sync",
+    "Sized",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "Hash",
 ];
 
 fn int_lit_fits(v: u128, neg: bool, t: IntTy) -> bool {
@@ -294,6 +337,12 @@ fn int_lit_fits(v: u128, neg: bool, t: IntTy) -> bool {
         (v as i128).checked_neg().map(|n| n >= t.min()).unwrap_or(false) || (t.signed() && v as i128 == -t.min())
     } else {
         (v as i128) <= t.max()
+    }
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -478,11 +527,15 @@ impl Checker {
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify_inner(x, y),
             (Ty::Array(x, _), Ty::App(Con::Slice, ys)) | (Ty::App(Con::Slice, ys), Ty::Array(x, _)) => self.unify_inner(x, &ys[0]),
             (Ty::Array(x, _), Ty::App(Con::Vec, ys)) | (Ty::App(Con::Vec, ys), Ty::Array(x, _)) => self.unify_inner(x, &ys[0]),
-            (Ty::App(Con::Vec, xs), Ty::App(Con::Slice, ys)) | (Ty::App(Con::Slice, xs), Ty::App(Con::Vec, ys)) => self.unify_inner(&xs[0], &ys[0]),
+            (Ty::App(Con::Vec, xs), Ty::App(Con::Slice, ys)) | (Ty::App(Con::Slice, xs), Ty::App(Con::Vec, ys)) => {
+                self.unify_inner(&xs[0], &ys[0])
+            }
             (Ty::App(Con::Range, xs), Ty::App(Con::RangeInclusive, ys)) | (Ty::App(Con::RangeInclusive, xs), Ty::App(Con::Range, ys)) => {
                 self.unify_inner(&xs[0], &ys[0])
             }
-            (Ty::App(c1, xs), Ty::App(c2, ys)) => c1 == c2 && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(p, q)| self.unify_inner(p, q)),
+            (Ty::App(c1, xs), Ty::App(c2, ys)) => {
+                c1 == c2 && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(p, q)| self.unify_inner(p, q))
+            }
             (Ty::Adt(x), Ty::Adt(y)) => x == y,
             (Ty::Fn(p1, r1), Ty::Fn(p2, r2)) => {
                 p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(p, q)| self.unify_inner(p, q)) && self.unify_inner(r1, r2)
@@ -510,7 +563,9 @@ impl Checker {
             (Ty::Array(x, _), Ty::Array(y, _)) => self.can_unify(x, y),
             (Ty::App(c1, xs), Ty::App(c2, ys)) => {
                 let slice_like = |c: &Con| matches!(c, Con::Vec | Con::Slice);
-                (c1 == c2 || (slice_like(c1) && slice_like(c2))) && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(p, q)| self.can_unify(p, q))
+                (c1 == c2 || (slice_like(c1) && slice_like(c2)))
+                    && xs.len() == ys.len()
+                    && xs.iter().zip(ys.iter()).all(|(p, q)| self.can_unify(p, q))
             }
             (Ty::Adt(x), Ty::Adt(y)) => x == y,
             (Ty::Fn(p1, _), Ty::Fn(p2, _)) => p1.len() == p2.len(),
@@ -678,7 +733,7 @@ impl Checker {
             self.t.res.insert(k, r2);
         }
         for f in self.fns.iter_mut() {
-            f.params = f.params.iter().map(|p| strip_all(p)).collect();
+            f.params = f.params.iter().map(strip_all).collect();
             f.ret = strip_all(&f.ret);
         }
         for a in self.adts.iter_mut() {
@@ -703,7 +758,11 @@ impl Checker {
                 match STD_ITEMS.iter().find(|(p, _)| *p == rest) {
                     Some((_, canon)) => match alias {
                         Some(a) => {
-                            let imp = if let Some(m) = canon.strip_prefix("mod:") { Import::Module(m.to_string()) } else { Import::Std(canon.to_string()) };
+                            let imp = if let Some(m) = canon.strip_prefix("mod:") {
+                                Import::Module(m.to_string())
+                            } else {
+                                Import::Std(canon.to_string())
+                            };
                             self.imports.insert(a.clone(), imp);
                         }
                         None => {
@@ -719,15 +778,30 @@ impl Checker {
                         }
                     },
                     None => {
-                        if rest.starts_with("io") || rest.starts_with("fs") || rest.starts_with("env") || rest.starts_with("process") || rest.starts_with("thread") || rest.starts_with("time") || rest.starts_with("net") {
-                            return Err(Diag::new("H010", format!("`std::{}` is not available in hrust v0 (no I/O, time or processes)", rest), pos));
+                        if rest.starts_with("io")
+                            || rest.starts_with("fs")
+                            || rest.starts_with("env")
+                            || rest.starts_with("process")
+                            || rest.starts_with("thread")
+                            || rest.starts_with("time")
+                            || rest.starts_with("net")
+                        {
+                            return Err(Diag::new(
+                                "H010",
+                                format!("`std::{}` is not available in hrust v0 (no I/O, time or processes)", rest),
+                                pos,
+                            ));
                         }
                         return Err(Diag::new("H010", format!("`std::{}` is not supported in v0", rest), pos));
                     }
                 }
                 continue;
             }
-            let (first, rest) = if first == "crate" || first == "self" { (path.get(1).map(|s| s.as_str()).unwrap_or(""), &path[2.min(path.len())..]) } else { (first, &path[1..]) };
+            let (first, rest) = if first == "crate" || first == "self" {
+                (path.get(1).map(|s| s.as_str()).unwrap_or(""), &path[2.min(path.len())..])
+            } else {
+                (first, &path[1..])
+            };
             if let Some(&adt) = self.adt_by_name.get(first) {
                 if rest.is_empty() {
                     if let Some(a) = alias {
@@ -961,7 +1035,11 @@ impl Checker {
             return Ok((0..n).map(|_| self.fresh()).collect());
         }
         if seg.generics.len() != n {
-            return Err(Diag::new("H004", format!("`{}` takes {} generic arguments but {} were supplied", seg.name, n, seg.generics.len()), seg.pos));
+            return Err(Diag::new(
+                "H004",
+                format!("`{}` takes {} generic arguments but {} were supplied", seg.name, n, seg.generics.len()),
+                seg.pos,
+            ));
         }
         seg.generics.iter().map(|g| self.ty_of_env(g, env)).collect()
     }
@@ -1027,9 +1105,14 @@ impl Checker {
         let c = match canon.as_deref() {
             Some(c) => c.to_string(),
             None => {
-                let known = ["HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Ordering", "ParseIntError", "ParseFloatError", "Formatter"];
+                let known =
+                    ["HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Ordering", "ParseIntError", "ParseFloatError", "Formatter"];
                 if names.len() == 1 && known.contains(&names[0]) {
-                    return Err(Diag::new("H012", format!("cannot find type `{}` in this scope (add `use std::...::{};`)", names[0], names[0]), p.pos));
+                    return Err(Diag::new(
+                        "H012",
+                        format!("cannot find type `{}` in this scope (add `use std::...::{};`)", names[0], names[0]),
+                        p.pos,
+                    ));
                 }
                 return Err(Diag::new("H002", format!("cannot find type `{}` in this scope", names.join("::")), p.pos));
             }
@@ -1133,7 +1216,8 @@ impl Checker {
         let mut pats = Vec::new();
         let mut pi = 0;
         if let Some((_, m)) = f.decl.self_param {
-            let pat = Pat { id: 0, pos: f.decl.pos, kind: PatKind::Ident { name: "self".into(), mutable: m, by_ref: ByRef::No, sub: None } };
+            let pat =
+                Pat { id: 0, pos: f.decl.pos, kind: PatKind::Ident { name: "self".into(), mutable: m, by_ref: ByRef::No, sub: None } };
             let lid = self.new_local("self", f.params[0].clone(), m);
             self.t.locals[lid as usize].owned = !matches!(f.params[0], Ty::Ref(..));
             self.t.binds.insert(u32::MAX - id, lid);
@@ -1359,7 +1443,9 @@ impl Checker {
                         self.unify(expected, &Ty::Tuple(ts.clone()), p.pos)?;
                         ts
                     }
-                    _ => return Err(Diag::new("H003", format!("mismatched types: expected `{}`, found tuple", self.show(expected)), p.pos)),
+                    _ => {
+                        return Err(Diag::new("H003", format!("mismatched types: expected `{}`, found tuple", self.show(expected)), p.pos))
+                    }
                 };
                 self.check_seq_pats(ps, &elems, p.pos, irrefutable)
             }
@@ -1422,7 +1508,13 @@ impl Checker {
                 let names = path.names();
                 let r = match self.resolve_pat_path(&names, p.pos)? {
                     Some(r) => r,
-                    None => return Err(Diag::new("H002", format!("cannot find unit variant, struct or constant `{}`", names.join("::")), p.pos)),
+                    None => {
+                        return Err(Diag::new(
+                            "H002",
+                            format!("cannot find unit variant, struct or constant `{}`", names.join("::")),
+                            p.pos,
+                        ))
+                    }
                 };
                 let vt = self.variant_value_ty(&r, p.pos)?;
                 self.unify(expected, &vt, p.pos)?;
@@ -1469,7 +1561,11 @@ impl Checker {
         match rest {
             None => {
                 if ps.len() != elems.len() {
-                    return Err(Diag::new("H004", format!("this pattern has {} fields, but the corresponding type has {} fields", ps.len(), elems.len()), pos));
+                    return Err(Diag::new(
+                        "H004",
+                        format!("this pattern has {} fields, but the corresponding type has {} fields", ps.len(), elems.len()),
+                        pos,
+                    ));
                 }
                 for (sp, t) in ps.iter().zip(elems.iter()) {
                     self.check_pat(sp, t, irrefutable)?;
@@ -1701,7 +1797,9 @@ impl Checker {
 
     fn variant_field_names(&self, r: &Res) -> Vec<String> {
         match r {
-            Res::Variant(VariantRef::Adt(a, i)) => self.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.0.clone()).collect(),
+            Res::Variant(VariantRef::Adt(a, i)) => {
+                self.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.0.clone()).collect()
+            }
             Res::StructCtor(a) => self.adts[*a as usize].variants[0].fields.iter().map(|f| f.0.clone()).collect(),
             _ => vec![],
         }
@@ -1715,13 +1813,6 @@ impl Checker {
         Ok(t)
     }
 
-    fn expect_unify(&mut self, expected: Option<&Ty>, t: &Ty, pos: Pos) -> CResult<()> {
-        if let Some(x) = expected {
-            self.unify(x, t, pos)?;
-        }
-        Ok(())
-    }
-
     fn check_expr_inner(&mut self, e: &Expr, expected: Option<&Ty>) -> CResult<Ty> {
         match &e.kind {
             ExprKind::Lit(l) => Ok(match l {
@@ -1729,7 +1820,9 @@ impl Checker {
                     let t = match s.as_deref() {
                         None => match expected.map(|x| self.resolve(x)) {
                             Some(Ty::Int(i)) => Ty::Int(i),
-                            Some(Ty::Float(_)) => return Err(Diag::new("H003", "mismatched types: expected float, found integer (write `1.0`)", e.pos)),
+                            Some(Ty::Float(_)) => {
+                                return Err(Diag::new("H003", "mismatched types: expected float, found integer (write `1.0`)", e.pos))
+                            }
                             _ => self.fresh_int(),
                         },
                         Some("f64") => Ty::Float(FloatTy::F64),
@@ -1761,7 +1854,9 @@ impl Checker {
                     if let ExprKind::Lit(Lit::Int(v, _)) = &x.kind {
                         let t = self.check_expr(x, expected)?;
                         // replace pending literal check with negative one
-                        if let Some(Pending::IntLit(_, _, neg, _)) = self.pending.iter_mut().rev().find(|p| matches!(p, Pending::IntLit(_, vv, _, _) if vv == v)) {
+                        if let Some(Pending::IntLit(_, _, neg, _)) =
+                            self.pending.iter_mut().rev().find(|p| matches!(p, Pending::IntLit(_, vv, _, _) if vv == v))
+                        {
                             *neg = true;
                         }
                         return Ok(t);
@@ -1769,7 +1864,9 @@ impl Checker {
                     let t = self.check_expr(x, expected)?;
                     let rt = self.resolve(&t);
                     match rt {
-                        Ty::Int(i) if !i.signed() => Err(Diag::new("H006", format!("cannot apply unary operator `-` to type `{}`", i.name()), e.pos)),
+                        Ty::Int(i) if !i.signed() => {
+                            Err(Diag::new("H006", format!("cannot apply unary operator `-` to type `{}`", i.name()), e.pos))
+                        }
                         Ty::Int(_) | Ty::Float(_) | Ty::Var(_) => Ok(strip_top(&t)),
                         _ => Err(Diag::new("H006", format!("cannot apply unary operator `-` to type `{}`", self.show(&t)), e.pos)),
                     }
@@ -1825,14 +1922,20 @@ impl Checker {
                         _ => matches!(k, Ty::Int(_) | Ty::Float(_) | Ty::Var(_)),
                     };
                     if !ok {
-                        return Err(Diag::new("H006", format!("binary assignment operation cannot be applied to type `{}`", self.show(&lt)), e.pos));
+                        return Err(Diag::new(
+                            "H006",
+                            format!("binary assignment operation cannot be applied to type `{}`", self.show(&lt)),
+                            e.pos,
+                        ));
                     }
                 }
                 self.check_place_mut_assign(l)?;
                 Ok(Ty::unit())
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
-            ExprKind::MethodCall { recv, name, name_pos, generics, args } => self.check_method_call(e, recv, name, *name_pos, generics, args, expected),
+            ExprKind::MethodCall { recv, name, name_pos, generics, args } => {
+                self.check_method_call(e, recv, name, *name_pos, generics, args, expected)
+            }
             ExprKind::Field(x, name) => {
                 let t = self.check_expr(x, None)?;
                 let rt = self.resolve(&t);
@@ -1848,7 +1951,11 @@ impl Checker {
                         }
                     }
                     Ty::App(Con::Range, a) | Ty::App(Con::RangeInclusive, a) if name == "start" || name == "end" => Ok(a[0].clone()),
-                    Ty::Var(_) => Err(Diag::new("H005", format!("type annotations needed: cannot access field `{}` of a value of unknown type", name), e.pos)),
+                    Ty::Var(_) => Err(Diag::new(
+                        "H005",
+                        format!("type annotations needed: cannot access field `{}` of a value of unknown type", name),
+                        e.pos,
+                    )),
                     _ => Err(Diag::new("H002", format!("no field `{}` on type `{}`", name, self.show(&t)), e.pos)),
                 }
             }
@@ -1887,7 +1994,11 @@ impl Checker {
                     }
                     Ty::Str | Ty::App(Con::String, _) => {
                         if !is_range {
-                            return Err(Diag::new("H006", "the type `str` cannot be indexed by an integer (use `.chars()` or a range)", e.pos));
+                            return Err(Diag::new(
+                                "H006",
+                                "the type `str` cannot be indexed by an integer (use `.chars()` or a range)",
+                                e.pos,
+                            ));
                         }
                         self.check_index_arg(idx, true)?;
                         Ok(Ty::Str)
@@ -2032,7 +2143,12 @@ impl Checker {
                     Some(t) => t.clone(),
                     None => self.fresh(),
                 };
-                self.loops.push(LoopCx { label: label.clone(), ty: Some(lt.clone()), has_break: false, closure_depth: self.closures.len() });
+                self.loops.push(LoopCx {
+                    label: label.clone(),
+                    ty: Some(lt.clone()),
+                    has_break: false,
+                    closure_depth: self.closures.len(),
+                });
                 let bt = self.check_block(body, Some(&Ty::unit()))?;
                 let cx = self.loops.pop().unwrap();
                 if !matches!(self.resolve(&bt), Ty::Never) {
@@ -2108,7 +2224,9 @@ impl Checker {
                 match self.resolve(&t) {
                     Ty::App(Con::Option, a) => {
                         let inner = self.fresh();
-                        self.unify(&rt, &Ty::option(inner), e.pos).map_err(|_| Diag::new("H008", "the `?` operator can only be used on `Option`s in a function that returns `Option`", e.pos))?;
+                        self.unify(&rt, &Ty::option(inner), e.pos).map_err(|_| {
+                            Diag::new("H008", "the `?` operator can only be used on `Option`s in a function that returns `Option`", e.pos)
+                        })?;
                         self.t.res.insert(e.id, Res::Try { option: true, conv: None });
                         Ok(a[0].clone())
                     }
@@ -2131,13 +2249,21 @@ impl Checker {
                                         None => {
                                             return Err(Diag::new(
                                                 "H006",
-                                                format!("`?` couldn't convert the error to `{}` (no `impl From<{}>`)", self.show(&e2), self.show(&a[1])),
+                                                format!(
+                                                    "`?` couldn't convert the error to `{}` (no `impl From<{}>`)",
+                                                    self.show(&e2),
+                                                    self.show(&a[1])
+                                                ),
                                                 e.pos,
                                             ))
                                         }
                                     }
                                 } else {
-                                    return Err(Diag::new("H006", format!("`?` couldn't convert the error `{}` to `{}`", self.show(&a[1]), self.show(&e2)), e.pos));
+                                    return Err(Diag::new(
+                                        "H006",
+                                        format!("`?` couldn't convert the error `{}` to `{}`", self.show(&a[1]), self.show(&e2)),
+                                        e.pos,
+                                    ));
                                 }
                             }
                             Ty::Var(_) => {
@@ -2145,13 +2271,23 @@ impl Checker {
                                 self.unify(&rt, &Ty::result(ok, a[1].clone()), e.pos)?;
                                 None
                             }
-                            _ => return Err(Diag::new("H008", "the `?` operator can only be used on `Result`s in a function that returns `Result`", e.pos)),
+                            _ => {
+                                return Err(Diag::new(
+                                    "H008",
+                                    "the `?` operator can only be used on `Result`s in a function that returns `Result`",
+                                    e.pos,
+                                ))
+                            }
                         };
                         self.t.res.insert(e.id, Res::Try { option: false, conv });
                         Ok(a[0].clone())
                     }
                     Ty::Var(_) => Err(Diag::new("H005", "type annotations needed for `?`", e.pos)),
-                    _ => Err(Diag::new("H006", format!("the `?` operator can only be applied to values of type `Option` or `Result`, found `{}`", self.show(&t)), e.pos)),
+                    _ => Err(Diag::new(
+                        "H006",
+                        format!("the `?` operator can only be applied to values of type `Option` or `Result`, found `{}`", self.show(&t)),
+                        e.pos,
+                    )),
                 }
             }
             ExprKind::Closure { params, ret, body, is_move } => {
@@ -2194,7 +2330,9 @@ impl Checker {
                 self.unify(&rt, &bt, body.pos)?;
                 self.scopes.pop();
                 let cx = self.closures.pop().unwrap();
-                self.t.closures.insert(cx.id, ClosureInfo { captures: cx.captures, is_move: *is_move, params: pts.clone(), ret: rt.clone() });
+                self.t
+                    .closures
+                    .insert(cx.id, ClosureInfo { captures: cx.captures, is_move: *is_move, params: pts.clone(), ret: rt.clone() });
                 Ok(Ty::Fn(pts, Box::new(rt)))
             }
             ExprKind::Cast(x, te) => {
@@ -2216,7 +2354,9 @@ impl Checker {
                     return Err(Diag::new("H010", format!("non-primitive cast to `{}`", self.show(&target)), e.pos));
                 }
                 let ok = match (&src, &tr) {
-                    (Ty::Int(_), Ty::Int(_)) | (Ty::Int(_), Ty::Float(_)) | (Ty::Float(_), Ty::Int(_)) | (Ty::Float(_), Ty::Float(_)) => true,
+                    (Ty::Int(_), Ty::Int(_)) | (Ty::Int(_), Ty::Float(_)) | (Ty::Float(_), Ty::Int(_)) | (Ty::Float(_), Ty::Float(_)) => {
+                        true
+                    }
                     (Ty::Var(_), Ty::Int(_)) | (Ty::Var(_), Ty::Float(_)) => true,
                     (Ty::Char, Ty::Int(_)) | (Ty::Bool, Ty::Int(_)) => true,
                     (Ty::Int(IntTy::U8), Ty::Char) => true,
@@ -2436,7 +2576,9 @@ impl Checker {
                     self.note_capture(lid, true);
                 }
             }
-            ExprKind::Field(b, _) | ExprKind::TupleField(b, _) | ExprKind::Index(b, _, _) | ExprKind::Unary(UnOp::Deref, b) => self.mark_captured_mut(b),
+            ExprKind::Field(b, _) | ExprKind::TupleField(b, _) | ExprKind::Index(b, _, _) | ExprKind::Unary(UnOp::Deref, b) => {
+                self.mark_captured_mut(b)
+            }
             _ => {}
         }
     }
@@ -2469,7 +2611,9 @@ impl Checker {
                     return Ok(match v.kind {
                         FieldsKind::Unit => Ty::Adt(*a),
                         FieldsKind::Tuple => Ty::Fn(v.fields.iter().map(|f| f.1.clone()).collect(), Box::new(Ty::Adt(*a))),
-                        FieldsKind::Named => return Err(Diag::new("H002", format!("expected value, found struct variant `{}`", names.join("::")), e.pos)),
+                        FieldsKind::Named => {
+                            return Err(Diag::new("H002", format!("expected value, found struct variant `{}`", names.join("::")), e.pos))
+                        }
                     });
                 }
                 Res::Variant(VariantRef::Builtin(c, i)) => {
@@ -2506,7 +2650,9 @@ impl Checker {
                     return Ok(match v.kind {
                         FieldsKind::Unit => Ty::Adt(*a),
                         FieldsKind::Tuple => Ty::Fn(v.fields.iter().map(|f| f.1.clone()).collect(), Box::new(Ty::Adt(*a))),
-                        FieldsKind::Named => return Err(Diag::new("H002", format!("expected value, found struct `{}`", names.join("::")), e.pos)),
+                        FieldsKind::Named => {
+                            return Err(Diag::new("H002", format!("expected value, found struct `{}`", names.join("::")), e.pos))
+                        }
                     });
                 }
                 Res::Const(c) => {
@@ -2627,7 +2773,18 @@ impl Checker {
 
     fn check_args(&mut self, args: &[Expr], params: &[Ty], pos: Pos, what: &str) -> CResult<()> {
         if args.len() != params.len() {
-            return Err(Diag::new("H004", format!("{} takes {} argument{} but {} {} supplied", what, params.len(), if params.len() == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "was" } else { "were" }), pos));
+            return Err(Diag::new(
+                "H004",
+                format!(
+                    "{} takes {} argument{} but {} {} supplied",
+                    what,
+                    params.len(),
+                    if params.len() == 1 { "" } else { "s" },
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" }
+                ),
+                pos,
+            ));
         }
         for (a, p) in args.iter().zip(params.iter()) {
             let t = self.check_expr(a, Some(p))?;
@@ -2728,7 +2885,11 @@ impl Checker {
             }
             if name == "default" && args.is_empty() {
                 if !self.adts[a as usize].derives.contains("Default") && self.adts[a as usize].default_fn.is_none() {
-                    return Err(Diag::new("H006", format!("the trait `Default` is not implemented for `{}`", self.adts[a as usize].name), pos));
+                    return Err(Diag::new(
+                        "H006",
+                        format!("the trait `Default` is not implemented for `{}`", self.adts[a as usize].name),
+                        pos,
+                    ));
                 }
                 self.t.res.insert(callee.id, Res::Default(Ty::Adt(a)));
                 return Ok(Some(Ty::Adt(a)));
@@ -2743,9 +2904,17 @@ impl Checker {
                         return Ok(Some(Ty::Adt(a)));
                     }
                 }
-                return Err(Diag::new("H006", format!("the trait `From<{}>` is not implemented for `{}`", self.show(&at), self.adts[a as usize].name), pos));
+                return Err(Diag::new(
+                    "H006",
+                    format!("the trait `From<{}>` is not implemented for `{}`", self.show(&at), self.adts[a as usize].name),
+                    pos,
+                ));
             }
-            return Err(Diag::new("H002", format!("no function or associated item named `{}` found for `{}`", name, self.adts[a as usize].name), callee.pos));
+            return Err(Diag::new(
+                "H002",
+                format!("no function or associated item named `{}` found for `{}`", name, self.adts[a as usize].name),
+                callee.pos,
+            ));
         }
         let canon_owner = if owner.is_empty() { None } else { self.canon_path(owner).or_else(|| Some(owner.join("::"))) };
         let full = match &canon_owner {
@@ -2867,7 +3036,13 @@ impl Checker {
                 match self.resolve(&t) {
                     Ty::Str | Ty::App(Con::String, _) => self.native_call(callee, "String::from", Aux::None),
                     Ty::Char => self.native_call(callee, "String::from_char", Aux::None),
-                    _ => return Err(Diag::new("H006", format!("the trait `From<{}>` is not implemented for `String`", self.show(&t)), args[0].pos)),
+                    _ => {
+                        return Err(Diag::new(
+                            "H006",
+                            format!("the trait `From<{}>` is not implemented for `String`", self.show(&t)),
+                            args[0].pos,
+                        ))
+                    }
                 }
                 return Ok(Some(Ty::string()));
             }
@@ -2877,7 +3052,19 @@ impl Checker {
                 self.native_call(callee, "String::from_utf8_lossy", Aux::None);
                 return Ok(Some(Ty::string()));
             }
-            "Vec::from" | "VecDeque::from" | "HashMap::from" | "HashSet::from" | "BTreeMap::from" | "BTreeSet::from" | "Vec::from_iter" | "HashMap::from_iter" | "HashSet::from_iter" | "BTreeMap::from_iter" | "BTreeSet::from_iter" | "VecDeque::from_iter" | "String::from_iter" => {
+            "Vec::from"
+            | "VecDeque::from"
+            | "HashMap::from"
+            | "HashSet::from"
+            | "BTreeMap::from"
+            | "BTreeSet::from"
+            | "Vec::from_iter"
+            | "HashMap::from_iter"
+            | "HashSet::from_iter"
+            | "BTreeMap::from_iter"
+            | "BTreeSet::from_iter"
+            | "VecDeque::from_iter"
+            | "String::from_iter" => {
                 if args.len() != 1 {
                     return Err(Diag::new("H004", "function takes 1 argument", pos));
                 }
@@ -2995,7 +3182,9 @@ impl Checker {
                         self.unify(&recv_t, &at, args[0].pos)?;
                         self.check_args(&args[1..], &params, pos, &format!("`{}`", name))?;
                         let aux = self.aux_for(&recv_t);
-                        self.t.res.insert(callee.id, Res::Method { target: MethodTarget::Native(key, aux), self_kind: sk, recv_iter: false });
+                        self.t
+                            .res
+                            .insert(callee.id, Res::Method { target: MethodTarget::Native(key, aux), self_kind: sk, recv_iter: false });
                         return Ok(Some(ret));
                     }
                 }
@@ -3096,7 +3285,9 @@ impl Checker {
         let ret_te = sig.ret.clone();
         let generics = sig.generics.clone();
         let mut env: HashMap<String, Ty> = bindings.clone();
-        for g in generics.iter().chain(["T", "U", "K", "V", "E", "B", "F", "S", "R"].iter().map(|s| s.to_string()).collect::<Vec<_>>().iter()) {
+        for g in
+            generics.iter().chain(["T", "U", "K", "V", "E", "B", "F", "S", "R"].iter().map(|s| s.to_string()).collect::<Vec<_>>().iter())
+        {
             if !env.contains_key(g) {
                 let v = self.fresh();
                 env.insert(g.clone(), v);
@@ -3117,7 +3308,7 @@ impl Checker {
     }
 
     /// Find a builtin method: (native key, self kind, param types, return type, kind).
-    fn lookup_builtin_method(&mut self, recv: &Ty, name: &str, pos: Pos) -> CResult<Option<(String, SelfKind, Vec<Ty>, Ty, &'static str)>> {
+    fn lookup_builtin_method(&mut self, recv: &Ty, name: &str, pos: Pos) -> CResult<Option<BuiltinMethod>> {
         let kinds = self.kinds_for(recv);
         for (kind, binds) in kinds {
             if let Some(si) = self.sigs.iter().position(|s| s.kind == kind && s.name == name) {
@@ -3132,7 +3323,16 @@ impl Checker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn check_method_call(&mut self, e: &Expr, recv: &Expr, name: &str, name_pos: Pos, generics: &[TypeExpr], args: &[Expr], expected: Option<&Ty>) -> CResult<Ty> {
+    fn check_method_call(
+        &mut self,
+        e: &Expr,
+        recv: &Expr,
+        name: &str,
+        name_pos: Pos,
+        generics: &[TypeExpr],
+        args: &[Expr],
+        expected: Option<&Ty>,
+    ) -> CResult<Ty> {
         let rt = self.check_expr(recv, None)?;
         if has_var(&self.zonk(&rt)) {
             self.process_pending(false)?;
@@ -3141,7 +3341,11 @@ impl Checker {
         let pos = name_pos;
         if let Ty::Var(_) = r {
             if self.var_kind(&r) == Some(VarKind::General) {
-                return Err(Diag::new("H005", format!("type annotations needed: cannot call method `{}` on a value of unknown type", name), recv.pos));
+                return Err(Diag::new(
+                    "H005",
+                    format!("type annotations needed: cannot call method `{}` on a value of unknown type", name),
+                    recv.pos,
+                ));
             }
         }
         // user methods
@@ -3150,7 +3354,16 @@ impl Checker {
                 let fd = self.fns[f as usize].clone();
                 let sk = match fd.self_kind {
                     Some(k) => k,
-                    None => return Err(Diag::new("H002", format!("`{}` is an associated function, not a method (call `{}::{}(..)`)", name, self.adts[a as usize].name, name), pos)),
+                    None => {
+                        return Err(Diag::new(
+                            "H002",
+                            format!(
+                                "`{}` is an associated function, not a method (call `{}::{}(..)`)",
+                                name, self.adts[a as usize].name, name
+                            ),
+                            pos,
+                        ))
+                    }
                 };
                 if sk == SelfKind::RefMut {
                     self.check_place_mut(recv)?;
@@ -3160,7 +3373,11 @@ impl Checker {
                 return Ok(fd.ret.clone());
             }
             if name == "clone" && !self.adts[a as usize].derives.contains("Clone") {
-                return Err(Diag::new("H006", format!("no method named `clone` found for `{}` (add #[derive(Clone)])", self.adts[a as usize].name), pos));
+                return Err(Diag::new(
+                    "H006",
+                    format!("no method named `clone` found for `{}` (add #[derive(Clone)])", self.adts[a as usize].name),
+                    pos,
+                ));
             }
         }
         let iter_like = |t: &Ty| matches!(t, Ty::App(Con::Iter, _) | Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _));
@@ -3182,7 +3399,14 @@ impl Checker {
                     };
                     self.check_arity(args, 0, pos)?;
                     self.pending.push(Pending::Collect(e.id, item, target.clone(), pos));
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("collect".into(), Aux::Ty(target.clone())), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method {
+                            target: MethodTarget::Native("collect".into(), Aux::Ty(target.clone())),
+                            self_kind: SelfKind::Value,
+                            recv_iter,
+                        },
+                    );
                     return Ok(target);
                 }
                 "sum" | "product" => {
@@ -3195,14 +3419,28 @@ impl Checker {
                     };
                     self.check_arity(args, 0, pos)?;
                     self.pending.push(Pending::Sum(e.id, item, target.clone(), name == "sum", pos));
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native(format!("iter.{}", name), Aux::Ty(target.clone())), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method {
+                            target: MethodTarget::Native(format!("iter.{}", name), Aux::Ty(target.clone())),
+                            self_kind: SelfKind::Value,
+                            recv_iter,
+                        },
+                    );
                     return Ok(target);
                 }
                 "zip" | "chain" => {
                     self.check_arity(args, 1, pos)?;
                     let at = self.check_expr(&args[0], None)?;
                     let other = self.iter_item_ty(&at, false, args[0].pos)?;
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native(format!("iter.{}", name), Aux::None), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method {
+                            target: MethodTarget::Native(format!("iter.{}", name), Aux::None),
+                            self_kind: SelfKind::Value,
+                            recv_iter,
+                        },
+                    );
                     if name == "zip" {
                         return Ok(Ty::iter(Ty::Tuple(vec![item, other])));
                     }
@@ -3216,13 +3454,27 @@ impl Checker {
                     let at = self.check_expr(&args[0], Some(&fty))?;
                     self.unify(&fty, &at, args[0].pos)?;
                     let inner = self.iter_item_ty(&ret, false, args[0].pos)?;
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("iter.flat_map".into(), Aux::None), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method {
+                            target: MethodTarget::Native("iter.flat_map".into(), Aux::None),
+                            self_kind: SelfKind::Value,
+                            recv_iter,
+                        },
+                    );
                     return Ok(Ty::iter(inner));
                 }
                 "flatten" => {
                     self.check_arity(args, 0, pos)?;
                     let inner = self.iter_item_ty(&item, false, pos)?;
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("iter.flatten".into(), Aux::None), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method {
+                            target: MethodTarget::Native("iter.flatten".into(), Aux::None),
+                            self_kind: SelfKind::Value,
+                            recv_iter,
+                        },
+                    );
                     return Ok(Ty::iter(inner));
                 }
                 "unzip" => {
@@ -3234,7 +3486,10 @@ impl Checker {
                     if let Some(ex) = expected {
                         self.unify(ex, &res, pos)?;
                     }
-                    self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("iter.unzip".into(), Aux::None), self_kind: SelfKind::Value, recv_iter });
+                    self.t.res.insert(
+                        e.id,
+                        Res::Method { target: MethodTarget::Native("iter.unzip".into(), Aux::None), self_kind: SelfKind::Value, recv_iter },
+                    );
                     return Ok(res);
                 }
                 "max" | "min" if !args.is_empty() => {}
@@ -3254,7 +3509,14 @@ impl Checker {
                 };
                 let err = self.fresh();
                 self.pending.push(Pending::Parse(e.id, target.clone(), err.clone(), pos));
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("str.parse".into(), Aux::Ty(target.clone())), self_kind: SelfKind::Ref, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("str.parse".into(), Aux::Ty(target.clone())),
+                        self_kind: SelfKind::Ref,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::result(target, err));
             }
             (_, "into") => {
@@ -3266,7 +3528,18 @@ impl Checker {
                 self.pending.push(Pending::Into(e.id, rt.clone(), target.clone(), pos));
                 return Ok(target);
             }
-            (_, "extend") if matches!(r, Ty::App(Con::Vec, _) | Ty::App(Con::Deque, _) | Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _) | Ty::App(Con::HashSet, _) | Ty::App(Con::BTreeSet, _) | Ty::App(Con::String, _)) => {
+            (_, "extend")
+                if matches!(
+                    r,
+                    Ty::App(Con::Vec, _)
+                        | Ty::App(Con::Deque, _)
+                        | Ty::App(Con::HashMap, _)
+                        | Ty::App(Con::BTreeMap, _)
+                        | Ty::App(Con::HashSet, _)
+                        | Ty::App(Con::BTreeSet, _)
+                        | Ty::App(Con::String, _)
+                ) =>
+            {
                 self.check_arity(args, 1, pos)?;
                 self.check_place_mut(recv)?;
                 let el = match &r {
@@ -3280,12 +3553,25 @@ impl Checker {
                 if let Ty::App(Con::String, _) = r {
                     match self.resolve(&it) {
                         Ty::Char | Ty::Str | Ty::App(Con::String, _) => {}
-                        _ => return Err(Diag::new("H006", format!("cannot extend `String` with items of type `{}`", self.show(&it)), args[0].pos)),
+                        _ => {
+                            return Err(Diag::new(
+                                "H006",
+                                format!("cannot extend `String` with items of type `{}`", self.show(&it)),
+                                args[0].pos,
+                            ))
+                        }
                     }
                 } else {
                     self.unify(&el, &it, args[0].pos)?;
                 }
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("coll.extend".into(), Aux::None), self_kind: SelfKind::RefMut, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("coll.extend".into(), Aux::None),
+                        self_kind: SelfKind::RefMut,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::unit());
             }
             (Ty::App(Con::Vec, _), "join") | (Ty::App(Con::Slice, _), "join") | (Ty::Array(_, _), "join") => {
@@ -3298,11 +3584,25 @@ impl Checker {
                 match self.resolve(&el) {
                     Ty::Str | Ty::App(Con::String, _) => {
                         self.unify(&Ty::Str, &st, args[0].pos)?;
-                        self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("slice.join".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+                        self.t.res.insert(
+                            e.id,
+                            Res::Method {
+                                target: MethodTarget::Native("slice.join".into(), Aux::None),
+                                self_kind: SelfKind::Ref,
+                                recv_iter: false,
+                            },
+                        );
                         return Ok(Ty::string());
                     }
                     Ty::App(Con::Vec, inner) | Ty::App(Con::Slice, inner) => {
-                        self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("slice.join_vec".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+                        self.t.res.insert(
+                            e.id,
+                            Res::Method {
+                                target: MethodTarget::Native("slice.join_vec".into(), Aux::None),
+                                self_kind: SelfKind::Ref,
+                                recv_iter: false,
+                            },
+                        );
                         return Ok(Ty::vec(inner[0].clone()));
                     }
                     _ => return Err(Diag::new("H006", format!("`join` is not available for slices of `{}`", self.show(&el)), pos)),
@@ -3316,15 +3616,36 @@ impl Checker {
                 self.check_arity(args, 0, pos)?;
                 match self.resolve(&el) {
                     Ty::Str | Ty::App(Con::String, _) => {
-                        self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("slice.concat".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+                        self.t.res.insert(
+                            e.id,
+                            Res::Method {
+                                target: MethodTarget::Native("slice.concat".into(), Aux::None),
+                                self_kind: SelfKind::Ref,
+                                recv_iter: false,
+                            },
+                        );
                         return Ok(Ty::string());
                     }
                     Ty::App(Con::Vec, inner) | Ty::App(Con::Slice, inner) => {
-                        self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("slice.concat_vec".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+                        self.t.res.insert(
+                            e.id,
+                            Res::Method {
+                                target: MethodTarget::Native("slice.concat_vec".into(), Aux::None),
+                                self_kind: SelfKind::Ref,
+                                recv_iter: false,
+                            },
+                        );
                         return Ok(Ty::vec(inner[0].clone()));
                     }
                     Ty::Array(inner, _) => {
-                        self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("slice.concat_vec".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+                        self.t.res.insert(
+                            e.id,
+                            Res::Method {
+                                target: MethodTarget::Native("slice.concat_vec".into(), Aux::None),
+                                self_kind: SelfKind::Ref,
+                                recv_iter: false,
+                            },
+                        );
                         return Ok(Ty::vec(*inner));
                     }
                     _ => return Err(Diag::new("H006", "`concat` is not available here", pos)),
@@ -3335,7 +3656,14 @@ impl Checker {
                 self.check_place_mut(recv)?;
                 let at = self.check_expr(&args[0], Some(&Ty::App(Con::Range, vec![Ty::usize()])))?;
                 self.unify(&Ty::App(Con::Range, vec![Ty::usize()]), &at, args[0].pos)?;
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("vec.drain".into(), Aux::None), self_kind: SelfKind::RefMut, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("vec.drain".into(), Aux::None),
+                        self_kind: SelfKind::RefMut,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::iter(a[0].clone()));
             }
             (Ty::App(Con::String, _), "drain") => {
@@ -3343,7 +3671,14 @@ impl Checker {
                 self.check_place_mut(recv)?;
                 let at = self.check_expr(&args[0], Some(&Ty::App(Con::Range, vec![Ty::usize()])))?;
                 self.unify(&Ty::App(Con::Range, vec![Ty::usize()]), &at, args[0].pos)?;
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("string.drain".into(), Aux::None), self_kind: SelfKind::RefMut, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("string.drain".into(), Aux::None),
+                        self_kind: SelfKind::RefMut,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::iter(Ty::Char));
             }
             (Ty::App(Con::Option, a), "unwrap_or_default") | (Ty::App(Con::Result, a), "unwrap_or_default") => {
@@ -3351,36 +3686,69 @@ impl Checker {
                 let t = a[0].clone();
                 let key = if matches!(r, Ty::App(Con::Option, _)) { "opt.unwrap_or_default" } else { "res.unwrap_or_default" };
                 self.pending.push(Pending::Default(e.id, t.clone(), pos));
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native(key.into(), Aux::Ty(t.clone())), self_kind: SelfKind::Value, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native(key.into(), Aux::Ty(t.clone())),
+                        self_kind: SelfKind::Value,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(t);
             }
             (Ty::App(Con::Option, a), "flatten") => {
                 let inner = self.fresh();
                 self.unify(&Ty::option(inner.clone()), &a[0], pos)?;
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("opt.flatten".into(), Aux::None), self_kind: SelfKind::Value, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("opt.flatten".into(), Aux::None),
+                        self_kind: SelfKind::Value,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::option(inner));
             }
             (Ty::App(Con::Entry, a), "or_default") => {
                 self.pending.push(Pending::Default(e.id, a[1].clone(), pos));
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("entry.or_default".into(), Aux::Ty(a[1].clone())), self_kind: SelfKind::Value, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("entry.or_default".into(), Aux::Ty(a[1].clone())),
+                        self_kind: SelfKind::Value,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::Ref(true, Box::new(a[1].clone())));
             }
             (_, "to_string") => {
                 self.pending.push(Pending::Trait(rt.clone(), "Display", recv.pos));
                 self.check_arity(args, 0, pos)?;
-                self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("any.to_string".into(), Aux::Ty(strip_top(&r))), self_kind: SelfKind::Ref, recv_iter: false });
+                self.t.res.insert(
+                    e.id,
+                    Res::Method {
+                        target: MethodTarget::Native("any.to_string".into(), Aux::Ty(strip_top(&r))),
+                        self_kind: SelfKind::Ref,
+                        recv_iter: false,
+                    },
+                );
                 return Ok(Ty::string());
             }
-            (Ty::Str, "to_owned") | (Ty::Str, "to_string") => {}
             _ => {}
         }
         if name == "to_owned" && matches!(r, Ty::Str) {
-            self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("any.clone".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+            self.t.res.insert(
+                e.id,
+                Res::Method { target: MethodTarget::Native("any.clone".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false },
+            );
             return Ok(Ty::string());
         }
         if (name == "clone" || name == "to_owned" || name == "to_vec") && matches!(r, Ty::App(Con::Slice, _)) && name != "to_vec" {
             let el = a_first(&r).unwrap();
-            self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native("any.clone".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false });
+            self.t.res.insert(
+                e.id,
+                Res::Method { target: MethodTarget::Native("any.clone".into(), Aux::None), self_kind: SelfKind::Ref, recv_iter: false },
+            );
             return Ok(Ty::vec(el));
         }
         match self.lookup_builtin_method(&r, name, pos)? {
@@ -3391,7 +3759,9 @@ impl Checker {
                 if kind == "any" {
                     match name {
                         "eq" | "ne" => self.pending.push(Pending::Trait(rt.clone(), "PartialEq", pos)),
-                        "cmp" | "max" | "min" | "clamp" | "lt" | "le" | "gt" | "ge" | "partial_cmp" => self.pending.push(Pending::Trait(rt.clone(), "PartialOrd", pos)),
+                        "cmp" | "max" | "min" | "clamp" | "lt" | "le" | "gt" | "ge" | "partial_cmp" => {
+                            self.pending.push(Pending::Trait(rt.clone(), "PartialOrd", pos))
+                        }
                         _ => {}
                     }
                 }
@@ -3417,7 +3787,11 @@ impl Checker {
 
     fn check_arity(&self, args: &[Expr], n: usize, pos: Pos) -> CResult<()> {
         if args.len() != n {
-            return Err(Diag::new("H004", format!("method takes {} argument{} but {} were supplied", n, if n == 1 { "" } else { "s" }, args.len()), pos));
+            return Err(Diag::new(
+                "H004",
+                format!("method takes {} argument{} but {} were supplied", n, if n == 1 { "" } else { "s" }, args.len()),
+                pos,
+            ));
         }
         Ok(())
     }
@@ -3472,7 +3846,13 @@ impl Checker {
                         }
                         self.check_place_mut(target)?;
                     }
-                    _ => return Err(Diag::new("H006", format!("cannot write into `{}` (only `fmt::Formatter` and `String`)", self.show(&t)), target.pos)),
+                    _ => {
+                        return Err(Diag::new(
+                            "H006",
+                            format!("cannot write into `{}` (only `fmt::Formatter` and `String`)", self.show(&t)),
+                            target.pos,
+                        ))
+                    }
                 }
                 if let Some(f) = fmt {
                     self.check_fmt_args(f)?;
@@ -3554,7 +3934,14 @@ impl Checker {
         if last {
             if let Some(p) = self.pending.first() {
                 let pos = match p {
-                    Pending::IntLit(_, _, _, p) | Pending::Trait(_, _, p) | Pending::Collect(_, _, _, p) | Pending::Sum(_, _, _, _, p) | Pending::Parse(_, _, _, p) | Pending::Into(_, _, _, p) | Pending::Default(_, _, p) | Pending::From(_, _, _, p) => *p,
+                    Pending::IntLit(_, _, _, p)
+                    | Pending::Trait(_, _, p)
+                    | Pending::Collect(_, _, _, p)
+                    | Pending::Sum(_, _, _, _, p)
+                    | Pending::Parse(_, _, _, p)
+                    | Pending::Into(_, _, _, p)
+                    | Pending::Default(_, _, p)
+                    | Pending::From(_, _, _, p) => *p,
                 };
                 return Err(Diag::new("H005", "type annotations needed", pos));
             }
@@ -3595,7 +3982,13 @@ impl Checker {
                     Ty::App(Con::String, _) => match self.resolve(&item_r) {
                         Ty::Char | Ty::Str | Ty::App(Con::String, _) => {}
                         Ty::Var(_) if !last => return Ok(false),
-                        _ => return Err(Diag::new("H006", format!("a `String` cannot be built from an iterator over `{}`", self.show(&item_r)), *pos)),
+                        _ => {
+                            return Err(Diag::new(
+                                "H006",
+                                format!("a `String` cannot be built from an iterator over `{}`", self.show(&item_r)),
+                                *pos,
+                            ))
+                        }
                     },
                     Ty::App(Con::HashMap, a) | Ty::App(Con::BTreeMap, a) => {
                         self.unify(&Ty::Tuple(vec![a[0].clone(), a[1].clone()]), &item_r, *pos)?;
@@ -3612,11 +4005,21 @@ impl Checker {
                     }
                     Ty::Var(_) => {
                         if last {
-                            return Err(Diag::new("H005", "type annotations needed: consider giving the collection a type (`collect::<Vec<_>>()`)", *pos));
+                            return Err(Diag::new(
+                                "H005",
+                                "type annotations needed: consider giving the collection a type (`collect::<Vec<_>>()`)",
+                                *pos,
+                            ));
                         }
                         return Ok(false);
                     }
-                    _ => return Err(Diag::new("H006", format!("a value of type `{}` cannot be built from an iterator", self.show(target)), *pos)),
+                    _ => {
+                        return Err(Diag::new(
+                            "H006",
+                            format!("a value of type `{}` cannot be built from an iterator", self.show(target)),
+                            *pos,
+                        ))
+                    }
                 }
                 Ok(true)
             }
@@ -3649,7 +4052,9 @@ impl Checker {
                         }
                         return Err(Diag::new("H005", "type annotations needed: consider `parse::<T>()`", *pos));
                     }
-                    _ => return Err(Diag::new("H006", format!("the trait `FromStr` is not implemented for `{}`", self.show(target)), *pos)),
+                    _ => {
+                        return Err(Diag::new("H006", format!("the trait `FromStr` is not implemented for `{}`", self.show(target)), *pos))
+                    }
                 };
                 if matches!(tr, Ty::Bool | Ty::Char | Ty::App(Con::String, _)) {
                     return Err(Diag::new("H010", "`parse` is supported for integers and floats in v0", *pos));
@@ -3677,7 +4082,9 @@ impl Checker {
                     (Ty::Str, Ty::App(Con::String, _)) | (Ty::App(Con::String, _), Ty::App(Con::String, _)) => "identity".into(),
                     (Ty::Char, Ty::App(Con::String, _)) => "String::from_char".into(),
                     (Ty::Int(a), Ty::Int(b)) if lossless_int(*a, *b) => format!("cast.int:{}:{}", a.code(), b.code()),
-                    (Ty::Int(a), Ty::Float(f)) if (a.bits() <= 16 || (a.bits() == 32 && *f == FloatTy::F64)) => format!("cast.int_float:{}:{}", a.code(), if *f == FloatTy::F32 { 0 } else { 1 }),
+                    (Ty::Int(a), Ty::Float(f)) if (a.bits() <= 16 || (a.bits() == 32 && *f == FloatTy::F64)) => {
+                        format!("cast.int_float:{}:{}", a.code(), if *f == FloatTy::F32 { 0 } else { 1 })
+                    }
                     (Ty::Float(FloatTy::F32), Ty::Float(FloatTy::F64)) => "identity".into(),
                     (Ty::Char, Ty::Int(IntTy::U32)) | (Ty::Char, Ty::Int(IntTy::U64)) => "cast.char_int".into(),
                     (Ty::Int(IntTy::U8), Ty::Char) => "cast.u8_char".into(),
@@ -3696,16 +4103,30 @@ impl Checker {
                                 self.t.res.insert(*id, Res::Fn(*fid));
                                 return Ok(true);
                             }
-                            None => return Err(Diag::new("H006", format!("the trait `From<{}>` is not implemented for `{}`", self.show(&s), self.show(&d)), *pos)),
+                            None => {
+                                return Err(Diag::new(
+                                    "H006",
+                                    format!("the trait `From<{}>` is not implemented for `{}`", self.show(&s), self.show(&d)),
+                                    *pos,
+                                ))
+                            }
                         }
                     }
-                    (Ty::App(Con::Vec, _), Ty::App(Con::Deque, _)) | (Ty::App(Con::Deque, _), Ty::App(Con::Vec, _)) | (Ty::Array(..), Ty::App(Con::Vec, _)) => {
+                    (Ty::App(Con::Vec, _), Ty::App(Con::Deque, _))
+                    | (Ty::App(Con::Deque, _), Ty::App(Con::Vec, _))
+                    | (Ty::Array(..), Ty::App(Con::Vec, _)) => {
                         let ia = a_first(&s).or_else(|| if let Ty::Array(x, _) = &s { Some((**x).clone()) } else { None }).unwrap();
                         let ib = a_first(&d).unwrap();
                         self.unify(&ia, &ib, *pos)?;
                         "identity".into()
                     }
-                    _ => return Err(Diag::new("H006", format!("the trait `From<{}>` is not implemented for `{}`", self.show(&s), self.show(&d)), *pos)),
+                    _ => {
+                        return Err(Diag::new(
+                            "H006",
+                            format!("the trait `From<{}>` is not implemented for `{}`", self.show(&s), self.show(&d)),
+                            *pos,
+                        ))
+                    }
                 };
                 self.t.res.insert(*id, Res::Native(key, Aux::None));
                 Ok(true)
@@ -3735,7 +4156,9 @@ impl Checker {
         let ok = match tr {
             "Display" => match t {
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => true,
-                Ty::App(Con::String, _) | Ty::App(Con::ParseIntError, _) | Ty::App(Con::ParseFloatError, _) | Ty::App(Con::FmtError, _) => true,
+                Ty::App(Con::String, _) | Ty::App(Con::ParseIntError, _) | Ty::App(Con::ParseFloatError, _) | Ty::App(Con::FmtError, _) => {
+                    true
+                }
                 Ty::App(Con::Iter, a) => matches!(a[0], Ty::Char),
                 Ty::Adt(a) => self.adts[*a as usize].display.is_some(),
                 Ty::Var(_) => true,
@@ -3751,7 +4174,10 @@ impl Checker {
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Var(_) => true,
                 Ty::Tuple(ts) => ts.iter().all(|x| self.has_trait(x, "Default").is_ok()),
                 Ty::Array(x, _) => self.has_trait(x, "Default").is_ok(),
-                Ty::App(c, _) => matches!(c, Con::String | Con::Vec | Con::HashMap | Con::HashSet | Con::BTreeMap | Con::BTreeSet | Con::Deque | Con::Option),
+                Ty::App(c, _) => matches!(
+                    c,
+                    Con::String | Con::Vec | Con::HashMap | Con::HashSet | Con::BTreeMap | Con::BTreeSet | Con::Deque | Con::Option
+                ),
                 _ => false,
             },
             _ => true,
@@ -3774,7 +4200,9 @@ impl Checker {
 
     fn derives_all(&self, t: &Ty, d: &str) -> bool {
         match t {
-            Ty::Adt(a) => self.adts[*a as usize].derives.contains(d) || (d == "PartialOrd" && self.adts[*a as usize].derives.contains("Ord")),
+            Ty::Adt(a) => {
+                self.adts[*a as usize].derives.contains(d) || (d == "PartialOrd" && self.adts[*a as usize].derives.contains("Ord"))
+            }
             Ty::Tuple(ts) => ts.iter().all(|x| self.derives_all(x, d)),
             Ty::Array(x, _) => self.derives_all(x, d),
             Ty::App(Con::Iter, _) | Ty::App(Con::Entry, _) | Ty::App(Con::Formatter, _) => false,
@@ -3798,7 +4226,10 @@ fn lossless_int(a: IntTy, b: IntTy) -> bool {
         return true;
     }
     match (a.signed(), b.signed()) {
-        (false, false) | (true, true) => a.bits() < b.bits() && !(matches!(b, IntTy::Usize | IntTy::Isize) && a.bits() > 16) || (a.bits() < b.bits() && !matches!(b, IntTy::Usize | IntTy::Isize)),
+        (false, false) | (true, true) => {
+            a.bits() < b.bits() && !(matches!(b, IntTy::Usize | IntTy::Isize) && a.bits() > 16)
+                || (a.bits() < b.bits() && !matches!(b, IntTy::Usize | IntTy::Isize))
+        }
         (false, true) => a.bits() < b.bits() && !matches!(b, IntTy::Isize) || (a == IntTy::U8 && b == IntTy::Isize),
         (true, false) => false,
     }

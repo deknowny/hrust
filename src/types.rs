@@ -78,7 +78,8 @@ impl IntTy {
         self as u32
     }
     pub fn from_code(c: u32) -> IntTy {
-        const ALL: [IntTy; 10] = [IntTy::I8, IntTy::I16, IntTy::I32, IntTy::I64, IntTy::Isize, IntTy::U8, IntTy::U16, IntTy::U32, IntTy::U64, IntTy::Usize];
+        const ALL: [IntTy; 10] =
+            [IntTy::I8, IntTy::I16, IntTy::I32, IntTy::I64, IntTy::Isize, IntTy::U8, IntTy::U16, IntTy::U32, IntTy::U64, IntTy::Usize];
         ALL[c as usize % 10]
     }
     /// Unsigned counterpart (for abs_diff / unsigned_abs).

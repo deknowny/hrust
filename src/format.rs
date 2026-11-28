@@ -246,7 +246,9 @@ impl<'p> Vm<'p> {
                 None => pad(&s.s, spec, false),
             },
             (Value::Variant(k), Ty::App(Con::ParseIntError, _)) => pad(PARSE_INT_MSGS[*k as usize % 5], spec, false),
-            (Value::Variant(k), Ty::App(Con::ParseFloatError, _)) => pad(if *k == 0 { "cannot parse float from empty string" } else { "invalid float literal" }, spec, false),
+            (Value::Variant(k), Ty::App(Con::ParseFloatError, _)) => {
+                pad(if *k == 0 { "cannot parse float from empty string" } else { "invalid float literal" }, spec, false)
+            }
             (_, Ty::App(Con::FmtError, _)) => pad("an error occurred when formatting an argument", spec, false),
             (Value::Iter(rc), _) => {
                 let b = rc.borrow();
@@ -317,7 +319,10 @@ impl<'p> Vm<'p> {
                     format!("({})", parts.join(", "))
                 }
             }
-            (Ty::Array(_, _), Value::Vec(h)) | (Ty::App(Con::Vec, _), Value::Vec(h)) | (Ty::App(Con::Slice, _), Value::Vec(h)) | (Ty::App(Con::Deque, _), Value::Vec(h)) => {
+            (Ty::Array(_, _), Value::Vec(h))
+            | (Ty::App(Con::Vec, _), Value::Vec(h))
+            | (Ty::App(Con::Slice, _), Value::Vec(h))
+            | (Ty::App(Con::Deque, _), Value::Vec(h)) => {
                 let el: &Ty = match t {
                     Ty::Array(e, _) => e,
                     Ty::App(_, a) => &a[0],

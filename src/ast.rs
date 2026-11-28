@@ -255,12 +255,28 @@ pub struct FormatArgs {
 #[derive(Clone, Debug)]
 pub enum MacroCall {
     /// println!, print!, eprintln!, eprint!, format!, panic! and friends
-    Fmt { name: String, fmt: Option<FormatArgs> },
-    Write { target: Box<Expr>, newline: bool, fmt: Option<FormatArgs> },
+    Fmt {
+        name: String,
+        fmt: Option<FormatArgs>,
+    },
+    Write {
+        target: Box<Expr>,
+        newline: bool,
+        fmt: Option<FormatArgs>,
+    },
     Vec(Vec<Expr>),
     VecRepeat(Box<Expr>, Box<Expr>),
-    Assert { cond: Box<Expr>, text: String, fmt: Option<FormatArgs> },
-    AssertCmp { eq: bool, left: Box<Expr>, right: Box<Expr>, fmt: Option<FormatArgs> },
+    Assert {
+        cond: Box<Expr>,
+        text: String,
+        fmt: Option<FormatArgs>,
+    },
+    AssertCmp {
+        eq: bool,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        fmt: Option<FormatArgs>,
+    },
     Matches(Box<Expr>, Pat, Option<Box<Expr>>),
 }
 
@@ -288,11 +304,21 @@ pub enum ExprKind {
     Assign(Box<Expr>, Box<Expr>),
     AssignOp(BinOp, Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
-    MethodCall { recv: Box<Expr>, name: String, name_pos: Pos, generics: Vec<TypeExpr>, args: Vec<Expr> },
+    MethodCall {
+        recv: Box<Expr>,
+        name: String,
+        name_pos: Pos,
+        generics: Vec<TypeExpr>,
+        args: Vec<Expr>,
+    },
     Field(Box<Expr>, String),
     TupleField(Box<Expr>, usize),
     Index(Box<Expr>, Box<Expr>, Pos),
-    Struct { path: Path, fields: Vec<(String, Expr, Pos)>, base: Option<Box<Expr>> },
+    Struct {
+        path: Path,
+        fields: Vec<(String, Expr, Pos)>,
+        base: Option<Box<Expr>>,
+    },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
     ArrayRepeat(Box<Expr>, Box<Expr>),
@@ -308,7 +334,12 @@ pub enum ExprKind {
     Continue(Option<String>),
     Return(Option<Box<Expr>>),
     Try(Box<Expr>),
-    Closure { params: Vec<ClosureParam>, ret: Option<TypeExpr>, body: Box<Expr>, is_move: bool },
+    Closure {
+        params: Vec<ClosureParam>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
+        is_move: bool,
+    },
     Cast(Box<Expr>, TypeExpr),
     Range(Option<Box<Expr>>, Option<Box<Expr>>, bool),
     Macro(MacroCall),
@@ -333,7 +364,12 @@ pub enum PatKind {
     Wild,
     Rest,
     /// identifier: a binding, or a unit variant / const resolved by the checker
-    Ident { name: String, mutable: bool, by_ref: ByRef, sub: Option<Box<Pat>> },
+    Ident {
+        name: String,
+        mutable: bool,
+        by_ref: ByRef,
+        sub: Option<Box<Pat>>,
+    },
     Lit(Box<Expr>),
     Range(Option<Box<Expr>>, Option<Box<Expr>>, bool),
     Tuple(Vec<Pat>),

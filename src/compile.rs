@@ -126,7 +126,7 @@ impl<'a> Compiler<'a> {
 
     pub fn compile(mut self, file: &str) -> CResult<crate::bytecode::Program> {
         for f in &self.ck.fns {
-            self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![], });
+            self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![] });
         }
         for i in 0..self.ck.fns.len() {
             self.compile_fn(i as u32)?;
@@ -524,13 +524,7 @@ impl<'a> Compiler<'a> {
     fn field_index(&self, t: &Ty, name: &str) -> u32 {
         match t {
             Ty::Adt(a) => self.ck.adts[*a as usize].variants[0].fields.iter().position(|f| f.0 == name).unwrap_or(0) as u32,
-            Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) => {
-                if name == "end" {
-                    1
-                } else {
-                    0
-                }
-            }
+            Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) if name == "end" => 1,
             _ => 0,
         }
     }
@@ -634,7 +628,15 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(e, *op, l, r, dst)?,
             ExprKind::Assign(l, r) => {
-                let direct = matches!(r.kind, ExprKind::Lit(_) | ExprKind::Binary(..) | ExprKind::Unary(..) | ExprKind::Call(..) | ExprKind::MethodCall { .. } | ExprKind::Macro(_));
+                let direct = matches!(
+                    r.kind,
+                    ExprKind::Lit(_)
+                        | ExprKind::Binary(..)
+                        | ExprKind::Unary(..)
+                        | ExprKind::Call(..)
+                        | ExprKind::MethodCall { .. }
+                        | ExprKind::Macro(_)
+                );
                 match self.place(l)? {
                     PlaceC::Local(reg) if direct => self.expr_move(r, reg)?,
                     PlaceC::Local(reg) => {
@@ -792,7 +794,13 @@ impl<'a> Compiler<'a> {
             ExprKind::While(c, body, label) => {
                 let mark = self.st.next;
                 let start = self.label();
-                self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: Some(start) });
+                self.st.loops.push(LoopCx {
+                    label: label.clone(),
+                    result: None,
+                    breaks: vec![],
+                    continues: vec![],
+                    cont_target: Some(start),
+                });
                 let mut fail = vec![];
                 self.cond(c, &mut fail)?;
                 let t = self.alloc();
@@ -808,7 +816,13 @@ impl<'a> Compiler<'a> {
             ExprKind::Loop(body, label) => {
                 let mark = self.st.next;
                 let start = self.label();
-                self.st.loops.push(LoopCx { label: label.clone(), result: Some(dst), breaks: vec![], continues: vec![], cont_target: Some(start) });
+                self.st.loops.push(LoopCx {
+                    label: label.clone(),
+                    result: Some(dst),
+                    breaks: vec![],
+                    continues: vec![],
+                    cont_target: Some(start),
+                });
                 let t = self.alloc();
                 self.block(body, t)?;
                 self.emit(Op::Jmp(start as u32));
@@ -1689,7 +1703,9 @@ impl<'a> Compiler<'a> {
                 let res = self.ck.t.res.get(&p.id).cloned().ok_or_else(|| Diag::new("H900", "internal: unresolved pattern", p.pos))?;
                 self.pat_res(p, &res, src, fail)?;
                 let names: Vec<String> = match &res {
-                    Res::Variant(VariantRef::Adt(a, i)) => self.ck.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.0.clone()).collect(),
+                    Res::Variant(VariantRef::Adt(a, i)) => {
+                        self.ck.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.0.clone()).collect()
+                    }
                     Res::StructCtor(a) => self.ck.adts[*a as usize].variants[0].fields.iter().map(|f| f.0.clone()).collect(),
                     _ => vec![],
                 };
@@ -1728,7 +1744,10 @@ impl<'a> Compiler<'a> {
                 self.pat(inner, t, fail)
             }
             PatKind::Slice(ps) => {
-                let rest = ps.iter().position(|x| matches!(x.kind, PatKind::Rest) || matches!(&x.kind, PatKind::Ident { sub: Some(s), .. } if matches!(s.kind, PatKind::Rest)));
+                let rest = ps.iter().position(|x| {
+                    matches!(x.kind, PatKind::Rest)
+                        || matches!(&x.kind, PatKind::Ident { sub: Some(s), .. } if matches!(s.kind, PatKind::Rest))
+                });
                 let fixed = ps.len() - rest.is_some() as usize;
                 let len = self.alloc();
                 self.emit(Op::Len(len, src));
@@ -1844,7 +1863,12 @@ impl<'a> Compiler<'a> {
                     let t = self.alloc();
                     match name.as_str() {
                         "panic" => self.fmt_string(fmt.as_ref(), "", "explicit panic", t)?,
-                        "unreachable" => self.fmt_string(fmt.as_ref(), "internal error: entered unreachable code: ", "internal error: entered unreachable code", t)?,
+                        "unreachable" => self.fmt_string(
+                            fmt.as_ref(),
+                            "internal error: entered unreachable code: ",
+                            "internal error: entered unreachable code",
+                            t,
+                        )?,
                         "todo" => self.fmt_string(fmt.as_ref(), "not yet implemented: ", "not yet implemented", t)?,
                         _ => self.fmt_string(fmt.as_ref(), "not implemented: ", "not implemented", t)?,
                     }

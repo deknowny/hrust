@@ -15,9 +15,9 @@ pub struct Parser {
 type PResult<T> = Result<T, Diag>;
 
 const KEYWORDS: &[&str] = &[
-    "as", "break", "const", "continue", "crate", "else", "enum", "false", "fn", "for", "if", "impl", "in", "let", "loop",
-    "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "true", "type",
-    "unsafe", "use", "where", "while", "dyn", "async", "await",
+    "as", "break", "const", "continue", "crate", "else", "enum", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
+    "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "dyn",
+    "async", "await",
 ];
 
 pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
@@ -1192,9 +1192,8 @@ impl Parser {
                 }
                 self.expect_punct(")")?;
                 if es.len() == 1 && !trailing {
-                    let mut e = es.pop().unwrap();
+                    let e = es.pop().unwrap();
                     // keep inner expr; parenthesised
-                    e.pos = e.pos;
                     return Ok(e);
                 }
                 Ok(self.mk(pos, ExprKind::Tuple(es)))
@@ -1523,7 +1522,16 @@ impl Parser {
                     i += 1;
                 }
                 let arg_s = arg_s.trim().to_string();
-                let mut spec = FmtSpec { fill: ' ', align: None, plus: false, alt: false, zero: false, width: None, prec: None, kind: FmtKind::Display };
+                let mut spec = FmtSpec {
+                    fill: ' ',
+                    align: None,
+                    plus: false,
+                    alt: false,
+                    zero: false,
+                    width: None,
+                    prec: None,
+                    kind: FmtKind::Display,
+                };
                 let mut star_prec = false;
                 if i < cs.len() && cs[i] == ':' {
                     i += 1;
@@ -1650,12 +1658,23 @@ impl Parser {
             pieces.push(Piece::Lit(lit));
         }
         if let Some(k) = used.iter().position(|u| !u) {
-            return Err(Diag::new("H001", if names[k].is_some() { "named argument never used" } else { "argument never used" }, args[k].pos));
+            return Err(Diag::new(
+                "H001",
+                if names[k].is_some() { "named argument never used" } else { "argument never used" },
+                args[k].pos,
+            ));
         }
         Ok(pieces)
     }
 
-    fn fmt_arg_ref(&mut self, s: &str, args: &mut Vec<Expr>, names: &mut Vec<Option<String>>, used: &mut Vec<bool>, pos: Pos) -> PResult<usize> {
+    fn fmt_arg_ref(
+        &mut self,
+        s: &str,
+        args: &mut Vec<Expr>,
+        names: &mut Vec<Option<String>>,
+        used: &mut [bool],
+        pos: Pos,
+    ) -> PResult<usize> {
         if let Ok(n) = s.parse::<usize>() {
             if n >= used.len() {
                 return Err(Diag::new("H001", format!("invalid reference to positional argument {}", n), pos));
@@ -1811,7 +1830,12 @@ impl Parser {
             }
             Tok::Ident(k) if !KEYWORDS.contains(&k.as_str()) || k == "Self" || k == "crate" || k == "self" => {
                 // path or binding
-                let single = !self.is_punct_at(1, "::") && !self.is_punct_at(1, "(") && !self.is_punct_at(1, "{") && !self.is_punct_at(1, "..=") && !self.is_punct_at(1, "...") && !self.is_punct_at(1, "..");
+                let single = !self.is_punct_at(1, "::")
+                    && !self.is_punct_at(1, "(")
+                    && !self.is_punct_at(1, "{")
+                    && !self.is_punct_at(1, "..=")
+                    && !self.is_punct_at(1, "...")
+                    && !self.is_punct_at(1, "..");
                 if single {
                     self.bump();
                     if self.eat_punct("@") {

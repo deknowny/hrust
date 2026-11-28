@@ -5,14 +5,16 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use crate::ast::FmtKind;
+use crate::bytecode::IntOp;
 use crate::check::FieldsKind;
 use crate::format::Spec;
-use crate::ast::FmtKind;
 use crate::iter::{iter_value, IterObj};
 use crate::types::{Con, FloatTy, IntTy, Ty};
 use crate::value::*;
-use crate::vm::{float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, NativeFn, Trap, TrapKind, VResult, Vm};
-use crate::bytecode::IntOp;
+use crate::vm::{
+    float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, NativeFn, Trap, TrapKind, VResult, Vm,
+};
 
 fn int(v: &Value) -> VResult<i64> {
     match v {
@@ -78,12 +80,6 @@ fn some_inner(v: &Value) -> Option<Value> {
     match v {
         Value::Enum(1, h) => Some(h.v[0].clone()),
         _ => None,
-    }
-}
-fn payload(v: &Value) -> VResult<Value> {
-    match v {
-        Value::Enum(_, h) => Ok(h.v[0].clone()),
-        v => Err(type_err("enum payload", v)),
     }
 }
 fn place_of(v: &Value) -> VResult<Place> {
@@ -271,7 +267,14 @@ fn check_str_range(s: &str, lo: usize, hi: usize) -> VResult<()> {
         if !s.is_char_boundary(i) {
             let start = (0..i).rev().find(|&k| s.is_char_boundary(k)).unwrap_or(0);
             let c = s[start..].chars().next().unwrap();
-            return Err(Trap::panic(format!("byte index {} is not a char boundary; it is inside {:?} (bytes {}..{}) of `{}`", i, c, start, start + c.len_utf8(), show(s))));
+            return Err(Trap::panic(format!(
+                "byte index {} is not a char boundary; it is inside {:?} (bytes {}..{}) of `{}`",
+                i,
+                c,
+                start,
+                start + c.len_utf8(),
+                show(s)
+            )));
         }
     }
     Ok(())
@@ -525,7 +528,7 @@ impl<'p> Vm<'p> {
                         Value::Str(t) => s.push_str(&t.s),
                         v => return Err(type_err("char or str", &v)),
                     }
-                    if s.len() % 4096 == 0 {
+                    if s.len().is_multiple_of(4096) {
                         charge_mem(s.len() as u64)?;
                     }
                 }
@@ -593,7 +596,7 @@ impl<'p> Vm<'p> {
         }
     }
 
-    fn to_vec_items(&mut self, v: Value) -> VResult<Vec<Value>> {
+    fn collect_items(&mut self, v: Value) -> VResult<Vec<Value>> {
         let it = self.into_iter(v, 0)?;
         let mut out = Vec::new();
         while let Some(x) = self.iter_next_value(&it)? {
@@ -699,9 +702,24 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
     }
     match key {
         // ---------------------------------------------------------- misc / std functions
-        "identity" | "any.borrow" | "any.as_ref" | "opt.as_ref" | "opt.as_deref" | "opt.cloned" | "opt.copied" | "res.as_ref" | "res.cloned" | "res.copied" | "iter.cloned" | "iter.copied" | "iter.into_iter" | "iter.iter" | "string.into_boxed_str" | "vec.into_boxed_slice" | "slice.as_slice" | "string.as_mut_str" => {
-            n(|vm, a, _| vm.arg(a, 0))
-        }
+        "identity"
+        | "any.borrow"
+        | "any.as_ref"
+        | "opt.as_ref"
+        | "opt.as_deref"
+        | "opt.cloned"
+        | "opt.copied"
+        | "res.as_ref"
+        | "res.cloned"
+        | "res.copied"
+        | "iter.cloned"
+        | "iter.copied"
+        | "iter.into_iter"
+        | "iter.iter"
+        | "string.into_boxed_str"
+        | "vec.into_boxed_slice"
+        | "slice.as_slice"
+        | "string.as_mut_str" => n(|vm, a, _| vm.arg(a, 0)),
         "iter.by_ref" => n(|vm, a, _| vm.iter_of(a, 0)),
         "drop" => n(|_, _, _| Ok(Value::Unit)),
         "default" => n(|vm, _, x| {
@@ -831,9 +849,13 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "any.eq" => n(|vm, a, _| Ok(Value::Bool(vm.arg(a, 0)? == vm.arg(a, 1)?))),
         "any.ne" => n(|vm, a, _| Ok(Value::Bool(vm.arg(a, 0)? != vm.arg(a, 1)?))),
         "any.lt" => n(|vm, a, _| Ok(Value::Bool(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?) == Some(Ordering::Less)))),
-        "any.le" => n(|vm, a, _| Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Less | Ordering::Equal))))),
+        "any.le" => n(|vm, a, _| {
+            Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Less | Ordering::Equal))))
+        }),
         "any.gt" => n(|vm, a, _| Ok(Value::Bool(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?) == Some(Ordering::Greater)))),
-        "any.ge" => n(|vm, a, _| Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Greater | Ordering::Equal))))),
+        "any.ge" => n(|vm, a, _| {
+            Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Greater | Ordering::Equal))))
+        }),
         "any.cmp" => n(|vm, a, x| {
             let (p, q) = (vm.arg(a, 0)?, vm.arg(a, 1)?);
             Ok(ordv(cmp_typed(x, &p, &q)))
@@ -1128,7 +1150,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "coll.extend" => n(|vm, a, _| {
             let target = vm.raw(a, 0);
             let src = vm.arg(a, 1)?;
-            let items = vm.to_vec_items(src)?;
+            let items = vm.collect_items(src)?;
             let mut vals = Vec::with_capacity(items.len());
             for i in items {
                 vals.push(vm.deref(&i)?);
@@ -1200,7 +1222,11 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let f = r.fields().ok_or_else(|| type_err("range", &r))?;
             let lo_ok = f[0] == Value::Unit || value_cmp(&f[0], &x) != Ordering::Greater;
             let hi_ok = f[1] == Value::Unit
-                || if f[2] == Value::Bool(true) { value_cmp(&x, &f[1]) != Ordering::Greater } else { value_cmp(&x, &f[1]) == Ordering::Less };
+                || if f[2] == Value::Bool(true) {
+                    value_cmp(&x, &f[1]) != Ordering::Greater
+                } else {
+                    value_cmp(&x, &f[1]) == Ordering::Less
+                };
             Ok(Value::Bool(lo_ok && hi_ok))
         }),
         "range.is_empty" => n(|vm, a, _| {
@@ -1358,7 +1384,7 @@ fn float_native(m: &str) -> Option<NativeFn> {
             let v = flt(&vm.arg(a, 0)?)?;
             let lo = flt(&vm.arg(a, 1)?)?;
             let hi = flt(&vm.arg(a, 2)?)?;
-            if !(lo <= hi) {
+            if lo.partial_cmp(&hi).is_none_or(|o| o == Ordering::Greater) {
                 return Err(Trap::panic(format!("min > max, or either was NaN. min = {:?}, max = {:?}", lo, hi)));
             }
             Ok(Value::Float(round_f(fty(x), v.clamp(lo, hi))))
@@ -1980,7 +2006,7 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             let items = vv(&vm.deref(&r)?)?.v.clone();
             let mut keyed = Vec::with_capacity(items.len());
             for it in items {
-                let k = vm.call_value(&f, &[it.clone()])?;
+                let k = vm.call_value(&f, std::slice::from_ref(&it))?;
                 keyed.push(Value::tuple(vec![vm.deref(&k)?, it]));
             }
             let sorted = merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?;
@@ -2120,7 +2146,11 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             let src = vv(&vm.arg(a, 1)?)?;
             vec_mut(vm, &r, |v| {
                 if v.len() != src.v.len() {
-                    return Err(Trap::panic(format!("source slice length ({}) does not match destination slice length ({})", src.v.len(), v.len())));
+                    return Err(Trap::panic(format!(
+                        "source slice length ({}) does not match destination slice length ({})",
+                        src.v.len(),
+                        v.len()
+                    )));
                 }
                 v.clone_from_slice(&src.v);
                 Ok(())
@@ -2304,7 +2334,7 @@ fn vec_native(m: &str) -> Option<NativeFn> {
             let mut out: Vec<Value> = Vec::new();
             let mut last_key: Option<Value> = None;
             for it in items {
-                let k = vm.call_value(&f, &[it.clone()])?;
+                let k = vm.call_value(&f, std::slice::from_ref(&it))?;
                 let k = vm.deref(&k)?;
                 if last_key.as_ref() != Some(&k) {
                     out.push(it);
@@ -2535,7 +2565,8 @@ fn map_native(m: &str) -> Option<NativeFn> {
             if let Value::BMap(b) = &m {
                 for (k, v) in b.m.iter() {
                     let lo_ok = f[0] == Value::Unit || value_cmp(k, &f[0]) != Ordering::Less;
-                    let hi_ok = f[1] == Value::Unit || if incl { value_cmp(k, &f[1]) != Ordering::Greater } else { value_cmp(k, &f[1]) == Ordering::Less };
+                    let hi_ok = f[1] == Value::Unit
+                        || if incl { value_cmp(k, &f[1]) != Ordering::Greater } else { value_cmp(k, &f[1]) == Ordering::Less };
                     if lo_ok && hi_ok {
                         out.push(if set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) });
                     }
@@ -2608,7 +2639,7 @@ fn set_native(m: &str) -> Option<NativeFn> {
             let keys = set_keys(&vm.deref(&r)?)?;
             let mut drop_keys = Vec::new();
             for k in keys {
-                let keep = vm.call_value(&f, &[k.clone()])?;
+                let keep = vm.call_value(&f, std::slice::from_ref(&k))?;
                 if !vm.truthy(&keep)? {
                     drop_keys.push(k);
                 }
@@ -2795,12 +2826,14 @@ fn opt_native(m: &str) -> Option<NativeFn> {
                 n(|vm, a, _| f(vm, a, true))
             }
         }
-        "unwrap" | "unwrap_unchecked" => n(|vm, a, _| some_inner(&vm.arg(a, 0)?).ok_or_else(|| Trap::panic("called `Option::unwrap()` on a `None` value"))),
+        "unwrap" | "unwrap_unchecked" => {
+            n(|vm, a, _| some_inner(&vm.arg(a, 0)?).ok_or_else(|| Trap::panic("called `Option::unwrap()` on a `None` value")))
+        }
         "expect" => n(|vm, a, _| match some_inner(&vm.arg(a, 0)?) {
             Some(v) => Ok(v),
             None => Err(Trap::panic(sv(&vm.arg(a, 1)?)?.s.clone())),
         }),
-        "unwrap_or" => n(|vm, a, _| Ok(some_inner(&vm.arg(a, 0)?).map(Ok).unwrap_or_else(|| vm.arg(a, 1))?)),
+        "unwrap_or" => n(|vm, a, _| some_inner(&vm.arg(a, 0)?).map(Ok).unwrap_or_else(|| vm.arg(a, 1))),
         "unwrap_or_else" => n(|vm, a, _| match some_inner(&vm.arg(a, 0)?) {
             Some(v) => Ok(v),
             None => {
@@ -3231,7 +3264,8 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                     Value::Iter(rc) => rc.clone(),
                     v => return Err(type_err("iterator", v)),
                 };
-                let mut obj = std::mem::replace(&mut *rc.try_borrow_mut().map_err(|_| Trap::internal("iterator is already in use"))?, IterObj::Busy);
+                let mut obj =
+                    std::mem::replace(&mut *rc.try_borrow_mut().map_err(|_| Trap::internal("iterator is already in use"))?, IterObj::Busy);
                 let res = (|| -> VResult<Option<Value>> {
                     match &mut obj {
                         IterObj::Peekable { inner, peeked } => {
@@ -3327,7 +3361,7 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                 let mut best: Option<(Value, Value)> = None;
                 while let Some(v) = vm.iter_next_value(&it)? {
                     let key = if by_key {
-                        let k = vm.call_value(&g, &[v.clone()])?;
+                        let k = vm.call_value(&g, std::slice::from_ref(&v))?;
                         vm.deref(&k)?
                     } else {
                         Value::Unit
@@ -3401,7 +3435,7 @@ fn iter_native(m: &str) -> Option<NativeFn> {
             let it = vm.iter_of(a, 0)?;
             let g = vm.arg(a, 1)?;
             while let Some(v) = vm.iter_next_value(&it)? {
-                let r = vm.call_value(&g, &[v.clone()])?;
+                let r = vm.call_value(&g, std::slice::from_ref(&v))?;
                 if vm.truthy(&r)? {
                     return Ok(Value::some(v));
                 }
@@ -3482,7 +3516,7 @@ fn iter_native(m: &str) -> Option<NativeFn> {
             let g = vm.arg(a, 1)?;
             let (mut yes, mut no) = (Vec::new(), Vec::new());
             while let Some(v) = vm.iter_next_value(&it)? {
-                let r = vm.call_value(&g, &[v.clone()])?;
+                let r = vm.call_value(&g, std::slice::from_ref(&v))?;
                 if vm.truthy(&r)? {
                     yes.push(v)
                 } else {

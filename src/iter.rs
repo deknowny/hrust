@@ -12,36 +12,137 @@ use crate::vm::{type_err, widen, Trap, VResult, Vm};
 pub enum IterObj {
     Busy,
     Empty,
-    Range { cur: i128, end: i128, inclusive: bool, open: bool, ty: IntTy, done: bool },
-    CharRange { cur: u32, end: u32, done: bool },
-    Seq { items: Rc<HVec>, front: usize, back: usize },
-    SeqMut { place: Place, front: usize, back: usize },
+    Range {
+        cur: i128,
+        end: i128,
+        inclusive: bool,
+        open: bool,
+        ty: IntTy,
+        done: bool,
+    },
+    CharRange {
+        cur: u32,
+        end: u32,
+        done: bool,
+    },
+    Seq {
+        items: Rc<HVec>,
+        front: usize,
+        back: usize,
+    },
+    SeqMut {
+        place: Place,
+        front: usize,
+        back: usize,
+    },
     /// map iteration with mutable values: yields (key, &mut value) or &mut value
-    MapMut { place: Place, keys: Vec<Value>, front: usize, back: usize, pairs: bool },
-    Chars { s: Rc<HStr>, front: usize, back: usize },
-    CharIndices { s: Rc<HStr>, front: usize, back: usize },
-    Bytes { s: Rc<HStr>, front: usize, back: usize },
-    Map { inner: Value, f: Value },
-    Filter { inner: Value, f: Value },
-    FilterMap { inner: Value, f: Value },
-    MapWhile { inner: Value, f: Value, done: bool },
-    Enumerate { inner: Value, i: usize },
-    Zip { a: Value, b: Value },
-    Chain { a: Value, b: Value, a_done: bool },
-    Rev { inner: Value },
-    Take { inner: Value, n: usize },
-    Skip { inner: Value, n: usize },
-    StepBy { inner: Value, step: usize, first: bool },
-    TakeWhile { inner: Value, f: Value, done: bool },
-    SkipWhile { inner: Value, f: Value, done: bool },
-    FlatMap { inner: Value, f: Option<Value>, cur: Option<Value> },
-    Peekable { inner: Value, peeked: Option<Option<Value>> },
-    Inspect { inner: Value, f: Value },
-    Scan { inner: Value, f: Value, state: Value, done: bool },
-    Fuse { inner: Value, done: bool },
+    MapMut {
+        place: Place,
+        keys: Vec<Value>,
+        front: usize,
+        back: usize,
+        pairs: bool,
+    },
+    Chars {
+        s: Rc<HStr>,
+        front: usize,
+        back: usize,
+    },
+    CharIndices {
+        s: Rc<HStr>,
+        front: usize,
+        back: usize,
+    },
+    Bytes {
+        s: Rc<HStr>,
+        front: usize,
+        back: usize,
+    },
+    Map {
+        inner: Value,
+        f: Value,
+    },
+    Filter {
+        inner: Value,
+        f: Value,
+    },
+    FilterMap {
+        inner: Value,
+        f: Value,
+    },
+    MapWhile {
+        inner: Value,
+        f: Value,
+        done: bool,
+    },
+    Enumerate {
+        inner: Value,
+        i: usize,
+    },
+    Zip {
+        a: Value,
+        b: Value,
+    },
+    Chain {
+        a: Value,
+        b: Value,
+        a_done: bool,
+    },
+    Rev {
+        inner: Value,
+    },
+    Take {
+        inner: Value,
+        n: usize,
+    },
+    Skip {
+        inner: Value,
+        n: usize,
+    },
+    StepBy {
+        inner: Value,
+        step: usize,
+        first: bool,
+    },
+    TakeWhile {
+        inner: Value,
+        f: Value,
+        done: bool,
+    },
+    SkipWhile {
+        inner: Value,
+        f: Value,
+        done: bool,
+    },
+    FlatMap {
+        inner: Value,
+        f: Option<Value>,
+        cur: Option<Value>,
+    },
+    Peekable {
+        inner: Value,
+        peeked: Option<Option<Value>>,
+    },
+    Inspect {
+        inner: Value,
+        f: Value,
+    },
+    Scan {
+        inner: Value,
+        f: Value,
+        state: Value,
+        done: bool,
+    },
+    Fuse {
+        inner: Value,
+        done: bool,
+    },
     Repeat(Value),
     Once(Option<Value>),
-    Successors { next: Option<Value>, f: Value },
+    Successors {
+        next: Option<Value>,
+        f: Value,
+    },
     FromFn(Value),
 }
 
@@ -61,7 +162,7 @@ fn prev_char_before(s: &str, pos: usize) -> Option<(char, usize)> {
 impl<'p> Vm<'p> {
     /// IntoIterator for `for` loops and adapters. `kind`: 0 auto, 1+IntTy code = int range, 100 char range.
     pub fn into_iter(&mut self, v: Value, kind: u32) -> VResult<Value> {
-        if kind >= 1 && kind <= 10 {
+        if (1..=10).contains(&kind) {
             let ty = IntTy::from_code(kind - 1);
             let v = self.deref(&v)?;
             let f = v.fields().ok_or_else(|| type_err("range", &v))?.to_vec();
@@ -106,13 +207,15 @@ impl<'p> Vm<'p> {
                 Ok(iter_value(IterObj::Seq { items: h, front: 0, back: n }))
             }
             Value::Map(m) => {
-                let items: Vec<Value> = m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
+                let items: Vec<Value> =
+                    m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
                 self.charge(items.len() as u64)?;
                 let n = items.len();
                 Ok(iter_value(IterObj::Seq { items: Rc::new(HVec::new(items)), front: 0, back: n }))
             }
             Value::BMap(m) => {
-                let items: Vec<Value> = m.m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
+                let items: Vec<Value> =
+                    m.m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
                 self.charge(items.len() as u64)?;
                 let n = items.len();
                 Ok(iter_value(IterObj::Seq { items: Rc::new(HVec::new(items)), front: 0, back: n }))
@@ -180,11 +283,16 @@ impl<'p> Vm<'p> {
                             Some((e - *cur).max(0) as usize)
                         }
                     }
-                    IterObj::Seq { front, back, .. } | IterObj::SeqMut { front, back, .. } | IterObj::MapMut { front, back, .. } => Some(back - front),
+                    IterObj::Seq { front, back, .. } | IterObj::SeqMut { front, back, .. } | IterObj::MapMut { front, back, .. } => {
+                        Some(back - front)
+                    }
                     IterObj::Bytes { front, back, .. } => Some(back - front),
                     IterObj::Empty => Some(0),
                     IterObj::Once(o) => Some(o.is_some() as usize),
-                    IterObj::Map { inner, .. } | IterObj::Enumerate { inner, .. } | IterObj::Rev { inner } | IterObj::Inspect { inner, .. } => {
+                    IterObj::Map { inner, .. }
+                    | IterObj::Enumerate { inner, .. }
+                    | IterObj::Rev { inner }
+                    | IterObj::Inspect { inner, .. } => {
                         let inner = inner.clone();
                         drop(b);
                         return self.iter_len(&inner);

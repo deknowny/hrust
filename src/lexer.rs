@@ -22,9 +22,9 @@ pub struct Token {
 }
 
 const PUNCTS: &[&str] = &[
-    "<<=", ">>=", "...", "..=", "::", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=",
-    "*=", "/=", "%=", "^=", "&=", "|=", "<<", ">>", "..", "+", "-", "*", "/", "%", "^", "!", "&",
-    "|", "=", "<", ">", "@", ".", ",", ";", ":", "#", "$", "?", "{", "}", "[", "]", "(", ")", "~",
+    "<<=", ">>=", "...", "..=", "::", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<",
+    ">>", "..", "+", "-", "*", "/", "%", "^", "!", "&", "|", "=", "<", ">", "@", ".", ",", ";", ":", "#", "$", "?", "{", "}", "[", "]",
+    "(", ")", "~",
 ];
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
@@ -81,7 +81,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             continue;
         }
         // raw strings r"..." r#"..."#
-        if c == 'r' && i + 1 < chars.len() && (chars[i + 1] == '"' || (chars[i + 1] == '#' && i + 2 < chars.len() && (chars[i + 2] == '"' || chars[i + 2] == '#'))) {
+        if c == 'r'
+            && i + 1 < chars.len()
+            && (chars[i + 1] == '"' || (chars[i + 1] == '#' && i + 2 < chars.len() && (chars[i + 2] == '"' || chars[i + 2] == '#')))
+        {
             adv!();
             let mut hashes = 0;
             while chars[i] == '#' {
@@ -362,7 +365,9 @@ fn lex_char_body(chars: &[char], i: &mut usize, line: &mut u32, col: &mut u32, p
             let mut v = 0u32;
             while *i < chars.len() && chars[*i] != '}' {
                 if chars[*i] != '_' {
-                    v = v.saturating_mul(16).saturating_add(chars[*i].to_digit(16).ok_or_else(|| Diag::new("H001", "bad unicode escape", pos))?);
+                    v = v
+                        .saturating_mul(16)
+                        .saturating_add(chars[*i].to_digit(16).ok_or_else(|| Diag::new("H001", "bad unicode escape", pos))?);
                 }
                 adv(i);
             }

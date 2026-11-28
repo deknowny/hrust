@@ -77,15 +77,15 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
                     code = EXIT_PANIC;
                 }
                 TrapKind::Fuel => {
-                    tail = format!("error: fuel exhausted at {}\n", at);
+                    tail = format!("error: fuel exhausted ({} steps) at {}\n", limits.fuel, at);
                     code = EXIT_FUEL;
                 }
                 TrapKind::Memory => {
-                    tail = format!("error: memory limit exceeded at {}\n", at);
+                    tail = format!("error: memory limit exceeded ({} bytes) at {}\n", limits.mem, at);
                     code = EXIT_MEMORY;
                 }
                 TrapKind::StackOverflow => {
-                    tail = format!("thread 'main' has overflowed its stack at {}\nfatal runtime error: stack overflow\n", at);
+                    tail = format!("error: stack overflow (call depth limit {}) at {}\n", vm::MAX_FRAMES, at);
                     code = EXIT_PANIC;
                 }
                 TrapKind::Internal(msg) => {
