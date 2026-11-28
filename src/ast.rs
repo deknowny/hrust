@@ -210,6 +210,7 @@ pub struct Block {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // statements are not stored in bulk
 pub enum Stmt {
     Let { pat: Pat, ty: Option<TypeExpr>, init: Option<Expr>, els: Option<Block>, pos: Pos },
     Expr(Expr, bool),

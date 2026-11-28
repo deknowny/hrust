@@ -56,8 +56,9 @@ program of `tests/programs`. This file lists where it is known to differ.
   closure parameters and `match` arms (found by token shape); a body name that
   is not bound in the body resolves at the call site (rustc: at the
   definition, so a body using a caller's local it does not receive is an error
-  there). `check` and borrow errors located in a macro body are reported at the
-  invocation.
+  there). As everywhere, `check` reports the first type error of a function
+  body only, so a body with an error in an argument and another in the macro
+  body gives one error where rustc gives both.
 - **Syntax errors** are all reported with rustc's main recoveries (see spec
   §8); rustc has more special cases (`if` without a block, a missing `,`
   between struct fields or match arms followed by more of them, ...), where

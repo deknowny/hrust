@@ -62,7 +62,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
     }
     while i < chars.len() {
         let c = chars[i];
-        let pos = Pos { line, col, file };
+        let pos = Pos { line, col, file, site: None };
         if c.is_whitespace() {
             adv!();
             continue;
@@ -326,8 +326,10 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
     }
     // rustc's end of file: after the last character, a final newline included
     let end = match chars.last() {
-        Some('\n') => Pos { line: line - 1, col: chars.iter().rev().skip(1).take_while(|&&c| c != '\n').count() as u32 + 2, file },
-        _ => Pos { line, col, file },
+        Some('\n') => {
+            Pos { line: line - 1, col: chars.iter().rev().skip(1).take_while(|&&c| c != '\n').count() as u32 + 2, file, site: None }
+        }
+        _ => Pos { line, col, file, site: None },
     };
     toks.push(Token::new(Tok::Eof, end));
     Ok(toks)

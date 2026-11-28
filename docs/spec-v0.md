@@ -150,8 +150,9 @@ Declarative macros as in Rust, expanded by the parser where they are invoked
   repetition count mismatches; H002 `cannot find macro`), at rustc's positions.
 - Positions: a panic in expanded code is reported where rustc reports it — at
   the outermost invocation, unless the expression comes entirely from one
-  fragment. `check` errors inside a macro body are reported at the invocation
-  too (rustc points into the body).
+  fragment. Type and borrow errors in code written in a macro body are
+  reported in the body, once per invocation, and errors in a fragment at the
+  argument, as rustc does.
 
 ## 3. Types and semantics
 

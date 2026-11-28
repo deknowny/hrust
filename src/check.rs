@@ -1215,7 +1215,7 @@ impl Checker {
         self.enter_mod("");
         let main = match self.fn_by_name.get("main") {
             Some(m) => *m,
-            None => return Err(Diag::new("H002", "`main` function not found", Pos { line: 1, col: 1, file: 0 })),
+            None => return Err(Diag::new("H002", "`main` function not found", Pos { line: 1, col: 1, file: 0, site: None })),
         };
         let mf = &self.fns[main as usize];
         if !mf.params.is_empty() {
