@@ -42,6 +42,48 @@ Linux CI runner (AMD EPYC 9V74), ms. "Before R0" is CI run
 Callgrind instructions (Linux): fib 1.28 G → 1.06 G after P1+P2 alone
 (before the start-up fix), loop 4.43 G → 3.44 G.
 
+### After P3 (map entries), P4 (borrow-by-swap) and P5 (iterator fusion)
+
+Linux CI runner (AMD EPYC 7763), ms, run 46164236438 (PR #20). This runner
+is slower than the one above and shifts the ratios (fib: 129 vs CPython
+114 here, 72 vs 89 there, same bytecode), so compare within the table.
+
+| bench | hrust | CPython 3.14 | Lua 5.4 | QuickJS | Node.js (JIT) | CPython / hrust |
+|---|---:|---:|---:|---:|---:|---:|
+| hello | 4 | 12 | 1 | 1 | 30 | 3.0× |
+| fib | 129 | 114 | 58 | 185 | 40 | 0.9× |
+| loop | 293 | 1461 | 253 | 970 | 61 | 5.0× |
+| strings | 89 | 83 | 66 | 58 | 40 | 0.9× |
+| hashmap | 112 | 101 | 15 | 92 | 61 | 0.9× |
+| sort | 278 | 278 | 662 | 806 | 218 | 1.0× |
+| structs | 192 | 59 | 35 | 108 | 41 | 0.3× |
+| closures | 154 | 208 | 46 | 214 | 41 | 1.4× |
+
+Callgrind instructions (same run): fib 1.02 G, loop 2.92 G, structs 1.18 G,
+closures 1.59 G, sort 1.49 G, hashmap 0.81 G. Locally (Apple M, min of 7,
+interleaved with main) P5 took closures from 259 to 130 ms and left the
+other benchmarks unchanged.
+
+## P5: iterator fusion
+
+`(a..b)` followed by `map`/`filter` with closure literals and ending in
+`sum`/`count`/`fold`/`for_each` compiles to one bytecode loop
+(`Compiler::try_fuse` in `src/compile.rs`): the counter is a register, each
+closure parameter is bound like a `let`, `map` bodies are compiled inline,
+`filter` bodies become fused compare-and-branch to the loop's continue
+label, and the consumer is an add or the `fold`/`for_each` body. Captured
+variables are the enclosing function's own registers, so a `for_each` that
+mutates them needs no write-back.
+
+Conditions, otherwise the general iterator path is used: a range literal
+with both bounds over an integer type; closure literals that are not
+`move`, with plain binding parameters and no `return`, `?` or nested
+closure; scalar items, parameters and results (`&scalar` from `filter`
+counts as a scalar, it is the value itself at run time). `sum` keeps the
+native's semantics (integers start at 0 with overflow checks, floats at
+`-0.0`). The loop has a loop header, so a fused chain is a fuel checkpoint
+and a snapshot safe point, which the native callback path is not.
+
 ## R0: what changed
 
 - **P1, specialized scalar opcodes** (`src/specialize.rs`). A pass after
@@ -83,11 +125,12 @@ Callgrind instructions (Linux): fib 1.28 G → 1.06 G after P1+P2 alone
   allocates a `Place` and its path. Next: P3 (references without
   allocation: compact local/index/field reference variants) and P4
   (borrow-by-swap for `&mut self` methods).
-- **closures** (1.9× CPython). Closures called by natives (`filter`, `map`,
-  `fold`) re-enter the dispatch loop through `call_value` for every element:
-  argument push, `push_frame`, a nested `run`, and stack truncation with
-  drop glue. Next: P5 (iterator fusion: adapter chains with literal
-  closures compiled into one bytecode loop).
+- **closures** (1.4× faster than CPython after P5). The fused chains are
+  now plain loops; what remains is `apply(|x| ..)`, a generic function
+  calling its closure argument through `CallValue` 1M times. Closures
+  called by natives outside fused chains (non-literal closures, `collect`,
+  `for` over adapters, `enumerate`/`zip`) still re-enter the dispatch loop
+  through `call_value` for every element.
 - **hashmap** (1.4× CPython). Value hashing and the entry API go through
   `PathElem::Key` places, with repeated hashing. Next: P3 (`Entry` holds the
   slot index).

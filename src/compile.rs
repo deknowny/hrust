@@ -2107,6 +2107,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn method_call(&mut self, e: &Expr, recv: &Expr, name_pos: Pos, args: &[Expr], dst: Reg) -> CResult<()> {
+        if self.try_fuse(e, dst)? {
+            return Ok(());
+        }
         let res = match self.ck.t.res.get(&e.id) {
             Some(r) => r.clone(),
             None => return Err(Diag::new("H900", "internal: unresolved method", e.pos)),
@@ -2223,6 +2226,229 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
         }
         Ok(())
+    }
+
+    /// Native iterator method behind a method call (`"iter.map"`, ...).
+    fn native_method(&self, e: &Expr) -> Option<String> {
+        match self.ck.t.res.get(&e.id) {
+            Some(Res::Method { target: MethodTarget::Native(key, _), .. }) => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    /// A closure literal that can be inlined into a fused loop: not `move`,
+    /// `n` parameters with irrefutable binding patterns, and no `return` or
+    /// `?` in its body (they would leave the enclosing function).
+    fn inlinable_closure<'e>(&self, e: &'e Expr, n: usize) -> Option<(&'e [ClosureParam], &'e Expr)> {
+        let (params, body, is_move) = match &e.kind {
+            ExprKind::Closure { params, body, is_move, .. } => (params, body, *is_move),
+            _ => return None,
+        };
+        if is_move || params.len() != n {
+            return None;
+        }
+        let simple = |p: &Pat| match &p.kind {
+            PatKind::Ident { by_ref: ByRef::No, sub: None, .. } | PatKind::Wild => true,
+            PatKind::Ref(inner, _) => matches!(inner.kind, PatKind::Ident { by_ref: ByRef::No, sub: None, .. } | PatKind::Wild),
+            _ => false,
+        };
+        if !params.iter().all(|p| simple(&p.pat)) {
+            return None;
+        }
+        let dbg = format!("{:?}", body.kind);
+        if dbg.contains("Return(") || dbg.contains("Try(") || dbg.contains("Closure {") {
+            return None;
+        }
+        Some((params, body))
+    }
+
+    fn is_scalar_ty(t: &Ty) -> bool {
+        matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+    }
+
+    /// P5 iterator fusion: `(a..b)` followed by `map`/`filter` with closure
+    /// literals and ending in `sum`/`count`/`fold`/`for_each` becomes one
+    /// bytecode loop with the closure bodies inline (no native → closure
+    /// calls). Items must be scalars. Anything else takes the general path.
+    fn try_fuse(&mut self, e: &Expr, dst: Reg) -> CResult<bool> {
+        let (recv, name, name_pos, args) = match &e.kind {
+            ExprKind::MethodCall { recv, name, name_pos, args, .. } => (recv, name.as_str(), *name_pos, args),
+            _ => return Ok(false),
+        };
+        if !matches!(name, "sum" | "count" | "fold" | "for_each") || self.native_method(e).as_deref() != Some(&format!("iter.{}", name)) {
+            return Ok(false);
+        }
+        let consumer_closure = match name {
+            "fold" => match self.inlinable_closure(&args[1], 2) {
+                Some(c) => Some(c),
+                None => return Ok(false),
+            },
+            "for_each" => match self.inlinable_closure(&args[0], 1) {
+                Some(c) => Some(c),
+                None => return Ok(false),
+            },
+            _ => None,
+        };
+        // adapter chain, outermost first
+        let mut stages: Vec<(bool, &[ClosureParam], &Expr)> = vec![];
+        let mut cur: &Expr = recv;
+        loop {
+            match &cur.kind {
+                ExprKind::MethodCall { recv: r, name: n, args: a, .. } if n == "map" || n == "filter" => {
+                    if self.native_method(cur).as_deref() != Some(&format!("iter.{}", n)) || a.len() != 1 {
+                        return Ok(false);
+                    }
+                    let (ps, body) = match self.inlinable_closure(&a[0], 1) {
+                        Some(c) => c,
+                        None => return Ok(false),
+                    };
+                    stages.push((n == "filter", ps, body));
+                    cur = r;
+                }
+                _ => break,
+            }
+        }
+        stages.reverse();
+        // source: an integer range literal with both bounds
+        let (lo, hi, incl, ity) = match &cur.kind {
+            ExprKind::Range(Some(lo), Some(hi), incl) => match self.ty(cur.id) {
+                Ty::App(_, a) => match a[0] {
+                    Ty::Int(ity) => (lo, hi, *incl, ity),
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        // every closure parameter and map result must be a scalar
+        for (_, ps, body) in &stages {
+            if !Self::is_scalar_ty(&self.ty(body.id)) {
+                return Ok(false);
+            }
+            for p in ps.iter() {
+                if let Some(t) = self.pat_ty(&p.pat) {
+                    let t = match t {
+                        Ty::Ref(false, inner) => *inner,
+                        t => t,
+                    };
+                    if !Self::is_scalar_ty(&t) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        let res_ty = self.ty(e.id);
+        match name {
+            "sum" if !matches!(res_ty, Ty::Int(_) | Ty::Float(_)) => return Ok(false),
+            "fold" if !Self::is_scalar_ty(&res_ty) => return Ok(false),
+            _ => {}
+        }
+        let mark = self.st.next;
+        let acc = self.alloc();
+        match name {
+            "sum" | "count" => match res_ty {
+                Ty::Float(_) => {
+                    let k = self.konst(Value::Float(-0.0));
+                    self.emit(Op::Const(acc, k));
+                }
+                _ => {
+                    self.emit(Op::Int(acc, 0));
+                }
+            },
+            "fold" => self.expr(&args[0], acc)?,
+            _ => {}
+        }
+        let ctr = self.alloc();
+        let end = self.alloc();
+        self.expr(lo, ctr)?;
+        self.expr(hi, end)?;
+        let start = self.label();
+        let exit_j = self.emit(Op::JmpICmpNot(if incl { CmpOp::Le } else { CmpOp::Lt }, ity, ctr, end, 0));
+        let bmark = self.st.next;
+        let mut item = self.alloc();
+        self.emit(Op::Move(item, ctr));
+        let mut skips = vec![];
+        for (is_filter, ps, body) in &stages {
+            let mut fail = vec![];
+            self.pat(&ps[0].pat, item, &mut fail)?;
+            if !fail.is_empty() {
+                return Err(Diag::new("H900", "internal: refutable closure parameter in fused loop", body.pos));
+            }
+            if *is_filter {
+                // the predicate as a condition: fused compare-and-branch
+                self.cond(body, &mut skips)?;
+            } else {
+                let out = self.alloc();
+                self.expr(body, out)?;
+                item = out;
+            }
+        }
+        match name {
+            "sum" => match res_ty {
+                Ty::Float(ft) => {
+                    self.emit_at(Op::FBin(IntOp::Add, ft, acc, acc, item), name_pos);
+                }
+                Ty::Int(rt) => {
+                    self.emit_at(Op::IBin(IntOp::Add, rt, acc, acc, item), name_pos);
+                }
+                _ => unreachable!(),
+            },
+            "count" => {
+                self.emit_at(Op::IBinK(IntOp::Add, IntTy::Usize, acc, acc, 1), name_pos);
+            }
+            _ => {
+                let (ps, body) = consumer_closure.unwrap();
+                let mut fail = vec![];
+                if name == "fold" {
+                    self.pat(&ps[0].pat, acc, &mut fail)?;
+                    self.pat(&ps[1].pat, item, &mut fail)?;
+                } else {
+                    self.pat(&ps[0].pat, item, &mut fail)?;
+                }
+                if !fail.is_empty() {
+                    return Err(Diag::new("H900", "internal: refutable closure parameter in fused loop", body.pos));
+                }
+                let out = self.alloc();
+                self.expr(body, out)?;
+                if name == "fold" {
+                    self.emit(Op::Move(acc, out));
+                }
+            }
+        }
+        let cont = self.label();
+        for j in skips {
+            self.patch(j, cont);
+        }
+        let mut exit_jumps = vec![exit_j];
+        if incl {
+            let c = self.alloc();
+            self.emit(Op::ICmp(CmpOp::Eq, ity, c, ctr, end));
+            exit_jumps.push(self.emit(Op::JmpIf(c, 0)));
+        }
+        self.emit(Op::IBinK(IntOp::Add, ity, ctr, ctr, 1));
+        self.emit(Op::Jmp(start as u32));
+        let exit = self.label();
+        for j in exit_jumps {
+            self.patch(j, exit);
+        }
+        self.st.next = bmark;
+        if name == "for_each" {
+            self.unit(dst);
+        } else {
+            self.emit(Op::Move(dst, acc));
+        }
+        self.st.next = mark;
+        Ok(true)
+    }
+
+    /// Type of a closure parameter pattern's binding, when it is a plain binding.
+    fn pat_ty(&self, p: &Pat) -> Option<Ty> {
+        let inner = match &p.kind {
+            PatKind::Ref(i, _) => i,
+            _ => p,
+        };
+        let lid = *self.ck.t.binds.get(&inner.id)?;
+        Some(self.ck.t.locals[lid as usize].ty.clone())
     }
 
     fn iter_kind(&self, t: &Ty) -> u32 {

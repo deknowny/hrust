@@ -227,13 +227,32 @@ fn stop_file_trigger() {
 #[test]
 fn no_safe_point_is_reported() {
     big(|| {
-        // the whole computation runs inside an iterator callback
-        let src = "fn main() { let s: u64 = (0..2000u64).map(|x| { let mut a = 0u64; for k in 0..x { a += k; } a }).sum(); println!(\"{}\", s); }";
+        // the whole computation runs inside an iterator callback (a closure
+        // in a variable, so the chain is not fused into one loop)
+        let src = "fn main() { let f = |x: u64| { let mut a = 0u64; for k in 0..x { a += k; } a }; let s: u64 = (0..2000u64).map(f).sum(); println!(\"{}\", s); }";
         let prog = hrust::compile_source(src, "cb.hrs").unwrap();
         let limits = Limits { snapshot: at(1000), ..Default::default() };
         let out = hrust::run_program(&prog, &limits, true);
         assert_eq!(out.code, 0);
         assert!(out.snapshot.is_none());
         assert!(out.stderr.contains("no snapshot taken"), "{}", out.stderr);
+    })
+}
+
+#[test]
+fn fused_iterator_loop_is_a_safe_point() {
+    big(|| {
+        // a literal closure in a range chain is compiled inline, so the loop
+        // can be snapshotted and resumed
+        let src = "fn main() { let s: u64 = (0..2000u64).map(|x| { let mut a = 0u64; for k in 0..x { a += k; } a }).sum(); println!(\"{}\", s); }";
+        let prog = hrust::compile_source(src, "fused.hrs").unwrap();
+        let full = hrust::run_program(&prog, &Limits::default(), true);
+        assert_eq!(full.code, 0);
+        let limits = Limits { snapshot: at(1000), ..Default::default() };
+        let out = hrust::run_program(&prog, &limits, true);
+        assert_eq!(out.code, EXIT_SNAPSHOT, "{}", out.stderr);
+        let r = hrust::resume_program(out.snapshot.as_ref().unwrap(), &ResumeOptions::default(), true).unwrap();
+        assert_eq!(r.code, 0);
+        assert_eq!(r.stdout, full.stdout);
     })
 }
