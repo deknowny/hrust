@@ -1,0 +1,14 @@
+// hrust-args: --allow-run=true,sh
+// A program outside --allow-run is an io::Error PermissionDenied in both modes.
+use std::process::Command;
+
+fn main() {
+    println!("{:?}", Command::new("true").status().map(|s| s.success()));
+    match Command::new("echo").arg("hi").output() {
+        Ok(o) => println!("ran: {:?}", o.stdout),
+        Err(e) => println!("echo: {:?}", e),
+    }
+    let out = Command::new("/bin/sh").args(["-c", "exit 7"]).output().unwrap();
+    println!("{:?}", out.status.code());
+    std::process::exit(3);
+}

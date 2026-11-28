@@ -1,0 +1,6 @@
+// Without --allow-fs both modes reject the program before it runs (H013).
+use std::fs;
+
+fn main() {
+    println!("{:?}", fs::read_to_string("Cargo.toml").is_ok());
+}

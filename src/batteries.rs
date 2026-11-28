@@ -72,6 +72,16 @@ pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>, at: &mut Vec<(&'st
     }
 }
 
+/// Sources of a native build (`hrust build`) besides the batteries, by their
+/// path in this repository: the leaf primitives, the std facade, and the
+/// permission checks they share with the VM (`hrust_rt.rs` includes
+/// `../src/perms.rs`).
+pub const NATIVE_SOURCES: &[(&str, &str)] = &[
+    ("batteries/hrust_rt.rs", include_str!("../batteries/hrust_rt.rs")),
+    ("batteries/hrust_std.rs", include_str!("../batteries/hrust_std.rs")),
+    ("src/perms.rs", include_str!("perms.rs")),
+];
+
 pub fn source(name: &str) -> Option<(&'static str, &'static str)> {
     BATTERIES.iter().find(|b| b.0 == name).map(|b| (b.1, b.2))
 }

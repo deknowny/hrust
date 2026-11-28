@@ -386,10 +386,30 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 
 - `hrust run` executes in the sandboxed VM (fuel, memory limit, determinism).
   It is the mode for untrusted code.
-- `hrust build` generates a Cargo crate (`main.rs` plus pure-Rust stub crates of
-  the batteries) and compiles it with rustc; `--eject` writes the crate only.
-  It is the mode for speed. It has no fuel and is not deterministic;
-  `--mem-limit` sets `RLIMIT_AS` on Linux (macOS does not enforce `RLIMIT_AS`).
+- `hrust build` checks the program exactly as `run` does (same flags, so H013
+  stops it before rustc), generates a Cargo crate and compiles it with rustc
+  (`cargo build --release`, overflow checks on as in `run`) to `./NAME`
+  (`-o OUT`); `--run` runs it with the arguments after the file, `--eject[=DIR]`
+  writes the crate only. It is the mode for speed: no fuel, and not
+  deterministic beyond what the program itself guarantees. The crate holds the
+  program's files unchanged (`src/main.rs`, modules beside it), the batteries
+  it uses as crates of their own `.hrs` sources, `hrust_rt` (the leaf primitives
+  on std, `batteries/hrust_rt.rs`, with the VM's permission code
+  `src/perms.rs`) and `hrust_std`, which is the program's and the batteries'
+  `std` (`std = { package = "hrust_std" }`): std re-exported, with `fs`
+  (paths checked), `env::args` (the script path first) and `env::vars`
+  (sorted), `time::{Instant, SystemTime}` and `thread::sleep` (the virtual clock
+  without `--allow-time`), `process` and `net` (the `std_process` / `std_net`
+  batteries). The flags are compiled in (`HRUST_GRANT` in
+  `.cargo/config.toml`); file names are remapped so panics name the `.hrs`
+  files. `--mem-limit` applies only to `--run`, which starts the binary under
+  `sh -c 'ulimit -v KB; exec ...'` (Linux; macOS does not enforce it): the
+  binary has no limit code. `hrust-cli/tests/modes.rs` checks that `hrust run`
+  and `hrust build --run` give the same stdout, exit code and stderr (without
+  Rust's thread ids and backtrace note) on every test program. Outside that
+  contract: fuel and memory limits (exit 102 / 103 vs. none or the OS
+  killing the process), `HashMap` order, the interleaving of threads (OS
+  threads in `build`, fibers in `run`), `Debug` of `Instant` / `SystemTime`.
 - Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`,
   `--allow-env`, `--allow-time`, `--allow-threads`) are off by default and the same for both
   modes. `check` rejects programs that use a capability they were not granted
@@ -490,6 +510,7 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
 ```
 hrust run [FLAGS] FILE.hrs [ARGS...]               # check + compile + execute
 hrust check FILE.hrs                          # check only, exit 0/1
+hrust build [FLAGS] [--run] [--eject[=DIR]] [-o OUT] FILE.hrs [ARGS...]  # native binary (§6)
 hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...] # continue from a snapshot (§4.1)
 hrust repl                                    # interactive
 ```

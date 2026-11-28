@@ -43,6 +43,8 @@ jobs:
         run: cargo test --test borrowck -- --nocapture
       - name: batteries (real crates built by cargo vs hrust batteries)
         run: cargo test --release --test batteries -- --nocapture
+      - name: modes (hrust run == hrust build --run on every program)
+        run: cargo test -p hrust-cli --release --test modes -- --nocapture
 
   bench:
     name: bench (${{ matrix.os }})

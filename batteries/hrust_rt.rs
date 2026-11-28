@@ -1,10 +1,76 @@
 //! Leaf primitives of the batteries for native builds: the same signatures as
 //! the VM natives behind `hrust_rt::*` (`src/natives.rs`, `rt.*`), on std.
-//! `tests/batteries.rs` compiles every battery against this crate; a native
-//! `build` links it in place of the VM natives.
+//! `tests/batteries.rs` compiles every battery against this crate; `hrust
+//! build` links it in place of the VM natives, together with the std facade
+//! (`hrust_std.rs`) that routes `std::fs`, `std::env`, `std::time`,
+//! `std::thread::sleep`, `std::process` and `std::net` through it.
+//!
+//! Permissions are the VM's own code (`src/perms.rs`), granted at build time:
+//! `hrust build` sets `HRUST_GRANT` to the `--allow-*` flags, one per line, and
+//! `HRUST_SCRIPT` to the script path (`env::args()[0]`, as in `hrust run`).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "../src/perms.rs"]
+#[allow(dead_code)]
+mod perms;
+
+/// The permissions this binary was built with (no flags: everything denied).
+fn grant() -> &'static perms::Permissions {
+    static G: OnceLock<perms::Permissions> = OnceLock::new();
+    G.get_or_init(|| {
+        let mut p = perms::Permissions::default();
+        for flag in option_env!("HRUST_GRANT").unwrap_or("").lines().filter(|l| !l.is_empty()) {
+            let _ = p.parse_flag(flag);
+        }
+        p
+    })
+}
+
+fn denied(msg: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)
+}
+
+/// Check a path against `--allow-fs` (as the VM does on every `std::fs` call):
+/// the normalized path, or `PermissionDenied`.
+pub fn check_path(path: &str) -> std::io::Result<std::path::PathBuf> {
+    grant().check_path(path).map_err(denied)
+}
+
+/// `std::env::args()`: the script path, then the arguments after it.
+pub fn args() -> Vec<String> {
+    let mut v = vec![option_env!("HRUST_SCRIPT").unwrap_or("main").to_string()];
+    v.extend(std::env::args().skip(1));
+    v
+}
+
+/// `--allow-time`: the real clock. Without it `Instant` and `SystemTime` run on
+/// the virtual clock, which only `thread::sleep` moves.
+pub fn time_real() -> bool {
+    grant().time
+}
+
+/// `--epoch` (seconds since 1970): where the virtual `SystemTime` starts.
+pub fn epoch() -> u64 {
+    grant().epoch
+}
+
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+
+/// Nanoseconds slept on the virtual clock so far.
+pub fn clock() -> u64 {
+    CLOCK.load(Ordering::SeqCst)
+}
+
+/// `thread::sleep` on the virtual clock: the clock moves to the wake-up time,
+/// nothing waits (as fibers in the VM).
+pub fn sleep_virtual(nanos: u64) {
+    let now = CLOCK.load(Ordering::SeqCst);
+    CLOCK.fetch_max(now.saturating_add(nanos), Ordering::SeqCst);
+    std::thread::yield_now();
+}
 
 /// Run a program to completion. Modes (stdin, stdout, stderr): 1 inherit,
 /// 2 piped, 3 null. Returns (raw wait status, exit code or `i32::MIN`, stdout, stderr).
@@ -19,6 +85,7 @@ pub fn process_run(
     stdin: Vec<u8>,
     modes: (u8, u8, u8),
 ) -> Result<(i32, i32, Vec<u8>, Vec<u8>), std::io::Error> {
+    grant().check_run(&program).map_err(denied)?;
     let mut cmd = Command::new(&program);
     cmd.args(&args);
     if clear {
@@ -78,6 +145,7 @@ fn with<T>(h: u64, f: impl FnOnce(&mut TcpStream) -> std::io::Result<T>) -> std:
 
 /// Connect (timeout in ms, 0 = none); a handle for the other `tcp_*` calls.
 pub fn tcp_connect(host: String, port: u16, ms: u64) -> std::io::Result<u64> {
+    grant().check_host(&host, port).map_err(denied)?;
     let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve to any address");
     for addr in (host.as_str(), port).to_socket_addrs()? {
         let c = if ms > 0 { TcpStream::connect_timeout(&addr, Duration::from_millis(ms)) } else { TcpStream::connect(addr) };
