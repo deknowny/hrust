@@ -1,0 +1,80 @@
+// `impl Tr for &X` next to `impl Tr for X`: which impl a call picks, as rustc
+trait Name {
+    fn name(&self) -> String;
+    fn twice(&self) -> String {
+        format!("{}{}", self.name(), self.name())
+    }
+}
+
+trait Consume {
+    fn consume(self) -> String;
+}
+
+struct X {
+    id: i32,
+}
+
+// the reference impl first: lookup must not take it for `X`
+impl Name for &X {
+    fn name(&self) -> String {
+        format!("&X{}", self.id)
+    }
+}
+
+impl Name for X {
+    fn name(&self) -> String {
+        format!("X{}", self.id)
+    }
+}
+
+impl Name for &mut X {
+    fn name(&self) -> String {
+        format!("&mut X{}", self.id)
+    }
+}
+
+impl Consume for X {
+    fn consume(self) -> String {
+        format!("X{} consumed", self.id)
+    }
+}
+
+impl Consume for &X {
+    fn consume(self) -> String {
+        format!("&X{} looked at", self.id)
+    }
+}
+
+fn show<T: Name>(t: T) -> String {
+    t.name()
+}
+
+fn show_ref<T: Name>(t: &T) -> String {
+    t.twice()
+}
+
+fn eat<T: Consume>(t: T) -> String {
+    t.consume()
+}
+
+fn main() {
+    let mut x = X { id: 1 };
+    // generic calls: `T` is what is passed
+    println!("{}", show(&x));
+    println!("{}", show(X { id: 2 }));
+    println!("{}", show(&mut x));
+    println!("{}", show_ref(&x));
+    println!("{}", show_ref(&&x));
+    println!("{}", eat(&x));
+    // `Trait::method`: `Self` comes from the argument
+    println!("{}", Name::name(&x));
+    println!("{}", Name::name(&&x));
+    let r = &x;
+    println!("{}", Name::name(&r));
+    println!("{}", Consume::consume(r));
+    // method calls find `X`'s impl first through the reference
+    println!("{}", r.name());
+    println!("{}", (&x).name());
+    println!("{}", x.twice());
+    println!("{}", eat(x));
+}
