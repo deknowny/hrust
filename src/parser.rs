@@ -9,6 +9,7 @@ pub struct Parser {
     i: usize,
     next_id: NodeId,
     no_struct: bool,
+    hoisted: Vec<Item>,
 }
 
 type PResult<T> = Result<T, Diag>;
@@ -20,7 +21,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
-    let mut p = Parser { toks, i: 0, next_id: 0, no_struct: false };
+    let mut p = Parser { toks, i: 0, next_id: 0, no_struct: false, hoisted: vec![] };
     let mut items = Vec::new();
     while !p.at_eof() {
         p.skip_attrs_inner()?;
@@ -29,12 +30,13 @@ pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
         }
         items.push(p.item()?);
     }
+    items.append(&mut p.hoisted);
     Ok((Program { items }, p.next_id))
 }
 
 /// Parse REPL input: either items or statements. Returns (items, stmts-as-block).
 pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Option<Block>, NodeId)> {
-    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false };
+    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false, hoisted: vec![] };
     if p.looks_like_item() {
         let mut items = Vec::new();
         while !p.at_eof() {
@@ -753,6 +755,12 @@ impl Parser {
                 if self.is_punct("#") {
                     // attributes on statements (e.g. #[allow]) — skip
                     self.attrs()?;
+                    continue;
+                }
+                if self.is_kw("fn") {
+                    // nested fn items are hoisted to the top level
+                    let f = self.fn_decl(false)?;
+                    self.hoisted.push(Item::Fn(f));
                     continue;
                 }
                 return Err(Diag::new("H010", "items inside function bodies are not supported in v0", self.pos()));

@@ -135,3 +135,28 @@ pub struct Program {
     pub main_err_ty: u32,
     pub file: String,
 }
+
+impl Op {
+    /// Highest register (exclusive) touched by the instruction, for load-time verification.
+    pub fn reg_bound(&self) -> u32 {
+        use Op::*;
+        let m = |xs: &[u32]| xs.iter().map(|x| x + 1).max().unwrap_or(0);
+        match *self {
+            Fuel(_) | Jmp(_) | Unreachable => 0,
+            Const(d, _) | Int(d, _) | Unit(d) | Variant(d, _) | FuncRef(d, _) => m(&[d]),
+            Move(a, b) | Take(a, b) | Load(a, b) | FNeg(a, b) | Not(a, b) | ProjDeref(a, b) | Tag(a, b) | Len(a, b) | RefLocal(a, b) | StoreRef(a, b) => m(&[a, b]),
+            INeg(_, a, b) | INot(_, a, b) | Cast(_, _, a, b) => m(&[a, b]),
+            IBin(_, _, d, a, b) | FBin(_, _, d, a, b) | ICmp(_, _, d, a, b) => m(&[d, a, b]),
+            FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
+            JmpIf(c, _) | JmpIfNot(c, _) | Ret(c) | Print(c, _) | Panic(c) => m(&[c]),
+            Call(_, a, n, d) => m(&[d]).max(a + n),
+            CallValue(f, a, n, d) => m(&[f, d]).max(a + n),
+            Native(_, a, n, d, _) => m(&[d]).max(a + n),
+            MakeTuple(d, b, n) | MakeVec(d, b, n) | MakeEnum(d, _, b, n) | MakeClosure(d, _, b, n, _) => m(&[d]).max(b + n),
+            Field(d, s, _) | Proj(d, s, _) | IsTag(d, s, _) | ProjIndex(d, s, _, _) | ProjSlice(d, s, _, _) | RefField(d, s, _) => m(&[d, s]),
+            Format(d, _, a) => m(&[d, a]),
+            IntoIter(d, s, _) => m(&[d, s]),
+            IterNext(d, s, _) => m(&[d, s]),
+        }
+    }
+}

@@ -1,0 +1,134 @@
+//! Differential tests: every `tests/programs/*.hrs` is compiled with
+//! `rustc --edition 2021 -O` and run with hrust; stdout and the exit code must be
+//! identical, and for panics the location and message must match.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+struct Run {
+    stdout: Vec<u8>,
+    code: i32,
+    panic: Option<(String, String)>,
+}
+
+/// Extract (line:col, message) from a panic report on stderr.
+fn panic_of(stderr: &str) -> Option<(String, String)> {
+    let i = stderr.find("panicked at ")?;
+    let rest = &stderr[i + "panicked at ".len()..];
+    let colon_nl = rest.find(":\n")?;
+    let loc = &rest[..colon_nl];
+    let mut parts = loc.rsplitn(3, ':');
+    let col = parts.next()?;
+    let line = parts.next()?;
+    let msg_all = &rest[colon_nl + 2..];
+    let msg = match msg_all.find("\nnote: ") {
+        Some(k) => &msg_all[..k],
+        None => msg_all.trim_end(),
+    };
+    Some((format!("{}:{}", line, col), msg.to_string()))
+}
+
+fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
+    let name = src.file_stem().unwrap().to_string_lossy().to_string();
+    let rs = out_dir.join(format!("{}.rs", name));
+    std::fs::copy(src, &rs).map_err(|e| e.to_string())?;
+    let exe = out_dir.join(&name);
+    let c = Command::new("rustc").args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&rs).output().map_err(|e| format!("rustc: {}", e))?;
+    if !c.status.success() {
+        return Err(format!("rustc rejected {}:\n{}", src.display(), String::from_utf8_lossy(&c.stderr)));
+    }
+    let r = Command::new(&exe).output().map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&r.stderr).to_string();
+    Ok(Run { stdout: r.stdout, code: r.status.code().unwrap_or(-1), panic: panic_of(&stderr) })
+}
+
+fn run_hrust(src: &Path) -> Result<Run, String> {
+    let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
+    let file = src.to_string_lossy().to_string();
+    let h = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            let prog = hrust::compile_source(&text, &file).map_err(|d| d.render(&file))?;
+            let out = hrust::run_program(&prog, &hrust::vm::Limits::default(), true);
+            Ok(Run { stdout: out.stdout, code: out.code, panic: panic_of(&out.stderr) })
+        })
+        .map_err(|e| e.to_string())?;
+    h.join().unwrap_or_else(|_| Err("hrust itself crashed (host panic)".to_string()))
+}
+
+fn programs() -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map(|e| e == "hrs").unwrap_or(false)).collect();
+    v.sort();
+    if let Ok(only) = std::env::var("HRUST_ONLY") {
+        v.retain(|p| p.to_string_lossy().contains(&only));
+    }
+    v
+}
+
+#[test]
+fn differential() {
+    if Command::new("rustc").arg("--version").output().is_err() {
+        eprintln!("rustc not found: skipping differential tests");
+        return;
+    }
+    let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("diff");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let progs = programs();
+    assert!(!progs.is_empty());
+    let queue = Arc::new(Mutex::new(progs.clone()));
+    let failures = Arc::new(Mutex::new(Vec::<String>::new()));
+    let workers: usize = std::env::var("HRUST_JOBS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+    let mut handles = vec![];
+    for _ in 0..workers {
+        let queue = queue.clone();
+        let failures = failures.clone();
+        let out_dir = out_dir.clone();
+        handles.push(std::thread::spawn(move || loop {
+            let p = match queue.lock().unwrap().pop() {
+                Some(p) => p,
+                None => break,
+            };
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let fail = |m: String| failures.lock().unwrap().push(format!("{}: {}", name, m));
+            let r = match run_rustc(&p, &out_dir) {
+                Ok(r) => r,
+                Err(e) => {
+                    fail(e);
+                    continue;
+                }
+            };
+            let h = match run_hrust(&p) {
+                Ok(h) => h,
+                Err(e) => {
+                    fail(format!("hrust rejected the program:\n{}", e));
+                    continue;
+                }
+            };
+            if h.stdout != r.stdout {
+                fail(format!(
+                    "stdout differs\n--- rustc\n{}\n--- hrust\n{}",
+                    String::from_utf8_lossy(&r.stdout),
+                    String::from_utf8_lossy(&h.stdout)
+                ));
+                continue;
+            }
+            if h.code != r.code {
+                fail(format!("exit code differs: rustc {} hrust {} ({:?})", r.code, h.code, h.panic));
+                continue;
+            }
+            if h.panic != r.panic {
+                fail(format!("panic differs:\n  rustc {:?}\n  hrust {:?}", r.panic, h.panic));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let f = failures.lock().unwrap();
+    if !f.is_empty() {
+        panic!("{} of {} programs failed:\n\n{}", f.len(), progs.len(), f.join("\n\n"));
+    }
+    eprintln!("{} programs: hrust output identical to rustc", progs.len());
+}

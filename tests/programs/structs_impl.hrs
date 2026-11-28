@@ -1,0 +1,74 @@
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Point {
+    fn new(x: i32, y: i32) -> Self {
+        Point { x, y }
+    }
+    fn origin() -> Point {
+        Point::default()
+    }
+    fn manhattan(&self) -> i32 {
+        self.x.abs() + self.y.abs()
+    }
+    fn translate(&mut self, dx: i32, dy: i32) {
+        self.x += dx;
+        self.y += dy;
+    }
+    fn scaled(self, k: i32) -> Point {
+        Point { x: self.x * k, ..self }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Polygon {
+    name: String,
+    points: Vec<Point>,
+}
+
+impl Polygon {
+    fn perimeter_hint(&self) -> i32 {
+        self.points.iter().map(|p| p.manhattan()).sum()
+    }
+    fn add(&mut self, p: Point) -> &mut Self {
+        self.points.push(p);
+        self
+    }
+}
+
+#[derive(Debug)]
+struct Unit;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Meters(f64);
+
+fn main() {
+    let mut p = Point::new(3, -4);
+    println!("{:?} {}", p, p.manhattan());
+    p.translate(1, 1);
+    println!("{:?}", p);
+    let q = p.clone().scaled(2);
+    println!("{:?} {:?} {}", p, q, p == q);
+    println!("{:?}", Point::origin());
+    let mut poly = Polygon { name: "tri".to_string(), points: vec![] };
+    poly.add(Point::new(1, 1)).add(Point::new(2, 3));
+    poly.add(Point { x: -1, y: 0 });
+    println!("{} {}", poly.name, poly.perimeter_hint());
+    println!("{:?}", poly);
+    println!("{:#?}", poly);
+    let copy = poly.clone();
+    poly.points[0].x = 100;
+    println!("{} {}", poly.points[0].x, copy.points[0].x);
+    println!("{:?}", Unit);
+    let m = Meters(2.5);
+    let n = m;
+    println!("{:?} {:?} {}", m, n, m.0 + n.0);
+    let Point { x, y } = q;
+    println!("{} {}", x, y);
+    let pts = vec![Point::new(1, 2), Point::new(-3, 0)];
+    let far = pts.iter().max_by_key(|p| p.manhattan()).unwrap();
+    println!("{:?}", far);
+}

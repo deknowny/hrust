@@ -1,0 +1,54 @@
+fn main() {
+    let a: i32 = 17;
+    let b = 5;
+    println!("{} {} {} {} {}", a + b, a - b, a * b, a / b, a % b);
+    println!("{} {}", -a / b, -a % b);
+    let x: u8 = 200;
+    let y: u8 = 55;
+    println!("{}", x + y);
+    let big: i64 = 9_000_000_000;
+    println!("{}", big * 2);
+    let u: u64 = 18_000_000_000_000_000_000;
+    println!("{} {}", u, u / 7);
+    let f = 3.0_f64;
+    println!("{} {} {} {}", f / 2.0, f * 1.5, 1.0 / 3.0, 2.0f64.sqrt());
+    println!("{} {} {}", 1e21, 1.5e-7, 100.0);
+    println!("{:?} {:?} {:?}", 1.0, 0.1 + 0.2, 1e21);
+    let g: f32 = 0.1;
+    println!("{} {}", g, g * 3.0);
+    println!("{} {} {}", 7 as f64 / 2.0, 7.9 as i32, -7.9 as i32);
+    println!("{} {} {}", 300i32 as u8, -1i32 as u32, 255u8 as i8);
+    println!("{} {}", 'A' as u32, 97u8 as char);
+    println!("{} {}", true as i32, (3 > 2) as u8);
+    let (p, q) = (1, "two");
+    println!("{} {}", p, q);
+    let t = (1, 2.5, 'c', "s", true);
+    println!("{:?}", t);
+    println!("{} {}", t.0, t.2);
+    let z = {
+        let w = 10;
+        w * w
+    };
+    println!("{}", z);
+    let s = if z > 50 { "big" } else { "small" };
+    println!("{}", s);
+    let shadow = 5;
+    let shadow = shadow * 2;
+    let shadow = format!("{}!", shadow);
+    println!("{}", shadow);
+    println!("{} {} {}", i32::MAX, i64::MIN, u8::MAX);
+    println!("{} {}", 2i32.pow(10), (-8i32).abs());
+    println!("{} {} {}", 10.max(3), 10.min(3), (-5i32).signum());
+    println!("{} {}", 17 / 3 * 3, 1 << 10);
+    println!("{} {} {}", 0b1010 & 0b0110, 0b1010 | 0b0110, 0b1010 ^ 0b0110);
+    println!("{} {}", -16 >> 2, !0u8);
+    println!("{} {}", 7.0_f64.floor(), (2.5_f64).round());
+    println!("{}", (0..5).map(|i| i * 2).sum::<i32>());
+    let unit = ();
+    println!("{:?}", unit);
+    println!("{}", i32::MAX.checked_add(1).is_none());
+    println!("{}", 250u8.wrapping_add(10));
+    println!("{}", 250u8.saturating_add(10));
+    println!("{:?}", 5i32.checked_div(0));
+    println!("{}", (-7i32).rem_euclid(3));
+}

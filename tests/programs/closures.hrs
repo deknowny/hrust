@@ -1,0 +1,72 @@
+fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
+    f(x)
+}
+
+fn apply_mut(mut f: impl FnMut(i32), n: i32) {
+    for i in 0..n {
+        f(i);
+    }
+}
+
+fn make_adder(k: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + k
+}
+
+fn make_counter() -> impl FnMut() -> u32 {
+    let mut count = 0;
+    move || {
+        count += 1;
+        count
+    }
+}
+
+fn compose(f: Box<dyn Fn(i32) -> i32>, g: Box<dyn Fn(i32) -> i32>) -> Box<dyn Fn(i32) -> i32> {
+    Box::new(move |x| g(f(x)))
+}
+
+fn main() {
+    let double = |x| x * 2;
+    println!("{}", apply(double, 21));
+    let offset = 10;
+    println!("{}", apply(|x| x + offset, 5));
+    let mut total = 0;
+    apply_mut(|i| total += i, 5);
+    println!("total {}", total);
+    let add5 = make_adder(5);
+    println!("{} {}", add5(1), add5(10));
+    let mut c = make_counter();
+    c();
+    c();
+    println!("counter {}", c());
+    let mut other = make_counter();
+    println!("other {}", other());
+    let f = compose(Box::new(|x| x + 1), Box::new(|x| x * 10));
+    println!("{}", f(4));
+    let mut log: Vec<String> = Vec::new();
+    let mut record = |s: &str| log.push(s.to_uppercase());
+    record("a");
+    record("b");
+    println!("{:?}", log);
+    let names = vec!["x".to_string(), "yy".to_string()];
+    let lens: Vec<usize> = names.iter().map(|n| n.len()).collect();
+    println!("{:?} {:?}", names, lens);
+    let fs: Vec<Box<dyn Fn(i32) -> i32>> = vec![Box::new(|x| x + 1), Box::new(|x| x * x), Box::new(move |x| x - offset)];
+    for g in &fs {
+        print!("{} ", g(7));
+    }
+    println!();
+    let mut v = vec![5, 3, 8, 1];
+    let mut comparisons = 0;
+    v.sort_by(|a, b| {
+        comparisons += 1;
+        a.cmp(b)
+    });
+    println!("{:?} {}", v, comparisons > 0);
+    let fact = |n: u64| -> u64 { (1..=n).product() };
+    println!("{}", fact(10));
+    fn helper(x: i32) -> i32 {
+        x * 3
+    }
+    let r: Vec<i32> = vec![1, 2, 3].into_iter().map(helper).collect();
+    println!("{:?}", r);
+}

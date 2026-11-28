@@ -640,13 +640,9 @@ impl<'p> Vm<'p> {
                             self.native_ret = v;
                             self.stack.truncate(fr.base);
                         } else {
-                            let caller = self.frames.last().unwrap();
-                            let cend = caller.base + prog.funcs[caller.func as usize].nregs as usize;
+                            // registers of the finished frame are dead: release them
                             let fend = (fr.base + func.nregs as usize).min(self.stack.len());
-                            if self.stack.len() > cend {
-                                self.stack.truncate(cend);
-                            }
-                            for i in fr.base..fend.min(cend) {
+                            for i in fr.base..fend {
                                 self.stack[i] = Value::Unit;
                             }
                             self.stack[fr.ret] = v;

@@ -1,0 +1,76 @@
+fn main() {
+    let mut s = String::new();
+    s.push_str("Hello");
+    s.push(',');
+    s.push(' ');
+    s += "World";
+    println!("{} len={}", s, s.len());
+    println!("{}", s.to_uppercase());
+    println!("{}", s.to_lowercase());
+    let rev: String = s.chars().rev().collect();
+    println!("{}", rev);
+    let words: Vec<&str> = "  the quick  brown fox ".split_whitespace().collect();
+    println!("{:?}", words);
+    println!("[{}]", "  padded  ".trim());
+    println!("[{}] [{}]", "xxabcxx".trim_matches('x'), "  a ".trim_start());
+    println!("{}", "a-b-c".replace("-", "+"));
+    println!("{:?} {:?}", "hello".find('l'), "hello".find("z"));
+    println!("{} {}", "hello".contains("ell"), "hello".starts_with("he"));
+    println!("{}", "hello".ends_with('o'));
+    let parts: Vec<String> = "a,b,,c".split(',').map(|p| p.to_string()).collect();
+    println!("{:?}", parts);
+    let n: Vec<&str> = "k=v=w".splitn(2, '=').collect();
+    println!("{:?}", n);
+    println!("{:?}", "key: value".split_once(": "));
+    let caps: String = "hello world".split(' ').map(|w| {
+        let mut c = w.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => String::new(),
+        }
+    }).collect::<Vec<String>>().join(" ");
+    println!("{}", caps);
+    for (i, c) in "héllo".char_indices() {
+        print!("{}:{} ", i, c);
+    }
+    println!();
+    println!("{}", "héllo".len());
+    println!("{}", "héllo".chars().count());
+    let bytes: Vec<u8> = "AZ".bytes().collect();
+    println!("{:?}", bytes);
+    println!("{}", &s[0..5]);
+    println!("{}", "abc".repeat(3));
+    let c = 'q';
+    println!("{} {} {}", c.is_alphabetic(), c.is_numeric(), c.to_ascii_uppercase());
+    println!("{:?}", '7'.to_digit(10));
+    println!("{}", "Zebra" < "apple");
+    println!("{:?}", "a b c".split(' ').rev().collect::<Vec<_>>());
+    let mut t = String::from("abc");
+    t.insert(1, 'X');
+    let popped = t.pop();
+    println!("{} {:?}", t, popped);
+    println!("{}", t);
+    println!("{:>8}|{:<8}|{:^8}|", "r", "l", "c");
+    println!("{:*^9}", "mid");
+    println!("{:.3}", "truncate");
+    println!("{:?}", "quote\"and\\slash\n");
+    println!("{:?}", 'x');
+    let lines: Vec<&str> = "one\ntwo\r\nthree\n".lines().collect();
+    println!("{:?}", lines);
+    println!("{:?}", "a1b2c3".chars().filter(|c| c.is_ascii_digit()).collect::<String>());
+    println!("{:?}", "Mary had a lamb".matches('a').count());
+    println!("{:?}", "pre_fix".strip_prefix("pre_"));
+    let num = "42".parse::<i32>().unwrap() + 1;
+    println!("{}", num);
+    println!("{:?}", "4x2".parse::<i32>());
+    println!("{:?}", "".parse::<u8>());
+    println!("{:?}", "300".parse::<u8>());
+    println!("{:?}", "-3.5".parse::<f64>());
+    let joined = vec!["x", "y", "z"].concat();
+    println!("{}", joined);
+    println!("{}", String::from_utf8_lossy(&[104, 105]));
+    let mut owned = "keep".to_owned();
+    owned.truncate(2);
+    println!("{}", owned);
+    println!("{}", format!("{}-{}", "a", 1) + "!");
+}

@@ -315,6 +315,13 @@ impl<'a> Compiler<'a> {
         f.code = st.code;
         f.spans = st.spans;
         f.nregs = st.max.max(f.nparams) + 1;
+        let bound = f.code.iter().map(|o| o.reg_bound()).max().unwrap_or(0);
+        if bound > f.nregs {
+            f.nregs = bound;
+            if std::env::var("HRUST_DEBUG").is_ok() {
+                eprintln!("register overflow in {}: {} > {}", f.name, bound, st.max);
+            }
+        }
     }
 
     fn compile_fn(&mut self, id: u32) -> CResult<()> {

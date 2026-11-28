@@ -2191,8 +2191,13 @@ impl Checker {
             ExprKind::Cast(x, te) => {
                 let target = self.ty_of(te)?;
                 let tr = self.resolve(&target);
+                let is_int_lit = match &x.kind {
+                    ExprKind::Lit(Lit::Int(_, None)) => true,
+                    ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Lit(Lit::Int(_, None))),
+                    _ => false,
+                };
                 let hint = match tr {
-                    Ty::Int(_) | Ty::Float(_) => None,
+                    Ty::Int(_) if is_int_lit => Some(&target),
                     _ => None,
                 };
                 let t = self.check_expr(x, hint)?;
@@ -2462,9 +2467,13 @@ impl Checker {
                     self.t.res.insert(e.id, r.clone());
                     return Ok(match (c, i) {
                         (Con::Option, 0) => {
-                            let t = match expected.map(|x| self.resolve(x)) {
-                                Some(Ty::App(Con::Option, a)) => a[0].clone(),
-                                _ => self.fresh(),
+                            let t = if let Some(g) = p.segs.last().unwrap().generics.first() {
+                                self.ty_of(g)?
+                            } else {
+                                match expected.map(|x| self.resolve(x)) {
+                                    Some(Ty::App(Con::Option, a)) => a[0].clone(),
+                                    _ => self.fresh(),
+                                }
                             };
                             Ty::option(t)
                         }

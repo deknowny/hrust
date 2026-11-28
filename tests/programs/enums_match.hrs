@@ -1,0 +1,98 @@
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle { r: f64 },
+    Rect(f64, f64),
+    Square(f64),
+    Empty,
+}
+
+impl Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Shape::Circle { r } => 3.0 * r * r,
+            Shape::Rect(w, h) => w * h,
+            Shape::Square(s) => s * s,
+            Shape::Empty => 0.0,
+        }
+    }
+}
+
+fn classify(n: i32) -> &'static str {
+    match n {
+        i32::MIN..=-1 => "negative",
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        x if x % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+
+fn describe(p: (i32, i32)) -> String {
+    match p {
+        (0, 0) => "origin".to_string(),
+        (x, 0) | (0, x) => format!("axis {}", x),
+        (x, y) if x == y => format!("diag {}", x),
+        (x @ 1..=9, y) => format!("small x {} y {}", x, y),
+        _ => "other".to_string(),
+    }
+}
+
+fn first_two(v: &[i32]) -> String {
+    match v {
+        [] => "empty".to_string(),
+        [a] => format!("one {}", a),
+        [a, b] => format!("two {} {}", a, b),
+        [a, .., z] => format!("many {}..{}", a, z),
+    }
+}
+
+fn main() {
+    let shapes = vec![Shape::Circle { r: 1.0 }, Shape::Rect(2.0, 3.5), Shape::Square(4.0), Shape::Empty];
+    for s in &shapes {
+        println!("{:?} -> {}", s, s.area());
+    }
+    for n in [-5, 0, 2, 3, 10, 11] {
+        println!("{} {}", n, classify(n));
+    }
+    for p in [(0, 0), (5, 0), (0, -2), (3, 3), (4, 7), (12, 1)] {
+        println!("{}", describe(p));
+    }
+    for v in [vec![], vec![1], vec![1, 2], vec![1, 2, 3, 4]] {
+        println!("{}", first_two(&v));
+    }
+    let maybe: Option<i32> = Some(7);
+    if let Some(x) = maybe {
+        println!("got {}", x);
+    }
+    let mut stack = vec![1, 2, 3];
+    while let Some(top) = stack.pop() {
+        print!("{} ", top);
+    }
+    println!();
+    let text = "42";
+    let Ok(num) = text.parse::<i32>() else {
+        println!("bad");
+        return;
+    };
+    println!("num {}", num);
+    println!("{}", matches!(shapes[1], Shape::Rect(w, _) if w > 1.0));
+    println!("{}", shapes.iter().filter(|s| matches!(s, Shape::Square(_) | Shape::Empty)).count());
+    let c = 'k';
+    let kind = match c {
+        'a' | 'e' | 'i' | 'o' | 'u' => "vowel",
+        'a'..='z' => "consonant",
+        _ => "other",
+    };
+    println!("{}", kind);
+    let pair = (Some(1), None::<i32>);
+    match pair {
+        (Some(a), Some(b)) => println!("both {} {}", a, b),
+        (Some(a), None) => println!("left {}", a),
+        (None, _) => println!("none"),
+    }
+    let nested = Some(Shape::Square(2.0));
+    if let Some(Shape::Square(side)) = nested {
+        println!("side {}", side);
+    }
+    println!("{}", shapes[0] == Shape::Circle { r: 1.0 });
+}

@@ -98,6 +98,14 @@ fn real_main(args: Vec<String>) -> i32 {
                     return 1;
                 }
             };
+            if std::env::var("HRUST_DUMP").is_ok() {
+                for (i, f) in prog.funcs.iter().enumerate() {
+                    eprintln!("fn #{} {} params={} regs={}", i, f.name, f.nparams, f.nregs);
+                    for (k, op) in f.code.iter().enumerate() {
+                        eprintln!("  {:4} {:?}", k, op);
+                    }
+                }
+            }
             hrust::run_program(&prog, &limits, false).code
         }
         "repl" => repl(limits),
