@@ -1,0 +1,102 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Cmd {
+    Open(String),
+    Deposit(String, u64),
+    Withdraw(String, u64),
+    Transfer { from: String, to: String, amount: u64 },
+    Close(String),
+}
+
+#[derive(Debug, PartialEq)]
+enum BankError {
+    NoAccount(String),
+    Exists(String),
+    Insufficient { need: u64, have: u64 },
+    NotEmpty(u64),
+}
+
+impl fmt::Display for BankError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BankError::NoAccount(n) => write!(f, "no account {}", n),
+            BankError::Exists(n) => write!(f, "account {} exists", n),
+            BankError::Insufficient { need, have } => write!(f, "need {} have {}", need, have),
+            BankError::NotEmpty(b) => write!(f, "balance {} not zero", b),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Bank {
+    accounts: BTreeMap<String, u64>,
+    log: Vec<String>,
+}
+
+impl Bank {
+    fn balance_mut(&mut self, name: &str) -> Result<&mut u64, BankError> {
+        self.accounts.get_mut(name).ok_or_else(|| BankError::NoAccount(name.to_string()))
+    }
+
+    fn apply(&mut self, cmd: &Cmd) -> Result<(), BankError> {
+        match cmd {
+            Cmd::Open(n) => {
+                if self.accounts.contains_key(n) {
+                    return Err(BankError::Exists(n.clone()));
+                }
+                self.accounts.insert(n.clone(), 0);
+            }
+            Cmd::Deposit(n, a) => *self.balance_mut(n)? += a,
+            Cmd::Withdraw(n, a) => {
+                let b = self.balance_mut(n)?;
+                if *b < *a {
+                    return Err(BankError::Insufficient { need: *a, have: *b });
+                }
+                *b -= a;
+            }
+            Cmd::Transfer { from, to, amount } => {
+                if !self.accounts.contains_key(to) {
+                    return Err(BankError::NoAccount(to.clone()));
+                }
+                self.apply(&Cmd::Withdraw(from.clone(), *amount))?;
+                self.apply(&Cmd::Deposit(to.clone(), *amount))?;
+            }
+            Cmd::Close(n) => {
+                let b = *self.balance_mut(n)?;
+                if b != 0 {
+                    return Err(BankError::NotEmpty(b));
+                }
+                self.accounts.remove(n);
+            }
+        }
+        self.log.push(format!("{:?}", cmd));
+        Ok(())
+    }
+}
+
+fn main() {
+    let cmds = vec![
+        Cmd::Open("ann".into()),
+        Cmd::Open("bob".into()),
+        Cmd::Deposit("ann".into(), 100),
+        Cmd::Withdraw("bob".into(), 5),
+        Cmd::Transfer { from: "ann".into(), to: "bob".into(), amount: 30 },
+        Cmd::Transfer { from: "ann".into(), to: "cy".into(), amount: 1 },
+        Cmd::Open("ann".into()),
+        Cmd::Close("bob".into()),
+        Cmd::Withdraw("bob".into(), 30),
+        Cmd::Close("bob".into()),
+    ];
+    let mut bank = Bank::default();
+    for (i, c) in cmds.iter().enumerate() {
+        match bank.apply(c) {
+            Ok(()) => println!("{:2} ok", i),
+            Err(e) => println!("{:2} error: {}", i, e),
+        }
+    }
+    println!("{:?}", bank.accounts);
+    println!("{} log entries, last: {}", bank.log.len(), bank.log.last().unwrap());
+    println!("{}", BankError::Insufficient { need: 1, have: 0 } == BankError::Insufficient { need: 1, have: 0 });
+}

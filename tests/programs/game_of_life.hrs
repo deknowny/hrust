@@ -1,0 +1,42 @@
+const W: usize = 10;
+const H: usize = 8;
+
+fn step(g: &Vec<Vec<bool>>) -> Vec<Vec<bool>> {
+    let mut next = vec![vec![false; W]; H];
+    for y in 0..H {
+        for x in 0..W {
+            let mut n = 0;
+            for dy in [-1i32, 0, 1] {
+                for dx in [-1i32, 0, 1] {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let ny = (y as i32 + dy + H as i32) as usize % H;
+                    let nx = (x as i32 + dx + W as i32) as usize % W;
+                    if g[ny][nx] {
+                        n += 1;
+                    }
+                }
+            }
+            next[y][x] = matches!((g[y][x], n), (true, 2) | (true, 3) | (false, 3));
+        }
+    }
+    next
+}
+
+fn show(g: &[Vec<bool>]) -> String {
+    g.iter().map(|row| row.iter().map(|&c| if c { '#' } else { '.' }).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+fn main() {
+    let mut g = vec![vec![false; W]; H];
+    for (x, y) in [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)] {
+        g[y][x] = true;
+    }
+    for gen in 0..4 {
+        println!("gen {}:\n{}", gen, show(&g));
+        g = step(&g);
+    }
+    let alive = g.iter().flatten().filter(|c| **c).count();
+    println!("alive {}", alive);
+}

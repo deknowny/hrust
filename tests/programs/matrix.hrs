@@ -1,0 +1,83 @@
+#[derive(Debug, Clone, PartialEq)]
+struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<f64>,
+}
+
+impl Matrix {
+    fn new(rows: usize, cols: usize) -> Matrix {
+        Matrix { rows, cols, data: vec![0.0; rows * cols] }
+    }
+    fn identity(n: usize) -> Matrix {
+        let mut m = Matrix::new(n, n);
+        for i in 0..n {
+            m.set(i, i, 1.0);
+        }
+        m
+    }
+    fn from(rows: usize, cols: usize, v: &[f64]) -> Matrix {
+        Matrix { rows, cols, data: v.to_vec() }
+    }
+    fn get(&self, r: usize, c: usize) -> f64 {
+        self.data[r * self.cols + c]
+    }
+    fn set(&mut self, r: usize, c: usize, v: f64) {
+        self.data[r * self.cols + c] = v;
+    }
+    fn mul(&self, o: &Matrix) -> Option<Matrix> {
+        if self.cols != o.rows {
+            return None;
+        }
+        let mut out = Matrix::new(self.rows, o.cols);
+        for i in 0..self.rows {
+            for j in 0..o.cols {
+                let mut s = 0.0;
+                for k in 0..self.cols {
+                    s += self.get(i, k) * o.get(k, j);
+                }
+                out.set(i, j, s);
+            }
+        }
+        Some(out)
+    }
+    fn transpose(&self) -> Matrix {
+        let mut t = Matrix::new(self.cols, self.rows);
+        for i in 0..self.rows {
+            for j in 0..self.cols {
+                t.set(j, i, self.get(i, j));
+            }
+        }
+        t
+    }
+    fn print(&self) {
+        for r in 0..self.rows {
+            let row: Vec<String> = (0..self.cols).map(|c| format!("{:6.2}", self.get(r, c))).collect();
+            println!("[{}]", row.join(" "));
+        }
+    }
+}
+
+fn main() {
+    let a = Matrix::from(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    let b = a.transpose();
+    a.print();
+    b.print();
+    let c = a.mul(&b).unwrap();
+    c.print();
+    println!("{}", a.mul(&a).is_none());
+    let i = Matrix::identity(2);
+    println!("{}", c.mul(&i).unwrap() == c);
+    let mut fib = Matrix::from(2, 2, &[1.0, 1.0, 1.0, 0.0]);
+    let base = fib.clone();
+    for _ in 0..10 {
+        fib = fib.mul(&base).unwrap();
+    }
+    println!("{}", fib.get(0, 1));
+    let grid: Vec<Vec<i32>> = (0..4).map(|r| (0..4).map(|c| r * 4 + c).collect()).collect();
+    let diag: i32 = (0..4).map(|i| grid[i][i]).sum();
+    let anti: i32 = (0..4).map(|i| grid[i][3 - i]).sum();
+    println!("{} {}", diag, anti);
+    let col_sums: Vec<i32> = (0..4).map(|c| grid.iter().map(|row| row[c]).sum()).collect();
+    println!("{:?}", col_sums);
+}

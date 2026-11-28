@@ -1565,22 +1565,28 @@ impl Parser {
                         spec.zero = true;
                         j += 1;
                     }
-                    // width
+                    // width: digits, or `name$` / `N$`
+                    let wstart = j;
                     let mut w = String::new();
-                    while j < spc.len() && (spc[j].is_alphanumeric() || spc[j] == '_') {
-                        w.push(spc[j]);
-                        j += 1;
+                    if j < spc.len() && spc[j].is_ascii_digit() {
+                        while j < spc.len() && spc[j].is_ascii_digit() {
+                            w.push(spc[j]);
+                            j += 1;
+                        }
+                    } else {
+                        while j < spc.len() && (spc[j].is_alphanumeric() || spc[j] == '_') {
+                            w.push(spc[j]);
+                            j += 1;
+                        }
                     }
                     if j < spc.len() && spc[j] == '$' {
                         j += 1;
                         spec.width = Some(Count::Arg(self.fmt_arg_ref(&w, args, names, &mut used, pos)?));
-                    } else if !w.is_empty() {
-                        if w.chars().all(|c| c.is_ascii_digit()) {
-                            spec.width = Some(Count::Lit(w.parse().map_err(|_| err("bad width"))?));
-                        } else {
-                            // it was the type (e.g. `x`, `?`), rewind
-                            j -= w.chars().count();
-                        }
+                    } else if !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()) {
+                        spec.width = Some(Count::Lit(w.parse().map_err(|_| err("bad width"))?));
+                    } else {
+                        // it was the format type (e.g. `x`, `?`): rewind
+                        j = wstart;
                     }
                     if j < spc.len() && spc[j] == '.' {
                         j += 1;
@@ -1589,7 +1595,10 @@ impl Parser {
                             star_prec = true;
                         } else {
                             let mut p = String::new();
-                            while j < spc.len() && (spc[j].is_alphanumeric() || spc[j] == '_') {
+                            let digits = j < spc.len() && spc[j].is_ascii_digit();
+                            while j < spc.len()
+                                && (if digits { spc[j].is_ascii_digit() } else { spc[j].is_alphanumeric() || spc[j] == '_' })
+                            {
                                 p.push(spc[j]);
                                 j += 1;
                             }

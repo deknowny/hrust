@@ -1,0 +1,78 @@
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl fmt::Display for Json {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Json::Null => write!(f, "null"),
+            Json::Bool(b) => write!(f, "{}", b),
+            Json::Num(n) => write!(f, "{}", n),
+            Json::Str(s) => write!(f, "\"{}\"", s),
+            Json::Arr(items) => {
+                write!(f, "[")?;
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, "{}", it)?;
+                }
+                write!(f, "]")
+            }
+            Json::Obj(fields) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, "\"{}\":{}", k, v)?;
+                }
+                write!(f, "}}")
+            }
+        }
+    }
+}
+
+impl Json {
+    fn depth(&self) -> usize {
+        match self {
+            Json::Arr(v) => 1 + v.iter().map(|x| x.depth()).max().unwrap_or(0),
+            Json::Obj(v) => 1 + v.iter().map(|(_, x)| x.depth()).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+}
+
+fn main() {
+    let doc = Json::Obj(vec![
+        ("name".to_string(), Json::Str("hrust".to_string())),
+        ("version".to_string(), Json::Num(0.1)),
+        ("tags".to_string(), Json::Arr(vec![Json::Str("rust".into()), Json::Str("vm".into())])),
+        ("stable".to_string(), Json::Bool(false)),
+        ("extra".to_string(), Json::Null),
+        ("nested".to_string(), Json::Obj(vec![("deep".to_string(), Json::Arr(vec![Json::Arr(vec![Json::Num(1.0)])]))])),
+    ]);
+    println!("{}", doc);
+    println!("depth {}", doc.depth());
+    println!("{:?}", doc.get("tags"));
+    println!("{}", doc.get("missing").is_none());
+    let s = doc.to_string();
+    println!("{} chars", s.len());
+    if let Some(Json::Num(v)) = doc.get("version") {
+        println!("v{:.1}", v);
+    }
+}

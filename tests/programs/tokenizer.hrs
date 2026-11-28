@@ -1,0 +1,123 @@
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Num(i64),
+    Op(char),
+    LParen,
+    RParen,
+}
+
+fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c.is_ascii_digit() {
+            let mut n = 0i64;
+            while let Some(&d) = chars.peek() {
+                if let Some(v) = d.to_digit(10) {
+                    n = n * 10 + v as i64;
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            out.push(Tok::Num(n));
+        } else if "+-*/".contains(c) {
+            out.push(Tok::Op(c));
+            chars.next();
+        } else if c == '(' {
+            out.push(Tok::LParen);
+            chars.next();
+        } else if c == ')' {
+            out.push(Tok::RParen);
+            chars.next();
+        } else {
+            return Err(format!("unexpected {:?}", c));
+        }
+    }
+    Ok(out)
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+    fn next(&mut self) -> Option<Tok> {
+        let t = self.toks.get(self.pos).cloned();
+        self.pos += 1;
+        t
+    }
+    fn expr(&mut self) -> Result<i64, String> {
+        let mut v = self.term()?;
+        while let Some(Tok::Op(op)) = self.peek().cloned() {
+            if op != '+' && op != '-' {
+                break;
+            }
+            self.next();
+            let r = self.term()?;
+            v = if op == '+' { v + r } else { v - r };
+        }
+        Ok(v)
+    }
+    fn term(&mut self) -> Result<i64, String> {
+        let mut v = self.atom()?;
+        loop {
+            match self.peek() {
+                Some(Tok::Op('*')) => {
+                    self.next();
+                    v *= self.atom()?;
+                }
+                Some(Tok::Op('/')) => {
+                    self.next();
+                    let d = self.atom()?;
+                    if d == 0 {
+                        return Err("division by zero".to_string());
+                    }
+                    v /= d;
+                }
+                _ => break,
+            }
+        }
+        Ok(v)
+    }
+    fn atom(&mut self) -> Result<i64, String> {
+        match self.next() {
+            Some(Tok::Num(n)) => Ok(n),
+            Some(Tok::Op('-')) => Ok(-self.atom()?),
+            Some(Tok::LParen) => {
+                let v = self.expr()?;
+                match self.next() {
+                    Some(Tok::RParen) => Ok(v),
+                    other => Err(format!("expected ), got {:?}", other)),
+                }
+            }
+            other => Err(format!("unexpected token {:?}", other)),
+        }
+    }
+}
+
+fn eval(s: &str) -> Result<i64, String> {
+    let toks = tokenize(s)?;
+    let mut p = Parser { toks, pos: 0 };
+    let v = p.expr()?;
+    if p.pos < p.toks.len() {
+        return Err(format!("trailing input at {}", p.pos));
+    }
+    Ok(v)
+}
+
+fn main() {
+    for e in ["1 + 2 * 3", "(1 + 2) * 3", "10 / (5 - 5)", "-(4 - 10) * 2", "2 * (3", "7 $ 1", "100 / 7 / 2", "1 2"] {
+        match eval(e) {
+            Ok(v) => println!("{:<16} = {}", e, v),
+            Err(err) => println!("{:<16} ! {}", e, err),
+        }
+    }
+    println!("{:?}", tokenize("12+(3)"));
+}

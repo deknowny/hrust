@@ -1,0 +1,57 @@
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V2 {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Clone)]
+struct Bag {
+    items: Vec<String>,
+    pos: V2,
+}
+
+fn moved(mut b: Bag) -> Bag {
+    b.items.push("moved".into());
+    b
+}
+
+fn main() {
+    let a = V2 { x: 1, y: 2 };
+    let mut b = a;
+    b.x = 100;
+    println!("{:?} {:?}", a, b);
+    let arr = [a; 3];
+    let mut arr2 = arr;
+    arr2[0].y = -1;
+    println!("{:?} {:?}", arr[0], arr2[0]);
+    let bag = Bag { items: vec!["x".into()], pos: a };
+    let mut copy = bag.clone();
+    copy.items.push("y".into());
+    copy.pos.x = 9;
+    println!("{:?}", bag);
+    println!("{:?}", copy);
+    let bag2 = moved(bag);
+    println!("{:?}", bag2.items);
+    let mut v = vec![vec![1], vec![2]];
+    let inner = v[0].clone();
+    v[0].push(5);
+    println!("{:?} {:?}", inner, v);
+    let t = (String::from("s"), 5);
+    let (s, n) = t.clone();
+    println!("{} {} {:?}", s, n, t);
+    let mut list = vec![a, b];
+    for p in list.iter_mut() {
+        p.y += 10;
+    }
+    let first = list[0];
+    list[0].x = 0;
+    println!("{:?} {:?}", first, list);
+    let mut strings = vec!["a".to_string()];
+    let snapshot = strings.clone();
+    strings[0].push('!');
+    println!("{:?} {:?}", snapshot, strings);
+    let mut total = 0;
+    let nums = vec![1, 2, 3];
+    let doubled: Vec<i32> = nums.iter().map(|n| { total += n; n * 2 }).collect();
+    println!("{:?} {:?} {}", nums, doubled, total);
+}

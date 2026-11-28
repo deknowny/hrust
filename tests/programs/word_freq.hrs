@@ -1,0 +1,42 @@
+use std::collections::{BTreeMap, HashMap};
+
+const TEXT: &str = "It was the best of times, it was the worst of times, it was the age of wisdom,
+it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity,
+it was the season of Light, it was the season of Darkness";
+
+fn normalize(w: &str) -> String {
+    w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+fn main() {
+    let mut freq: HashMap<String, u32> = HashMap::new();
+    let mut lengths: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for raw in TEXT.split_whitespace() {
+        let w = normalize(raw);
+        if w.is_empty() {
+            continue;
+        }
+        *freq.entry(w.clone()).or_insert(0) += 1;
+        let bucket = lengths.entry(w.len()).or_default();
+        if !bucket.contains(&w) {
+            bucket.push(w);
+        }
+    }
+    let mut top: Vec<(&String, &u32)> = freq.iter().collect();
+    top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    for (w, c) in top.iter().take(6) {
+        println!("{:<10}{:>3} {}", w, c, "*".repeat(**c as usize));
+    }
+    for (len, words) in &lengths {
+        let mut ws = words.clone();
+        ws.sort();
+        println!("{:2}: {}", len, ws.join(","));
+    }
+    let total: u32 = freq.values().sum();
+    let unique = freq.len();
+    println!("total {} unique {} ratio {:.3}", total, unique, unique as f64 / total as f64);
+    let longest = freq.keys().max_by_key(|k| (k.len(), (*k).clone())).unwrap();
+    println!("longest {}", longest);
+    let lines: Vec<usize> = TEXT.lines().map(|l| l.split(',').count()).collect();
+    println!("{:?}", lines);
+}
