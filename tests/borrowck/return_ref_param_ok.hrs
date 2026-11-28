@@ -1,0 +1,16 @@
+// rustc: ok
+fn first(v: &Vec<i32>) -> &i32 {
+    &v[0]
+}
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() >= b.len() {
+        a
+    } else {
+        b
+    }
+}
+fn main() {
+    let v = vec![7, 8];
+    let s = String::from("abc");
+    println!("{} {}", first(&v), longest(&s, "de"));
+}

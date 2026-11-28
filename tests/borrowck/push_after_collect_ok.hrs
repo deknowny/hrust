@@ -1,0 +1,9 @@
+// rustc: ok
+fn main() {
+    let mut v = vec![1, 2, 3];
+    let extra: Vec<i32> = v.iter().filter(|x| **x > 1).cloned().collect();
+    for x in extra {
+        v.push(x);
+    }
+    println!("{:?}", v);
+}

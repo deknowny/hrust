@@ -1,0 +1,7 @@
+// rustc: E0384 5
+fn main() {
+    let x = 1;
+    println!("{}", x);
+    x = 2;
+    println!("{}", x);
+}

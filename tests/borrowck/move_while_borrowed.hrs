@@ -1,0 +1,10 @@
+// rustc: E0505 8
+fn eat(s: String) -> usize {
+    s.len()
+}
+fn main() {
+    let s = String::from("abc");
+    let r = &s;
+    let n = eat(s);
+    println!("{} {}", r, n);
+}

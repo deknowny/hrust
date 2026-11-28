@@ -1,0 +1,11 @@
+// rustc: E0507 6
+struct Cfg {
+    name: String,
+}
+fn name_of(c: &Cfg) -> String {
+    c.name
+}
+fn main() {
+    let c = Cfg { name: String::from("x") };
+    println!("{}", name_of(&c));
+}

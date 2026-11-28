@@ -1,0 +1,12 @@
+// rustc: E0597 9
+struct Holder<'a> {
+    s: &'a str,
+}
+fn main() {
+    let h;
+    {
+        let owned = String::from("tmp");
+        h = Holder { s: &owned };
+    }
+    println!("{}", h.s);
+}

@@ -1,0 +1,6 @@
+// rustc: E0596 4
+fn main() {
+    let v = vec![1];
+    let r = &mut v;
+    r.push(2);
+}

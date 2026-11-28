@@ -1,0 +1,8 @@
+// rustc: E0515 4
+fn label(n: i32) -> &'static str {
+    let s = format!("n={}", n);
+    s.as_str()
+}
+fn main() {
+    println!("{}", label(1));
+}

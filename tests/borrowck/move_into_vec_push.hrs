@@ -1,0 +1,7 @@
+// rustc: E0382 6
+fn main() {
+    let mut names = Vec::new();
+    let s = String::from("a");
+    names.push(s);
+    println!("{} {}", names.len(), s);
+}

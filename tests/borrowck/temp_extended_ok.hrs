@@ -1,0 +1,7 @@
+// rustc: ok
+fn main() {
+    let s = &String::from("abc");
+    let owned = String::from("xyz");
+    let t: &str = owned.as_str();
+    println!("{} {}", s, t);
+}

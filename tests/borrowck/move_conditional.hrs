@@ -1,0 +1,10 @@
+// rustc: E0382 9
+fn main() {
+    let v = vec![String::from("a")];
+    let flag = v.len() > 0;
+    if flag {
+        let w = v;
+        println!("{}", w.len());
+    }
+    println!("{}", v.len());
+}

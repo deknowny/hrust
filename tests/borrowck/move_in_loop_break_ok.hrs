@@ -1,0 +1,13 @@
+// rustc: ok
+fn consume(s: String) -> usize {
+    s.len()
+}
+fn main() {
+    let s = String::from("abc");
+    let mut total = 0;
+    loop {
+        total += consume(s);
+        break;
+    }
+    println!("{}", total);
+}

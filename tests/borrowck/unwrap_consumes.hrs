@@ -1,0 +1,6 @@
+// rustc: E0382 5
+fn main() {
+    let name: Option<String> = Some(String::from("bob"));
+    let n = name.unwrap();
+    println!("{} {}", n, name.is_some());
+}

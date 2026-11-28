@@ -1,0 +1,11 @@
+// rustc: E0499 8
+struct P {
+    x: Vec<i32>,
+}
+fn main() {
+    let mut p = P { x: vec![1] };
+    let a = &mut p.x;
+    let b = &mut p.x;
+    a.push(3);
+    b.push(4);
+}
