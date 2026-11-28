@@ -1,0 +1,6 @@
+// ERROR H009 4:9
+fn main() {
+    let v: Option<i32> = Some(1);
+    let Some(x) = v;
+    println!("{}", x);
+}

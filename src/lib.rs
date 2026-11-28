@@ -7,6 +7,7 @@ pub mod bytecode;
 pub mod check;
 pub mod compile;
 pub mod diag;
+pub mod exhaust;
 pub mod format;
 pub mod iter;
 pub mod lexer;

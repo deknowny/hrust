@@ -1362,6 +1362,17 @@ impl Checker {
                 let t = if matches!(self.resolve(&t), Ty::Never) { self.fresh() } else { t };
                 let is_ref = matches!(self.resolve_keep_ref(&t), Ty::Ref(..));
                 self.check_pat(pat, &t, els.is_none())?;
+                if els.is_none() {
+                    self.process_pending(false)?;
+                    let pty = self.final_ty(&t);
+                    if !has_var(&pty) {
+                        let ex = crate::exhaust::Ex { adts: &self.adts, t: &self.t };
+                        let rows = vec![vec![ex.lower(pat, &pty)]];
+                        if ex.useful(rows, std::slice::from_ref(&pty)) {
+                            return Err(Diag::new("H009", "refutable pattern in local binding (use `let ... else` or `if let`)", pat.pos));
+                        }
+                    }
+                }
                 if init.is_none() {
                     self.mark_uninit(pat);
                 } else if !is_ref {
@@ -2119,6 +2130,20 @@ impl Checker {
                         all_never = false;
                     }
                     self.scopes.pop();
+                }
+                self.process_pending(false)?;
+                let sty = self.final_ty(&st);
+                if !has_var(&sty) {
+                    let ex = crate::exhaust::Ex { adts: &self.adts, t: &self.t };
+                    let rows: Vec<Vec<crate::exhaust::SP>> =
+                        arms.iter().filter(|a| a.guard.is_none()).map(|a| vec![ex.lower(&a.pat, &sty)]).collect();
+                    if ex.useful(rows, std::slice::from_ref(&sty)) {
+                        return Err(Diag::new(
+                            "H009",
+                            format!("non-exhaustive patterns: not all values of `{}` are covered", self.show(&sty)),
+                            scrut.pos,
+                        ));
+                    }
                 }
                 if arms.is_empty() || all_never {
                     return Ok(Ty::Never);

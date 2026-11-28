@@ -1,0 +1,9 @@
+// ERROR H009 4:11
+enum Color { Red, Green, Blue }
+fn name(c: Color) -> &'static str {
+    match c {
+        Color::Red => "red",
+        Color::Green => "green",
+    }
+}
+fn main() { println!("{}", name(Color::Blue)); }

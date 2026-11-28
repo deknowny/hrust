@@ -1,0 +1,8 @@
+// ERROR H009 3:11
+fn f(p: (Option<i32>, bool)) -> i32 {
+    match p {
+        (Some(x), true) => x,
+        (None, _) => 0,
+    }
+}
+fn main() { println!("{}", f((Some(1), false))); }
