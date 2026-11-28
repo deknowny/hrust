@@ -13,6 +13,7 @@ use std::process::Command;
 
 /// The real crates the batteries mirror, as `Cargo.toml` dependency lines.
 const DEPS: &str = r#"serde_json = "1"
+regex = "1"
 "#;
 
 struct Run {
