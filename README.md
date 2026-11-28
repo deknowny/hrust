@@ -86,7 +86,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
 - type aliases (`type Result<T> = std::result::Result<T, E>;`), manual `impl Debug`
-- batteries — crates written in the hrust subset, under the real crates' names and with their output: `serde_json` ([spec §6.1](docs/spec-v0.md#61-batteries))
+- batteries — crates written in the hrust subset, under the real crates' names and with their output: `serde_json`, `regex` ([spec §6.1](docs/spec-v0.md#61-batteries))
 
 - `macro_rules!`: several rules, fragments (`expr`, `ident`, `ty`, `tt`, `literal`, `block`, `pat`, …), repetitions, recursion, hygiene, textual scope through modules and `#[macro_use]`
 
@@ -209,7 +209,7 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 ### Packages and batteries
 
 - [x] `json`: the `serde_json` battery (`Value`, `from_str`, `to_string`, `to_string_pretty`, indexing, `as_*` / `is_*`), written in the hrust subset; output identical to the real serde_json — [batteries/serde_json.hrs](https://github.com/deknowny/hrust/blob/main/batteries/serde_json.hrs), [tests/batteries/](https://github.com/deknowny/hrust/tree/main/tests/batteries), [tests/batteries.rs](https://github.com/deknowny/hrust/blob/main/tests/batteries.rs)
-- [ ] `regex`
+- [x] `regex`: the `regex` battery (`Regex`, `is_match`, `find`, `find_iter`, `captures`, `replace`/`replace_all`, `split`), a Pike VM in the hrust subset: linear time, output identical to the real regex crate — [batteries/regex.hrs](https://github.com/deknowny/hrust/blob/main/batteries/regex.hrs), [tests/batteries/regex_basics.hrs](https://github.com/deknowny/hrust/blob/main/tests/batteries/regex_basics.hrs)
 - [ ] `time`
 - [ ] `hash` (sha2, crc)
 - [ ] `csv`

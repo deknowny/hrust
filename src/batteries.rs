@@ -9,7 +9,10 @@
 use crate::lexer::{Tok, Token};
 
 /// (crate name, file name shown in errors, source)
-pub const BATTERIES: &[(&str, &str, &str)] = &[("serde_json", "<batteries>/serde_json.hrs", include_str!("../batteries/serde_json.hrs"))];
+pub const BATTERIES: &[(&str, &str, &str)] = &[
+    ("serde_json", "<batteries>/serde_json.hrs", include_str!("../batteries/serde_json.hrs")),
+    ("regex", "<batteries>/regex.hrs", include_str!("../batteries/regex.hrs")),
+];
 
 /// Battery crates named in a token stream (`name ::`).
 pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>) {

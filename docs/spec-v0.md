@@ -420,6 +420,22 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   serde_json does (u64 / i64 / f64; `-0` is `-0.0`; floats in shortest form,
   `1e+16`). Not in v0: `json!`, derive `Serialize`/`Deserialize`, typed
   `from_str::<T>` other than `Value`, `{:#}` / `{:#?}` pretty forms.
+- `regex`: `Regex::new`, `is_match`, `find`, `find_iter`, `captures`,
+  `captures_iter`, `replace` / `replace_all` / `replacen` (a string with `$1`,
+  `$name`, `${name}`, `$$`, or a closure `|c: &Captures| -> String`), `split`,
+  `splitn`, `as_str`, `captures_len`, `capture_names`, `regex::escape`;
+  `Match` (`start`, `end`, `as_str`, `range`, `len`), `Captures` (`get`,
+  `name`, `&c[1]`, `&c["name"]`, `expand`), `Error` (the crate's parse error
+  text). Patterns compile to an NFA run by a Pike VM: linear time, no
+  backtracking; leftmost-first matching and the regex 1.9 rule for empty
+  matches after a match. Syntax: literals, `.`, `[..]` / `[^..]` with ranges
+  and `\d \w \s`, `\d \w \s \D \W \S` (Unicode), `^ $ \A \z \b \B`, groups
+  `(..)`, `(?:..)`, `(?P<n>..)`, `(?<n>..)`, flags `i m s` (`(?i)`,
+  `(?i:..)`), `|`, `* + ? {n} {n,} {n,m}` and lazy forms, escapes `\n \t \r
+  \x41 \x{..} \u{..}` and escaped punctuation. Not in v0: `\p{..}`, POSIX
+  and nested classes, `(?x)`, `RegexSet`, `RegexBuilder`, byte regexes;
+  `replace*` return `String` where the crate returns `Cow<str>`: code that
+  prints the result or calls `.to_string()` on it works in both.
 
 ## 7. CLI
 

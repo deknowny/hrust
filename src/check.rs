@@ -439,6 +439,8 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("convert::From", "From"),
     ("convert::Into", "Into"),
     ("ops", "mod:ops"),
+    ("ops::Range", "Range"),
+    ("ops::RangeInclusive", "RangeInclusive"),
     ("ops::Add", "Add"),
     ("ops::Sub", "Sub"),
     ("ops::Mul", "Mul"),
@@ -2119,6 +2121,8 @@ impl Checker {
                 let a = self.generic_args(last, 1, env)?;
                 a[0].clone()
             }
+            "Range" => Ty::App(Con::Range, self.generic_args(last, 1, env)?),
+            "RangeInclusive" => Ty::App(Con::RangeInclusive, self.generic_args(last, 1, env)?),
             "HashMap" => Ty::App(Con::HashMap, self.generic_args(last, 2, env)?),
             "HashSet" => Ty::App(Con::HashSet, self.generic_args(last, 1, env)?),
             "BTreeMap" => Ty::App(Con::BTreeMap, self.generic_args(last, 2, env)?),
