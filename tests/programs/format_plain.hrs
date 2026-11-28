@@ -1,0 +1,33 @@
+// `{}` of integers, strings, chars and bools (written straight into the
+// output buffer) next to padded, signed and debug forms (general path).
+
+fn main() {
+    let a: i64 = i64::MIN;
+    let b: u64 = u64::MAX;
+    let c: i8 = -128;
+    let d: u8 = 255;
+    let e: usize = 0;
+    let f: isize = -1;
+    let g: i32 = 2147483647;
+    let h: u16 = 65535;
+    println!("{} {} {} {} {} {} {} {}", a, b, c, d, e, f, g, h);
+    println!("{:5}|{:<5}|{:^7}|{:+}|{:05}|{:x}|{:#b}", 42, -7, 3, 9, -12, 255u8, 5);
+    let s = String::from("héllo");
+    let t: &str = "wörld";
+    let ch = 'ж';
+    println!("{}-{}-{}-{}-{}", s, t, ch, true, false);
+    println!("{:>8}|{:.2}|{:?}|{:?}|{:?}", s, t, s, ch, t);
+    let mut out = String::new();
+    let mut total = 0usize;
+    for i in -3i64..4 {
+        let x = format!("v{}={}{}", i, i * i - 5, if i % 2 == 0 { 'e' } else { 'o' });
+        total += x.len();
+        out.push_str(&x);
+        out.push(',');
+    }
+    println!("{} {}", out, total);
+    let empty = String::new();
+    println!("[{}][{}]{}", empty, "", 1u8);
+    let n: Option<i32> = Some(3);
+    println!("{:?} {} {}", n, 1.5, -0.0);
+}

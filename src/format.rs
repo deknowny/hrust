@@ -110,6 +110,70 @@ fn fmt_float(x: f64, ft: FloatTy, spec: &Spec, debug: bool) -> String {
     pad_num(neg, "", &digits, spec)
 }
 
+fn is_plain_display(s: &FmtSpec) -> bool {
+    s.kind == FmtKind::Display && s.width.is_none() && s.prec.is_none() && !s.plus && !s.alt && !s.zero
+}
+
+/// Append `{}` of a scalar or string value without intermediate strings;
+/// false when the value needs the general path.
+fn push_plain(out: &mut String, v: &Value, t: &Ty) -> bool {
+    match (v, t) {
+        (Value::Int(x), Ty::Int(it)) => {
+            push_dec(out, widen(*it, *x));
+            true
+        }
+        (Value::Str(h), Ty::Str | Ty::App(Con::String, _)) => {
+            out.push_str(&h.s);
+            true
+        }
+        (Value::Char(c), Ty::Char) => {
+            out.push(*c);
+            true
+        }
+        (Value::Bool(b), Ty::Bool) => {
+            out.push_str(if *b { "true" } else { "false" });
+            true
+        }
+        _ => false,
+    }
+}
+
+const DIGIT_PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+/// Decimal digits of an integer (the value of an `i64`/`u64` register, so the
+/// magnitude fits in a `u64`).
+fn push_dec(out: &mut String, w: i128) {
+    let mut buf = [0u8; 24];
+    let mut i = buf.len();
+    let mut u = w.unsigned_abs() as u64;
+    while u >= 100 {
+        let k = (u % 100) as usize * 2;
+        u /= 100;
+        i -= 2;
+        buf[i] = DIGIT_PAIRS[k];
+        buf[i + 1] = DIGIT_PAIRS[k + 1];
+    }
+    if u >= 10 {
+        let k = u as usize * 2;
+        i -= 2;
+        buf[i] = DIGIT_PAIRS[k];
+        buf[i + 1] = DIGIT_PAIRS[k + 1];
+    } else {
+        i -= 1;
+        buf[i] = b'0' + u as u8;
+    }
+    if w < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    // ASCII digits and '-' only
+    out.push_str(std::str::from_utf8(&buf[i..]).unwrap_or_default());
+}
+
 fn fmt_int(x: i64, t: IntTy, spec: &Spec) -> String {
     let w = widen(t, x);
     match spec.kind {
@@ -161,10 +225,22 @@ impl<'p> Vm<'p> {
     pub fn format(&mut self, fi: u32, args_abs: usize) -> VResult<String> {
         let prog: &'p crate::bytecode::Program = self.prog;
         let desc = &prog.fmts[fi as usize];
-        let mut out = String::new();
+        let cap: usize = desc
+            .pieces
+            .iter()
+            .map(|p| match p {
+                FmtPiece::Lit(s) => s.len(),
+                FmtPiece::Arg { .. } => 12,
+            })
+            .sum();
+        let mut out = String::with_capacity(cap);
         for p in &desc.pieces {
             match p {
                 FmtPiece::Lit(s) => out.push_str(s),
+                // P6: `{}` of a number, string, char or bool goes straight into `out`
+                FmtPiece::Arg { arg, spec, ty }
+                    if is_plain_display(spec) && push_plain(&mut out, &self.stack[args_abs + *arg as usize], &prog.types[*ty as usize]) => {
+                }
                 FmtPiece::Arg { arg, spec, ty } => {
                     let v = self.deref(&self.stack[args_abs + *arg as usize])?;
                     let count = |vm: &Vm, c: &Option<Count>| -> VResult<Option<usize>> {
