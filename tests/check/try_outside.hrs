@@ -1,0 +1,5 @@
+// ERROR H008 3:13
+fn main() {
+    let n = "3".parse::<i32>()?;
+    println!("{}", n);
+}

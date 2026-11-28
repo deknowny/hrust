@@ -1,0 +1,10 @@
+fn find(v: &[i32], x: i32) -> Option<usize> {
+    v.iter().position(|&y| y == x)
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    println!("{:?}", find(&v, 2));
+    let i = find(&v, 9).unwrap();
+    println!("unreachable {}", i);
+}

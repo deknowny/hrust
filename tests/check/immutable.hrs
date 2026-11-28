@@ -1,0 +1,6 @@
+// ERROR H007 4:5
+fn main() {
+    let v = Vec::new();
+    v.push(1);
+    println!("{:?}", v);
+}

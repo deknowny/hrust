@@ -1,0 +1,4 @@
+// ERROR H001 3:16
+fn main() {
+    let x = 1 +;
+}

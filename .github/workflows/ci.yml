@@ -26,7 +26,7 @@ jobs:
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: unit, limit and check tests
-        run: cargo test --lib --bins --test limits
+        run: cargo test --lib --bins --test limits --test check
       - name: differential tests (rustc vs hrust)
         run: cargo test --test diff -- --nocapture
 

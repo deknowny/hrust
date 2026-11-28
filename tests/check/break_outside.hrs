@@ -1,0 +1,4 @@
+// ERROR H008 3:5
+fn main() {
+    break;
+}

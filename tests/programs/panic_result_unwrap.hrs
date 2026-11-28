@@ -1,0 +1,6 @@
+fn main() {
+    let ok: Result<u8, std::num::ParseIntError> = "12".parse();
+    println!("{}", ok.unwrap());
+    let n: u8 = "300".parse().unwrap();
+    println!("{}", n);
+}

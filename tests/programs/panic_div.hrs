@@ -1,0 +1,10 @@
+fn ratio(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+fn main() {
+    let pairs = [(10, 2), (7, 7), (1, 0)];
+    for (a, b) in pairs {
+        println!("{}", ratio(a, b));
+    }
+}

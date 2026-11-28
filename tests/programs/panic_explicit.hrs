@@ -1,0 +1,12 @@
+fn check(level: u8) {
+    if level > 3 {
+        panic!("level {} is too high (max {})", level, 3);
+    }
+    println!("level {} ok", level);
+}
+
+fn main() {
+    for l in [1, 3, 5] {
+        check(l);
+    }
+}

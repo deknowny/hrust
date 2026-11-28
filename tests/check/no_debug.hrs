@@ -1,0 +1,5 @@
+// ERROR H006 4:22
+struct P { x: i32 }
+fn main() {
+    println!("{:?}", P { x: 1 });
+}

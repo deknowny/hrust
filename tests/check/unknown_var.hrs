@@ -1,0 +1,5 @@
+// ERROR H002 4:20
+fn main() {
+    let total = 1;
+    println!("{}", totl);
+}

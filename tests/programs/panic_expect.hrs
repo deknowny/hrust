@@ -1,0 +1,18 @@
+#[derive(Debug)]
+enum ConfigError {
+    Missing(String),
+}
+
+fn get(key: &str) -> Result<i32, ConfigError> {
+    if key == "port" {
+        Ok(8080)
+    } else {
+        Err(ConfigError::Missing(key.to_string()))
+    }
+}
+
+fn main() {
+    println!("{}", get("port").unwrap());
+    let host = get("host").expect("config must have a host");
+    println!("{}", host);
+}

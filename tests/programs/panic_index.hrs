@@ -1,0 +1,8 @@
+fn main() {
+    let v: Vec<u32> = (0..4).collect();
+    let mut total = 0;
+    for i in 0..=v.len() {
+        total += v[i];
+        println!("{}", total);
+    }
+}

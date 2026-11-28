@@ -1,0 +1,4 @@
+// ERROR H012 3:12
+fn main() {
+    let m: HashMap<i32, i32> = HashMap::new();
+}
