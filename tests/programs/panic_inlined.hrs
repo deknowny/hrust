@@ -1,0 +1,19 @@
+// A panic inside an inlined method reports the method's line, like a call.
+struct R {
+    a: i32,
+    b: i32,
+}
+
+impl R {
+    fn ratio(&self) -> i32 {
+        self.a / self.b
+    }
+}
+
+fn main() {
+    let mut rs = vec![R { a: 6, b: 3 }, R { a: 1, b: 0 }];
+    for r in rs.iter_mut() {
+        r.a += 1;
+        println!("{}", r.ratio());
+    }
+}

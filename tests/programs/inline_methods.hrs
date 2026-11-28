@@ -1,0 +1,102 @@
+// Small `&self`/`&mut self` methods with scalar results are inlined by the
+// compiler; the behaviour must be the same as a call.
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V {
+    x: i64,
+    y: i64,
+}
+
+impl V {
+    fn len2(&self) -> i64 {
+        self.x * self.x + self.y * self.y
+    }
+    fn add(&mut self, dx: i64, dy: i64) {
+        self.x += dx;
+        self.y += dy;
+    }
+    fn scale(&mut self, k: i64) -> i64 {
+        let before = self.len2();
+        self.x *= k;
+        self.y *= k;
+        self.len2() - before
+    }
+    fn reset(&mut self) {
+        *self = V { x: 0, y: 0 };
+    }
+    fn walk(&mut self, n: i64) -> i64 {
+        let mut steps = 0;
+        let mut i = 0;
+        while i < n {
+            if self.x > 20 {
+                break;
+            }
+            self.add(3, -1);
+            steps += 1;
+            i += 1;
+        }
+        steps
+    }
+    fn swap_xy(&mut self) {
+        let t = self.x;
+        self.x = self.y;
+        self.y = t;
+    }
+    fn is_origin(&self) -> bool {
+        *self == V { x: 0, y: 0 }
+    }
+}
+
+struct Acc {
+    total: i64,
+    v: V,
+}
+
+impl Acc {
+    fn bump(&mut self, k: i64) -> i64 {
+        self.v.add(k, k);
+        self.total += self.v.len2();
+        self.total
+    }
+}
+
+fn through_ref(v: &mut V, k: i64) -> i64 {
+    v.add(k, 0);
+    v.scale(2)
+}
+
+fn main() {
+    let mut a = V { x: 1, y: 2 };
+    let k = 5;
+    a.add(k, 1);
+    let d = a.scale(2);
+    let x = a.x;
+    println!("{:?} {} {} {}", a, d, a.len2(), x);
+    let s = a.walk(10);
+    let s2 = a.walk(10);
+    a.swap_xy();
+    println!("{:?} {} {} {}", a, s, s2, a.is_origin());
+    let mut b = a;
+    b.reset();
+    println!("{:?} {:?} {}", a, b, b.is_origin());
+    let r = through_ref(&mut a, 3);
+    println!("{:?} {}", a, r);
+
+    let mut vs = vec![V { x: 1, y: 1 }, V { x: -2, y: 3 }, V { x: 0, y: 0 }];
+    let mut sum = 0;
+    for v in vs.iter_mut() {
+        v.add(1, 1);
+        sum += v.scale(3);
+        if v.is_origin() {
+            v.reset();
+        }
+    }
+    println!("{:?} {}", vs, sum);
+
+    let mut acc = Acc { total: 0, v: V { x: 0, y: 0 } };
+    let mut last = 0;
+    for i in 0..4 {
+        last = acc.bump(i);
+    }
+    println!("{} {} {:?}", acc.total, last, acc.v);
+}

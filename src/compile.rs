@@ -87,6 +87,8 @@ pub struct Compiler<'a> {
     /// `&mut` bindings of lowered `iter_mut` loops whose register holds the
     /// element itself (P3), not a reference to it
     alias: Vec<LocalId>,
+    /// nesting of inlined method bodies
+    inline_depth: u32,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -257,6 +259,7 @@ impl<'a> Compiler<'a> {
             dispatch_dirty: false,
             iter_wrappers: HashMap::new(),
             alias: vec![],
+            inline_depth: 0,
             drop_trace: vec![],
             cur_fn: None,
         }
@@ -2206,6 +2209,11 @@ impl<'a> Compiler<'a> {
                     let t = self.ty(e.id);
                     matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(&t, Ty::Tuple(v) if v.is_empty())
                 };
+                if let (MethodTarget::User(fid), false, true) = (&target, recv_iter, ret_scalar) {
+                    if self.try_inline_method(*fid, self_kind, recv, args, dst)? {
+                        return Ok(());
+                    }
+                }
                 if self_kind == SelfKind::RefMut && !recv_iter && ret_scalar && matches!(target, MethodTarget::User(_)) {
                     let src = match self.swap_src(recv) {
                         Some(r) => r,
@@ -2282,6 +2290,108 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
         }
         Ok(())
+    }
+
+    /// Inline a small user method `recv.m(args)` (`&self`/`&mut self`, scalar
+    /// result) into the caller: `self` becomes the receiver's register (as an
+    /// alias when it holds the value), parameters are plain bindings. Only
+    /// non-generic callees without `return`/`?`/closures, whose `self` uses
+    /// pass `AliasWalk`, and with parameters that need no drop.
+    fn try_inline_method(&mut self, fid: FnId, kind: SelfKind, recv: &Expr, args: &[Expr], dst: Reg) -> CResult<bool> {
+        if self.inline_depth >= 2 || self.cur_fn == Some(fid) || !matches!(kind, SelfKind::Ref | SelfKind::RefMut) {
+            return Ok(false);
+        }
+        let f = &self.ck.fns[fid as usize];
+        if !f.generics.is_empty() || f.decl.self_param.is_none() || f.decl.params.len() != args.len() {
+            return Ok(false);
+        }
+        let body = f.decl.body.clone();
+        let dbg = format!("{:?}", body);
+        if dbg.len() > 16000 || dbg.contains("Return(") || dbg.contains("Try(") || dbg.contains("Closure {") {
+            return Ok(false);
+        }
+        let self_lid = match self.ck.t.binds.get(&(u32::MAX - fid)) {
+            Some(l) => *l,
+            None => return Ok(false),
+        };
+        let pats: Vec<Pat> = f.decl.params.iter().map(|p| p.pat.clone()).collect();
+        let mut plids = vec![];
+        for p in &pats {
+            match (&p.kind, self.ck.t.binds.get(&p.id)) {
+                (PatKind::Ident { by_ref: ByRef::No, sub: None, .. }, Some(&l)) => {
+                    let lt = self.ck.t.locals[l as usize].ty.clone();
+                    let lt = self.rt(&lt);
+                    if self.needs_drop(&lt) {
+                        return Ok(false);
+                    }
+                    plids.push(l);
+                }
+                _ => return Ok(false),
+            }
+        }
+        // the receiver: a plain local register; does it hold the value itself?
+        let rlid = match self.local_of(recv) {
+            Some(l) => l,
+            None => return Ok(false),
+        };
+        if self.ck.t.coerce.contains_key(&recv.id) {
+            return Ok(false);
+        }
+        let rreg = match self.st.locals.get(&rlid) {
+            Some(Slot::Reg(r)) => *r,
+            _ => return Ok(false),
+        };
+        if !matches!(self.ty(recv.id), Ty::Adt(_)) {
+            return Ok(false);
+        }
+        let holds_value = self.alias.contains(&rlid) || !matches!(self.ck.t.raw_locals.get(rlid as usize), Some(Ty::Ref(..)));
+        let mut w = AliasWalk { c: self, p: self_lid, v: u32::MAX, label: None, ok: true };
+        w.block(&body);
+        if !w.ok {
+            return Ok(false);
+        }
+        // arguments first, then bind
+        let mark = self.st.next;
+        let regs = self.alloc_n(args.len().max(1) as u32);
+        for (i, a) in args.iter().enumerate() {
+            self.expr_move(a, regs + i as u32)?;
+        }
+        let keys_before: Vec<LocalId> = self.st.locals.keys().cloned().collect();
+        let saved_self = self.st.locals.insert(self_lid, Slot::Reg(rreg));
+        for (i, l) in plids.iter().enumerate() {
+            self.st.locals.insert(*l, Slot::Reg(regs + i as u32));
+        }
+        if holds_value {
+            self.alias.push(self_lid);
+        }
+        let saved_fn = self.cur_fn.take();
+        self.inline_depth += 1;
+        let out = self.alloc();
+        let saved_d = self.st.discard.take();
+        let r = self.block(&body, out);
+        self.st.discard = saved_d;
+        self.inline_depth -= 1;
+        self.cur_fn = saved_fn;
+        if holds_value {
+            self.alias.pop();
+        }
+        // forget the callee's locals: a later inlining must get fresh registers
+        let fresh: Vec<LocalId> = self.st.locals.keys().filter(|k| !keys_before.contains(k)).cloned().collect();
+        for k in fresh {
+            self.st.locals.remove(&k);
+        }
+        match saved_self {
+            Some(s) => {
+                self.st.locals.insert(self_lid, s);
+            }
+            None => {
+                self.st.locals.remove(&self_lid);
+            }
+        }
+        r?;
+        self.emit(Op::Move(dst, out));
+        self.st.next = mark;
+        Ok(true)
     }
 
     /// Register of an owned local `Vec` (not a reference to one).
