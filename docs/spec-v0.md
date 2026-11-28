@@ -1,0 +1,191 @@
+# hrust v0 — specification
+
+hrust ("хруст", files `.hrs`) is a subset of Rust executed by a sandboxed
+register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
+`repl`. No rustc, no cargo, no external crates.
+
+## 1. The contract
+
+**Every program accepted by `hrust check` that is also accepted by `rustc`
+(edition 2021) prints the same stdout and exits with the same status under
+`hrust run` as the rustc-built binary** (panics: same message and
+`line:col`, exit code 101).
+
+- hrust is a *subset*: programs outside the subset are rejected by `check`
+  with an error pointing at the construct (`H0xx`, see §7).
+- hrust does **not** run a borrow checker. A program that rustc rejects only
+  for borrow/lifetime reasons may still run under hrust; its behaviour is
+  deterministic and memory-safe, but it is outside the contract.
+- `check` is a type checker for the subset, not a full rustc. Where it is more
+  lenient than rustc (reference levels in operators, some coercions), the
+  program is outside the contract; such leniency is a bug to be closed, never a
+  feature to rely on.
+
+## 2. Syntax subset (v0)
+
+Items
+- `fn` (no generics, except closure parameters: `impl Fn(A) -> B`,
+  `impl FnMut(..)`, `F: Fn(..)` bounds/`where`, `&dyn Fn(..)`, `Box<dyn Fn(..)>`).
+- `struct` (named, tuple, unit), `enum` (unit, tuple and struct variants,
+  explicit discriminants on unit-only enums for `as` casts).
+- `impl Type { .. }` — methods (`self`, `&self`, `&mut self`, `mut self`) and
+  associated functions; `Self`.
+- Trait impls of std traits only: `fmt::Display`, `Default`, `From<T>`
+  (used by `?`, `T::from`, `.into()`).
+- `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
+  other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
+- `const NAME: T = expr;` (global and in impls).
+- `use std::collections::{HashMap, HashSet, BTreeMap, BTreeSet, VecDeque}`, `use std::fmt`,
+  `use std::fmt::Display`, `use std::cmp::Ordering`, `use std::cmp::{min, max}`,
+  `use Enum::{A, B}` / `use Enum::*` for own enums. Paths that are not
+  in the prelude must be imported, as in Rust.
+
+Statements and expressions
+- `let` with patterns, type annotations and `let .. else`; blocks; `if`,
+  `if let`, `match` with guards; `loop` (with `break value`), `while`,
+  `while let`, `for` (ranges, `Vec`/arrays/slices by value/`&`/`&mut`,
+  iterators, `HashMap`/`HashSet`); labels `'a:` with `break 'a`/`continue 'a`.
+- Operators: arithmetic, bit, comparison, `&&`, `||`, `!`, unary `-`, `as`
+  casts between numeric types/`char`/`bool`/`u8`, compound assignment,
+  `&`, `&mut`, `*`, `?`, ranges `a..b`, `a..=b`, `a..`, `..b`, `..`.
+- Closures `|a, b: T| expr`, `move |..| { .. }`; capture by reference or by move.
+- Macros: `println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `write!`,
+  `writeln!`, `vec!`, `panic!`, `assert!`, `assert_eq!`, `assert_ne!`,
+  `unreachable!`, `todo!`, `unimplemented!`, `matches!`. Format strings support
+  positional/named/inline-captured arguments, `{:?}`, `{:#?}`, fill/align,
+  sign, `#`, `0`, width, precision (incl. `$` and `*` forms), `x X o b e`.
+
+Patterns: `_`, bindings (`mut`, `ref`, `ref mut`, `x @ p`), literals (incl.
+negative numbers, chars, strings), ranges `a..=b`, tuples, structs (`..`),
+tuple structs/variants, paths, or-patterns, `&p`, slice patterns
+(`[a, b]`, `[first, .., last]`, `[x, rest @ ..]`).
+
+Types: `i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 bool char str String ()`,
+tuples, `[T; N]`, `[T]`, `&T`, `&mut T`, `Vec<T>`, `Option<T>`, `Result<T, E>`,
+`HashMap<K, V>`, `HashSet<T>`, `BTreeMap<K, V>`, `BTreeSet<T>`, `VecDeque<T>`,
+`Box<T>`, `std::cmp::Ordering`, `ParseIntError`, `ParseFloatError`, user
+structs/enums, closure types above. `i128`/`u128` are rejected (H010).
+
+Not in v0 (rejected by `check`): user generics and traits, lifetimes in
+user signatures (accepted and ignored: `'a` on references), modules, `unsafe`,
+`static`, `Rc`/`RefCell`/`Cell`, threads, async, `macro_rules!`, I/O beyond
+stdout/stderr, `std::process`, `std::env`, time, randomness.
+
+## 3. Types and semantics
+
+- Static typing with local inference (unification). Integer literals default to
+  `i32`, float literals to `f64`, as in Rust.
+- Integer overflow, division by zero, shift overflow **panic** (rustc debug
+  semantics; with `-O` rustc wraps — differential tests never overflow).
+- `as` casts follow Rust (truncation, saturating float→int, `u8 as char`).
+- **Move = copy.** Every value has value semantics. Aggregates (strings,
+  vectors, maps, structs, enums, tuples) are reference-counted and copied on
+  write, so a move or a copy costs O(1) and mutation never leaks between
+  copies. Since rustc forbids use after move, copying is indistinguishable from
+  moving for valid programs.
+- **`&T` = the value.** A shared reference is the value itself (nothing can
+  mutate it while the reference lives in a valid program).
+- **`&mut T` = reference to a slot.** A mutable reference is a *place*: an
+  absolute register slot plus a path (`field`, `index`, `map key`,
+  `enum payload`). Reading or writing through it walks the path. A place that no
+  longer exists (only possible in programs rustc would reject) panics
+  with `dangling reference`, never corrupts memory.
+- Drops are not observable in v0 (no `Drop` impls); memory is reclaimed by
+  reference counting.
+- `HashMap`/`HashSet` iterate in **insertion order** (removal keeps the order
+  of the rest). Rust leaves this order unspecified; programs must not depend on
+  it to stay inside the contract. Differential tests never print unsorted
+  `HashMap`/`HashSet` iteration: they sort, or use `BTreeMap`/`BTreeSet`
+  (sorted, exactly as Rust).
+- `sort_unstable*` are implemented as stable sorts (a valid choice; tests do not
+  depend on the order of equal elements).
+- `{:?}` of `f32`/`f64`, `Display` of numbers and `char`/`str` escaping
+  follow Rust's std (implemented by the host's std formatting).
+
+## 4. VM model
+
+- **Registers.** Each function has a fixed number of registers; frames are
+  windows into one value stack (`Vec<Value>`). A value is a tagged slot:
+  unboxed scalars (`bool`, integers as `i64` bit patterns, `f64`, `char`) or
+  a reference-counted aggregate.
+- **Typed opcodes.** Arithmetic and comparison opcodes carry the operand type
+  (`AddI(i32)`, `AddF`, `LtU(u64)`, ...); the checker resolves every type, so
+  the VM never decides semantics from runtime tags. A tag mismatch is an
+  internal error (`H900`), not undefined behaviour.
+- **Fuel.** Every basic block starts with `Fuel(n)`, n = instructions in the
+  block; natives charge per element processed (sort, string building,
+  collection, ...). Exhaustion stops the program: `error: fuel exhausted`,
+  exit code 102. Default fuel: 10^10 (`--fuel N`).
+- **Memory limit.** Allocations are accounted in bytes (16 bytes per slot plus
+  payload) and released when the last reference drops. Exceeding the limit
+  stops the program: `error: memory limit exceeded`, exit code 103. Default
+  1 GiB (`--mem BYTES`, suffixes `K`, `M`, `G`). Value stack and call depth are
+  limited too (`stack overflow`, exit 101 like a Rust panic but message differs).
+- **Determinism.** No clocks, randomness, environment, files or network. Same
+  program + same limits ⇒ same output, same fuel consumption.
+- **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
+  are Rust `Result`s.
+
+## 5. Panics
+
+Format (stderr), exit code 101, same as rustc's binaries:
+
+```
+thread 'main' panicked at FILE.hrs:LINE:COL:
+MESSAGE
+```
+
+Locations follow rustc: method calls (`unwrap`, `expect`, ...) point at the
+method name; indexing at `[`; arithmetic at the start of the binary
+expression; `panic!`-family macros at the macro name.
+
+Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
+`called \`Result::unwrap()\` on an \`Err\` value: <Debug>`,
+`index out of bounds: the len is L but the index is I`,
+`attempt to add with overflow` (and subtract/multiply/negate/shift),
+`attempt to divide by zero`, `attempt to calculate the remainder with a divisor of zero`,
+`explicit panic`, `assertion failed: <expr>`,
+`assertion \`left == right\` failed` + `  left: ..` / ` right: ..`, ...
+
+## 6. CLI
+
+```
+hrust run FILE.hrs [--fuel N] [--mem SIZE]   # check + compile + execute
+hrust check FILE.hrs                          # check only, exit 0/1
+hrust repl                                    # interactive
+```
+
+Exit codes: program's own (0 / 101 panic), 1 check error, 2 usage/IO error,
+102 fuel exhausted, 103 memory limit.
+
+## 7. Check errors
+
+```
+error[H003]: mismatched types: expected `i32`, found `String`
+ --> prog.hrs:12:17
+```
+
+| code | meaning |
+|------|---------|
+| H001 | syntax error |
+| H002 | unknown name (variable, type, function, field, variant, method) |
+| H003 | mismatched types |
+| H004 | wrong number of arguments / fields |
+| H005 | type annotations needed |
+| H006 | trait not implemented for type (`Display`, `Debug`, `PartialEq`, `Clone`, ...) |
+| H007 | assignment to immutable variable / mutable borrow of immutable |
+| H008 | invalid `break`/`continue`/`?`/`return` context |
+| H009 | non-exhaustive or invalid pattern |
+| H010 | outside the v0 subset (generics, traits, i128, unsafe, ...) |
+| H011 | duplicate definition |
+| H012 | missing `use` for a std item |
+| H900 | internal VM error (bug in hrust) |
+
+## 8. Tests
+
+- `tests/programs/*.hrs` — differential: each program is compiled with
+  `rustc --edition 2021 -O` (as `.rs`) and run with `hrust run`; stdout must
+  match byte for byte, the exit code must match, and for panics the location
+  and message must match.
+- `tests/limits` — fuel, memory, stack depth.
+- `tests/check/*.hrs` — expected `check` errors (`// ERROR H003 12:17`).

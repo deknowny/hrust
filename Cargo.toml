@@ -1,0 +1,12 @@
+[package]
+name = "hrust"
+version = "0.1.0"
+edition = "2021"
+description = "hrust — a Rust subset with a sandboxed bytecode VM"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+
+[profile.release]
+debug = false
