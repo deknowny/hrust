@@ -26,8 +26,6 @@ pub enum TrapKind {
     Deadlock,
     /// `std::process::exit(code)`
     Exit(i32),
-    /// a capability was used outside what `--allow-*` grants
-    Denied(String),
 }
 
 #[derive(Clone, Debug)]

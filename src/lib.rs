@@ -59,7 +59,6 @@ pub struct Outcome {
 pub const EXIT_PANIC: i32 = 101;
 pub const EXIT_FUEL: i32 = 102;
 pub const EXIT_MEMORY: i32 = 103;
-pub const EXIT_DENIED: i32 = 104;
 
 /// Execute a compiled program. With `capture`, stdout/stderr are collected
 /// into the outcome; otherwise they go to the process streams.
@@ -106,10 +105,6 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
                 }
                 TrapKind::Exit(c) => {
                     code = c;
-                }
-                TrapKind::Denied(msg) => {
-                    tail = format!("error: permission denied: {} (at {})\n", msg, at);
-                    code = EXIT_DENIED;
                 }
                 TrapKind::Deadlock => {
                     tail = format!("error: deadlock: every thread is blocked (at {})\n", at);

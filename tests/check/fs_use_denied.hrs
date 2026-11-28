@@ -1,0 +1,5 @@
+// ERROR H013 2:5
+use std::fs;
+fn main() {
+    println!("no fs call, but the import is gated");
+}

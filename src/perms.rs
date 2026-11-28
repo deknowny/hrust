@@ -14,6 +14,8 @@ pub struct Permissions {
     /// real clock; without it `Instant` runs on the deterministic virtual clock
     pub time: bool,
     pub threads: bool,
+    /// virtual `SystemTime` start (seconds since the Unix epoch) without --allow-time
+    pub epoch: u64,
     /// program arguments (`std::env::args`), the script path first
     pub args: Vec<String>,
 }
@@ -36,13 +38,13 @@ pub fn normalize(p: &Path) -> PathBuf {
 
 impl Permissions {
     pub fn all() -> Permissions {
-        Permissions { fs: Some(vec![]), net: Some(vec![]), env: true, time: true, threads: true, args: vec![] }
+        Permissions { fs: Some(vec![]), net: Some(vec![]), env: true, time: true, threads: false, epoch: 0, args: vec![] }
     }
 
     /// Resolve `path` and check it lies under an allowed root.
     pub fn check_path(&self, path: &str) -> Result<PathBuf, String> {
         let roots = match &self.fs {
-            None => return Err(format!("file system access to `{}` requires --allow-fs", path)),
+            None => return Err(format!("hrust: path \"{}\" requires --allow-fs", path)),
             Some(r) => r,
         };
         let p = normalize(Path::new(path));
@@ -61,7 +63,8 @@ impl Permissions {
                 return Ok(p);
             }
         }
-        Err(format!("file system access to `{}` is outside --allow-fs", path))
+        let allowed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+        Err(format!("hrust: path \"{}\" is outside --allow-fs=\"{}\"", path, allowed.join(",")))
     }
 
     /// Parse one command-line flag; returns false if it is not a permission flag.
@@ -90,7 +93,12 @@ impl Permissions {
             }
             "--allow-env" => self.env = true,
             "--allow-time" => self.time = true,
-            "--allow-threads" => self.threads = true,
+            "--allow-threads" => {
+                return Err("--allow-threads is not supported in v0: threads run as deterministic fibers without it".to_string())
+            }
+            "--epoch" => {
+                self.epoch = value.and_then(|v| v.parse().ok()).ok_or("--epoch needs seconds since 1970")?;
+            }
             "--allow-all" | "-A" => {
                 let args = std::mem::take(&mut self.args);
                 *self = Permissions::all();

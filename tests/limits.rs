@@ -63,16 +63,23 @@ fn deadlock_is_reported() {
 }
 
 #[test]
-fn path_outside_allow_fs_is_denied() {
+fn path_outside_allow_fs_is_an_io_error() {
     let mut perms = hrust::perms::Permissions::default();
     perms.parse_flag("--allow-fs=target").unwrap();
     let out = run("fs_outside.hrs", Limits { fuel: 1_000_000, mem: 64 << 20, perms });
-    assert_eq!(out.code, hrust::EXIT_DENIED);
+    assert_eq!(out.code, hrust::EXIT_PANIC);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
-    assert_eq!(
-        out.stderr,
-        "error: permission denied: file system access to `Cargo.toml` is outside --allow-fs (at tests/limits/fs_outside.hrs:6:13)\n"
+    assert!(
+        out.stderr.contains("called `Result::unwrap()` on an `Err` value: Custom { kind: PermissionDenied, error: \"hrust: path \\\"Cargo.toml\\\" is outside --allow-fs=\\\"target\\\"\" }"),
+        "{}",
+        out.stderr
     );
+}
+
+#[test]
+fn allow_threads_is_rejected_in_v0() {
+    let mut perms = hrust::perms::Permissions::default();
+    assert!(perms.parse_flag("--allow-threads").is_err());
 }
 
 #[test]
