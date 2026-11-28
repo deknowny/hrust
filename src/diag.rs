@@ -29,7 +29,11 @@ pub struct Diag {
 
 impl Diag {
     pub fn new(code: &'static str, msg: impl Into<String>, pos: Pos) -> Diag {
-        Diag { code, msg: msg.into(), pos, file: None, more: vec![] }
+        let mut msg = msg.into();
+        if msg.contains(crate::macros::HYGIENE_MARK) {
+            msg = crate::macros::strip_marks(&msg);
+        }
+        Diag { code, msg, pos, file: None, more: vec![] }
     }
 
     /// One diagnostic carrying several errors (the first is the primary one).

@@ -1,0 +1,10 @@
+// ERROR H002 9:20
+macro_rules! make_local {
+    () => {
+        let secret = 42;
+    };
+}
+fn main() {
+    make_local!();
+    println!("{}", secret);
+}

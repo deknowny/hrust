@@ -1,0 +1,9 @@
+// ERROR H001 4:9
+macro_rules! forever {
+    ($($t:tt)*) => {
+        forever!($($t)* x)
+    };
+}
+fn main() {
+    forever!();
+}

@@ -1,0 +1,9 @@
+// ERROR H002 3:20
+fn main() {
+    println!("{}", one!());
+}
+macro_rules! one {
+    () => {
+        1
+    };
+}

@@ -1,0 +1,16 @@
+// A panic inside expanded code is reported at the outermost invocation, as rustc does.
+macro_rules! at {
+    ($v:expr, $i:expr) => {
+        $v[$i]
+    };
+}
+macro_rules! nth_sum {
+    ($v:expr, $($i:expr),+) => {
+        0 $(+ at!($v, $i))+
+    };
+}
+fn main() {
+    let v = vec![10, 20, 30];
+    println!("{}", nth_sum!(v, 0, 2));
+    println!("{}", nth_sum!(v, 1, 3));
+}

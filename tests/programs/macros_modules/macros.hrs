@@ -1,0 +1,6 @@
+macro_rules! cube {
+    ($x:expr) => {{
+        let v = $x;
+        v * v * v
+    }};
+}

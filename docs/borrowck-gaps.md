@@ -46,6 +46,13 @@ program of `tests/programs`. This file lists where it is known to differ.
   call resolves to the `X` impl whenever `Self` is only known as `&X` at an
   instance or through `Tr::f(&r)`, where rustc picks the `&X` impl (the
   compiler sees types with references stripped).
+- **`macro_rules!`**: hygiene renames the locals a body binds in `let`, `for`,
+  closure parameters and `match` arms (found by token shape); a body name that
+  is not bound in the body resolves at the call site (rustc: at the
+  definition, so a body using a caller's local it does not receive is an error
+  there). `check` and borrow errors located in a macro body are reported at the
+  invocation; syntax errors stop at the first one (rustc reports every
+  expansion error).
 - **Drop order of pattern `let` bindings** (`let (tx, rx) = channel();`): MIR
   ends the bindings' storage at the end of the scope, while the compiler
   releases the destructured temporary. The cross-check

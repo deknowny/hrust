@@ -1,0 +1,151 @@
+#[derive(Debug)]
+struct Pair {
+    a: i32,
+    b: i32,
+}
+
+macro_rules! pair_of {
+    ($x:expr) => {{
+        let a = $x;
+        let b = a * 2;
+        Pair { a, b }
+    }};
+}
+
+macro_rules! sum_pair {
+    ($p:expr) => {
+        match $p {
+            Pair { a, b: bb } => a + bb,
+        }
+    };
+}
+
+macro_rules! try_or {
+    ($e:expr, $d:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => {
+                println!("error: {}", e);
+                $d
+            }
+        }
+    };
+}
+
+macro_rules! let_named {
+    ($name:ident = $v:expr) => {
+        let $name = $v;
+    };
+}
+
+macro_rules! make_struct {
+    ($vis:vis struct $name:ident { $($f:ident : $t:ty),* $(,)? }) => {
+        #[derive(Debug, Default)]
+        $vis struct $name { $($f: $t),* }
+    };
+}
+make_struct!(pub struct Conf { depth: u32, name: String, });
+
+macro_rules! getters {
+    ($t:ty; $($f:ident -> $r:ty),*) => {
+        impl Conf {
+            $(fn $f(&self) -> $r { self.$f.clone() })*
+        }
+    };
+}
+getters!(Conf; depth -> u32, name -> String);
+
+macro_rules! opt_default {
+    ($e:expr $(, $d:expr)?) => {{
+        let mut v = $e;
+        $(v = $d;)?
+        v
+    }};
+}
+
+macro_rules! with_stmt {
+    ($s:stmt) => {{
+        $s;
+        1
+    }};
+}
+
+macro_rules! path_new {
+    ($p:path) => {
+        <$p>::default()
+    };
+}
+
+macro_rules! first_item {
+    ($i:item) => {
+        $i
+    };
+}
+first_item!(fn from_item() -> &'static str { "item" });
+
+macro_rules! longest {
+    ($l:lifetime, $a:ident, $b:ident) => {
+        fn pick<$l>($a: &$l str, $b: &$l str) -> &$l str {
+            if $a.len() >= $b.len() { $a } else { $b }
+        }
+    };
+}
+longest!('a, x, y);
+
+mod lib {
+    macro_rules! helper {
+        () => {
+            crate::lib::value()
+        };
+    }
+    pub fn value() -> i32 {
+        5
+    }
+    pub fn use_helper() -> i32 {
+        helper!() + 1
+    }
+}
+
+macro_rules! compute {
+    ($($n:expr),*) => {{
+        let mut acc = 0;
+        $(
+            let x = $n;
+            acc += x;
+        )*
+        acc
+    }};
+}
+
+macro_rules! closure_apply {
+    ($f:expr, $v:expr) => {{
+        let g = $f;
+        g($v)
+    }};
+}
+
+fn main() {
+    let a = 100;
+    let p = pair_of!(a + 1);
+    println!("{:?} {}", p, a);
+    println!("{}", sum_pair!(p));
+    let r: Result<i32, String> = Err("bad".to_string());
+    let e = 7;
+    println!("{}", try_or!(r, e));
+    let ok: Result<i32, String> = Ok(3);
+    println!("{}", try_or!(ok, 0));
+    let_named!(z = 9);
+    println!("{}", z);
+    let c = Conf { depth: 2, name: "n".into() };
+    println!("{:?} {} {}", c, c.depth(), c.name());
+    println!("{} {}", opt_default!(1), opt_default!(1, 2));
+    println!("{}", with_stmt!(let q = 5));
+    let d: Conf = path_new!(Conf);
+    println!("{:?}", d);
+    println!("{} {}", from_item(), pick("ab", "abc"));
+    println!("{}", lib::use_helper());
+    let x = 1000;
+    println!("{} {}", compute!(1, 2, 3), x);
+    let k = 3;
+    println!("{}", closure_apply!(|n: i32| n * k, 4));
+}

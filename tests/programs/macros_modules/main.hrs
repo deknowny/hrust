@@ -1,0 +1,80 @@
+macro_rules! log {
+    ($($arg:tt)*) => {
+        println!("[log] {}", format!($($arg)*))
+    };
+}
+
+#[macro_use]
+mod macros;
+
+mod inner {
+    macro_rules! twice {
+        ($e:expr) => {
+            2 * $e
+        };
+    }
+    pub fn run() -> i32 {
+        log!("inner run {}", 1);
+        twice!(21)
+    }
+    pub mod deeper {
+        pub fn go() -> i32 {
+            twice!(5) + 1
+        }
+    }
+}
+
+mod util;
+
+macro_rules! closures {
+    ($x:expr) => {{
+        let f = |n: i32| n + $x;
+        let total: i32 = (1..=3).map(|k| f(k)).sum();
+        total
+    }};
+}
+
+macro_rules! sum_fmt {
+    ($a:expr, $b:expr) => {{
+        let s = $a + $b;
+        format!("{s}")
+    }};
+}
+
+macro_rules! def_fn {
+    ($name:ident, $v:expr) => {
+        fn $name() -> i32 {
+            $v
+        }
+    };
+}
+def_fn!(seven, 7);
+
+macro_rules! make_adder {
+    ($name:ident) => {
+        macro_rules! $name {
+            ($x:expr) => {
+                $x + 1
+            };
+        }
+    };
+}
+make_adder!(inc);
+
+fn main() {
+    log!("start {}", 42);
+    println!("{}", inner::run());
+    println!("{}", inner::deeper::go());
+    println!("{}", util::helper());
+    println!("{}", cube!(3));
+    let f = 10;
+    let s = 5;
+    println!("{} {}", closures!(f), sum_fmt!(s, 2));
+    println!("{} {}", seven(), inc!(seven()));
+    let n = 3;
+    let r = {
+        let n = 4;
+        cube!(n)
+    };
+    println!("{} {}", n, r);
+}
