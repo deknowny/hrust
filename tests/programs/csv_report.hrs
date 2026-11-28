@@ -1,0 +1,135 @@
+use std::collections::HashMap;
+use std::fmt;
+
+const DATA: &str = "date,region,product,qty,price
+2026-01-03,north,widget,4,2.50
+2026-01-03,south,gadget,1,19.99
+2026-01-04,east,widget,10,2.50
+2026-01-05,north,gizmo,2,7.25
+2026-01-05,west,gadget,3,19.99
+2026-01-06,south,widget,7,2.50
+2026-01-06,east,gizmo,1,7.25
+2026-01-07,north,gadget,2,19.99
+2026-01-07,west,widget,x,2.50
+2026-01-08,south,gizmo,5,7.25
+2026-01-08,mars,widget,1,2.50
+2026-01-09,east,gadget,4,19.99";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Region {
+    North,
+    South,
+    East,
+    West,
+}
+
+impl Region {
+    fn parse(s: &str) -> Option<Region> {
+        match s {
+            "north" => Some(Region::North),
+            "south" => Some(Region::South),
+            "east" => Some(Region::East),
+            "west" => Some(Region::West),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Region {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let name = match self {
+            Region::North => "North",
+            Region::South => "South",
+            Region::East => "East",
+            Region::West => "West",
+        };
+        write!(f, "{}", name)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Sale {
+    date: String,
+    region: Region,
+    product: String,
+    qty: u32,
+    price: f64,
+}
+
+impl Sale {
+    fn total(&self) -> f64 {
+        self.qty as f64 * self.price
+    }
+}
+
+#[derive(Debug)]
+enum ParseError {
+    Columns(usize),
+    Region(String),
+    Number(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ParseError::Columns(n) => write!(f, "expected 5 columns, got {}", n),
+            ParseError::Region(r) => write!(f, "unknown region `{}`", r),
+            ParseError::Number(s) => write!(f, "bad number `{}`", s),
+        }
+    }
+}
+
+fn parse_line(line: &str) -> Result<Sale, ParseError> {
+    let cols: Vec<&str> = line.split(',').map(|c| c.trim()).collect();
+    if cols.len() != 5 {
+        return Err(ParseError::Columns(cols.len()));
+    }
+    let region = Region::parse(cols[1]).ok_or_else(|| ParseError::Region(cols[1].to_string()))?;
+    let qty: u32 = cols[3].parse().map_err(|_| ParseError::Number(cols[3].to_string()))?;
+    let price: f64 = cols[4].parse().map_err(|_| ParseError::Number(cols[4].to_string()))?;
+    Ok(Sale { date: cols[0].to_string(), region, product: cols[2].to_string(), qty, price })
+}
+
+fn main() {
+    let mut sales = Vec::new();
+    let mut errors = 0;
+    for (i, line) in DATA.lines().enumerate().skip(1) {
+        match parse_line(line) {
+            Ok(s) => sales.push(s),
+            Err(e) => {
+                errors += 1;
+                println!("line {}: {}", i + 1, e);
+            }
+        }
+    }
+    println!("parsed {} sales, {} errors", sales.len(), errors);
+
+    let mut by_region: HashMap<Region, (u32, f64)> = HashMap::new();
+    let mut by_product: HashMap<String, u32> = HashMap::new();
+    for s in &sales {
+        let e = by_region.entry(s.region).or_insert((0, 0.0));
+        e.0 += s.qty;
+        e.1 += s.total();
+        *by_product.entry(s.product.clone()).or_insert(0) += s.qty;
+    }
+
+    let mut regions: Vec<_> = by_region.iter().collect();
+    regions.sort_by(|a, b| b.1 .1.partial_cmp(&a.1 .1).unwrap());
+    println!("{:<8} {:>5} {:>10}", "region", "qty", "revenue");
+    for (region, (qty, revenue)) in &regions {
+        println!("{:<8} {:>5} {:>10.2}", region.to_string(), qty, revenue);
+    }
+
+    let mut products: Vec<(String, u32)> = by_product.into_iter().collect();
+    products.sort();
+    let best = products.iter().max_by_key(|p| p.1).unwrap();
+    println!("products: {:?}", products);
+    println!("best seller: {} ({} units)", best.0, best.1);
+
+    let total: f64 = sales.iter().map(|s| s.total()).sum();
+    let big: Vec<String> = sales.iter().filter(|s| s.total() > 30.0).map(|s| format!("{}@{}", s.product, s.date)).collect();
+    println!("total revenue: {:.2}", total);
+    println!("big orders: {}", big.join(", "));
+    let first = &sales[0];
+    println!("first: {:?}", first);
+}

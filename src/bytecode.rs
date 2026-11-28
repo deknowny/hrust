@@ -1,0 +1,137 @@
+//! Register bytecode: typed opcodes, functions, program.
+
+use crate::ast::{FmtSpec, Count};
+use crate::check::AdtDef;
+use crate::diag::Pos;
+use crate::types::{FloatTy, IntTy, Ty};
+use crate::value::Value;
+use crate::vm::NativeFn;
+
+pub type Reg = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// Primitive kinds for `as` casts: 0..=9 IntTy codes, 10 f32, 11 f64, 12 char, 13 bool.
+pub type Prim = u8;
+pub const P_F32: Prim = 10;
+pub const P_F64: Prim = 11;
+pub const P_CHAR: Prim = 12;
+pub const P_BOOL: Prim = 13;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Fuel(u32),
+    Const(Reg, u32),
+    Int(Reg, i64),
+    Unit(Reg),
+    Move(Reg, Reg),
+    Take(Reg, Reg),
+    Load(Reg, Reg),
+    IBin(IntOp, IntTy, Reg, Reg, Reg),
+    FBin(IntOp, FloatTy, Reg, Reg, Reg),
+    ICmp(CmpOp, IntTy, Reg, Reg, Reg),
+    FCmp(CmpOp, Reg, Reg, Reg),
+    VCmp(CmpOp, Reg, Reg, Reg),
+    INeg(IntTy, Reg, Reg),
+    FNeg(Reg, Reg),
+    Not(Reg, Reg),
+    INot(IntTy, Reg, Reg),
+    Cast(Prim, Prim, Reg, Reg),
+    StrAdd(Reg, Reg, Reg),
+    Jmp(u32),
+    JmpIf(Reg, u32),
+    JmpIfNot(Reg, u32),
+    Call(u32, Reg, u32, Reg),
+    CallValue(Reg, Reg, u32, Reg),
+    Native(u32, Reg, u32, Reg, u32),
+    Ret(Reg),
+    MakeTuple(Reg, Reg, u32),
+    MakeVec(Reg, Reg, u32),
+    MakeEnum(Reg, u32, Reg, u32),
+    Variant(Reg, u32),
+    MakeClosure(Reg, u32, Reg, u32, bool),
+    FuncRef(Reg, u32),
+    Field(Reg, Reg, u32),
+    Proj(Reg, Reg, u32),
+    ProjDeref(Reg, Reg),
+    Tag(Reg, Reg),
+    IsTag(Reg, Reg, u32),
+    Index(Reg, Reg, Reg),
+    ProjIndex(Reg, Reg, u32, bool),
+    ProjSlice(Reg, Reg, u32, u32),
+    Len(Reg, Reg),
+    RefLocal(Reg, Reg),
+    RefField(Reg, Reg, u32),
+    RefIndex(Reg, Reg, Reg),
+    StoreRef(Reg, Reg),
+    Format(Reg, u32, Reg),
+    Print(Reg, bool),
+    Panic(Reg),
+    IntoIter(Reg, Reg, u32),
+    IterNext(Reg, Reg, u32),
+    Unreachable,
+}
+
+#[derive(Clone, Debug)]
+pub enum FmtPiece {
+    Lit(String),
+    Arg { arg: u32, spec: FmtSpec, ty: u32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct FmtDesc {
+    pub pieces: Vec<FmtPiece>,
+}
+
+impl FmtDesc {
+    pub fn count_args(c: &Option<Count>) -> Option<u32> {
+        match c {
+            Some(Count::Arg(k)) => Some(*k as u32),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: String,
+    pub nparams: u32,
+    pub nregs: u32,
+    pub code: Vec<Op>,
+    pub spans: Vec<Pos>,
+}
+
+pub struct Program {
+    pub funcs: Vec<Function>,
+    pub consts: Vec<Value>,
+    pub fmts: Vec<FmtDesc>,
+    pub types: Vec<Ty>,
+    pub natives: Vec<(String, NativeFn)>,
+    pub adts: Vec<AdtDef>,
+    pub main: u32,
+    pub main_returns_result: bool,
+    pub main_err_ty: u32,
+    pub file: String,
+}

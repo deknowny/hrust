@@ -1,0 +1,1937 @@
+//! Code generation: typed AST -> register bytecode.
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::bytecode::*;
+use crate::check::*;
+use crate::diag::{Diag, Pos};
+use crate::natives;
+use crate::types::{Con, FloatTy, IntTy, Ty};
+use crate::value::Value;
+use crate::vm::NativeFn;
+
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    Reg(Reg),
+    /// captured by mutable reference: the register holds a `&mut` to the outer slot
+    RefCap(Reg),
+}
+
+enum PlaceC {
+    Local(Reg),
+    Ref(Reg),
+}
+
+struct LoopCx {
+    label: Option<String>,
+    result: Option<Reg>,
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    cont_target: Option<usize>,
+}
+
+#[derive(Default)]
+struct FnState {
+    code: Vec<Op>,
+    spans: Vec<Pos>,
+    next: u32,
+    max: u32,
+    locals: HashMap<LocalId, Slot>,
+    loops: Vec<LoopCx>,
+    pos: Pos,
+    fuel_at: Option<usize>,
+}
+
+pub struct Compiler<'a> {
+    ck: &'a Checked,
+    funcs: Vec<Function>,
+    consts: Vec<Value>,
+    fmts: Vec<FmtDesc>,
+    types: Vec<Ty>,
+    type_ids: HashMap<Ty, u32>,
+    natives: Vec<(String, NativeFn)>,
+    native_ids: HashMap<String, u32>,
+    wrappers: HashMap<String, u32>,
+    st: FnState,
+}
+
+type CResult<T> = Result<T, Diag>;
+
+fn prim_of(t: &Ty) -> Option<Prim> {
+    Some(match t {
+        Ty::Int(i) => i.code() as Prim,
+        Ty::Float(FloatTy::F32) => P_F32,
+        Ty::Float(FloatTy::F64) => P_F64,
+        Ty::Char => P_CHAR,
+        Ty::Bool => P_BOOL,
+        _ => return None,
+    })
+}
+
+fn bin_int_op(op: BinOp) -> Option<IntOp> {
+    Some(match op {
+        BinOp::Add => IntOp::Add,
+        BinOp::Sub => IntOp::Sub,
+        BinOp::Mul => IntOp::Mul,
+        BinOp::Div => IntOp::Div,
+        BinOp::Rem => IntOp::Rem,
+        BinOp::BitAnd => IntOp::And,
+        BinOp::BitOr => IntOp::Or,
+        BinOp::BitXor => IntOp::Xor,
+        BinOp::Shl => IntOp::Shl,
+        BinOp::Shr => IntOp::Shr,
+        _ => return None,
+    })
+}
+
+fn cmp_op(op: BinOp) -> Option<CmpOp> {
+    Some(match op {
+        BinOp::Eq => CmpOp::Eq,
+        BinOp::Ne => CmpOp::Ne,
+        BinOp::Lt => CmpOp::Lt,
+        BinOp::Le => CmpOp::Le,
+        BinOp::Gt => CmpOp::Gt,
+        BinOp::Ge => CmpOp::Ge,
+        _ => return None,
+    })
+}
+
+fn has_ref_mut_binding(p: &Pat) -> bool {
+    match &p.kind {
+        PatKind::Ident { by_ref: ByRef::RefMut, .. } => true,
+        PatKind::Ident { sub: Some(s), .. } => has_ref_mut_binding(s),
+        PatKind::Tuple(ps) | PatKind::Slice(ps) | PatKind::Or(ps) | PatKind::TupleStruct(_, ps) => ps.iter().any(has_ref_mut_binding),
+        PatKind::Struct(_, fs, _) => fs.iter().any(|f| has_ref_mut_binding(&f.1)),
+        PatKind::Ref(p, _) => has_ref_mut_binding(p),
+        _ => false,
+    }
+}
+
+impl<'a> Compiler<'a> {
+    pub fn new(ck: &'a Checked) -> Compiler<'a> {
+        Compiler {
+            ck,
+            funcs: vec![],
+            consts: vec![],
+            fmts: vec![],
+            types: vec![],
+            type_ids: HashMap::new(),
+            natives: vec![],
+            native_ids: HashMap::new(),
+            wrappers: HashMap::new(),
+            st: FnState::default(),
+        }
+    }
+
+    pub fn compile(mut self, file: &str) -> CResult<crate::bytecode::Program> {
+        for f in &self.ck.fns {
+            self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![], });
+        }
+        for i in 0..self.ck.fns.len() {
+            self.compile_fn(i as u32)?;
+        }
+        let main = self.ck.main;
+        let mret = self.ck.fns[main as usize].ret.clone();
+        let (main_returns_result, main_err_ty) = match &mret {
+            Ty::App(Con::Result, a) => (true, self.tyid(&a[1])),
+            _ => (false, 0),
+        };
+        Ok(crate::bytecode::Program {
+            funcs: self.funcs,
+            consts: self.consts,
+            fmts: self.fmts,
+            types: self.types,
+            natives: self.natives,
+            adts: self.ck.adts.clone(),
+            main,
+            main_returns_result,
+            main_err_ty,
+            file: file.to_string(),
+        })
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn tyid(&mut self, t: &Ty) -> u32 {
+        if let Some(&i) = self.type_ids.get(t) {
+            return i;
+        }
+        let i = self.types.len() as u32;
+        self.types.push(t.clone());
+        self.type_ids.insert(t.clone(), i);
+        i
+    }
+
+    fn nat(&mut self, key: &str, pos: Pos) -> CResult<u32> {
+        let lookup_key = if key.starts_with("cast.int:") {
+            "cast.int:"
+        } else if key.starts_with("cast.int_float:") {
+            "cast.int_float:"
+        } else {
+            key
+        };
+        if let Some(&i) = self.native_ids.get(lookup_key) {
+            return Ok(i);
+        }
+        let f = match natives::lookup(key) {
+            Some(f) => f,
+            None => return Err(Diag::new("H900", format!("internal: built-in `{}` has no implementation", key), pos)),
+        };
+        let i = self.natives.len() as u32;
+        self.natives.push((lookup_key.to_string(), f));
+        self.native_ids.insert(lookup_key.to_string(), i);
+        Ok(i)
+    }
+
+    fn aux(&mut self, key: &str, aux: &Aux) -> u32 {
+        if let Some(rest) = key.strip_prefix("cast.int:").or_else(|| key.strip_prefix("cast.int_float:")) {
+            let mut it = rest.split(':');
+            let a: u32 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let b: u32 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            return (a << 8) | b;
+        }
+        match aux {
+            Aux::None => 0,
+            Aux::Int(i) => i.code(),
+            Aux::Float(FloatTy::F32) => 0,
+            Aux::Float(FloatTy::F64) => 1,
+            Aux::Ty(t) => {
+                if key.starts_with("int.") {
+                    if let Ty::Int(i) = t {
+                        return i.code();
+                    }
+                }
+                if key.starts_with("float.") {
+                    if let Ty::Float(f) = t {
+                        return if *f == FloatTy::F32 { 0 } else { 1 };
+                    }
+                }
+                self.tyid(t)
+            }
+        }
+    }
+
+    fn ty(&self, id: NodeId) -> Ty {
+        self.ck.t.ty.get(&id).cloned().unwrap_or(Ty::unit())
+    }
+
+    fn konst(&mut self, v: Value) -> u32 {
+        self.consts.push(v);
+        self.consts.len() as u32 - 1
+    }
+
+    fn alloc(&mut self) -> Reg {
+        let r = self.st.next;
+        self.st.next += 1;
+        if self.st.next > self.st.max {
+            self.st.max = self.st.next;
+        }
+        r
+    }
+
+    fn alloc_n(&mut self, n: u32) -> Reg {
+        let r = self.st.next;
+        self.st.next += n;
+        if self.st.next > self.st.max {
+            self.st.max = self.st.next;
+        }
+        r
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        let p = self.st.pos;
+        self.emit_at(op, p)
+    }
+
+    fn emit_at(&mut self, op: Op, pos: Pos) -> usize {
+        self.st.code.push(op);
+        self.st.spans.push(pos);
+        if let Some(f) = self.st.fuel_at {
+            if let Op::Fuel(n) = &mut self.st.code[f] {
+                *n += 1;
+            }
+        }
+        self.st.code.len() - 1
+    }
+
+    /// Start a new basic block (jump target); returns its index.
+    fn label(&mut self) -> usize {
+        let i = self.st.code.len();
+        self.st.code.push(Op::Fuel(1));
+        self.st.spans.push(self.st.pos);
+        self.st.fuel_at = Some(i);
+        i
+    }
+
+    fn patch(&mut self, at: usize, target: usize) {
+        let t = target as u32;
+        match &mut self.st.code[at] {
+            Op::Jmp(x) | Op::JmpIf(_, x) | Op::JmpIfNot(_, x) | Op::IterNext(_, _, x) => *x = t,
+            _ => {}
+        }
+    }
+
+    fn patch_all(&mut self, list: &[usize], target: usize) {
+        for &j in list {
+            self.patch(j, target);
+        }
+    }
+
+    fn local_slot(&mut self, lid: LocalId) -> Slot {
+        if let Some(s) = self.st.locals.get(&lid) {
+            return *s;
+        }
+        let r = self.alloc();
+        self.st.locals.insert(lid, Slot::Reg(r));
+        Slot::Reg(r)
+    }
+
+    fn is_copy(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Never | Ty::Str => true,
+            Ty::Tuple(ts) => ts.iter().all(|x| self.is_copy(x)),
+            Ty::Array(e, _) => self.is_copy(e),
+            Ty::Adt(a) => self.ck.adts[*a as usize].derives.contains("Copy"),
+            Ty::App(Con::Option, a) => self.is_copy(&a[0]),
+            Ty::App(Con::Ordering, _) => true,
+            Ty::Fn(..) => true,
+            _ => false,
+        }
+    }
+
+    // ------------------------------------------------------------ functions
+
+    fn begin_fn(&mut self, nparams: u32, pos: Pos) -> FnState {
+        let mut st = FnState { next: nparams, max: nparams, pos, ..Default::default() };
+        std::mem::swap(&mut self.st, &mut st);
+        self.label();
+        st
+    }
+
+    fn end_fn(&mut self, id: u32, saved: FnState) {
+        let st = std::mem::replace(&mut self.st, saved);
+        let f = &mut self.funcs[id as usize];
+        f.code = st.code;
+        f.spans = st.spans;
+        f.nregs = st.max.max(f.nparams) + 1;
+    }
+
+    fn compile_fn(&mut self, id: u32) -> CResult<()> {
+        let f = &self.ck.fns[id as usize];
+        let np = f.params.len() as u32;
+        let saved = self.begin_fn(np, f.decl.pos);
+        let mut pi = 0;
+        if f.decl.self_param.is_some() {
+            if let Some(&lid) = self.ck.t.binds.get(&(u32::MAX - id)) {
+                self.st.locals.insert(lid, Slot::Reg(0));
+            }
+            pi = 1;
+        }
+        let pats: Vec<Pat> = f.decl.params.iter().map(|p| p.pat.clone()).collect();
+        for (k, p) in pats.iter().enumerate() {
+            self.bind_param(p, (pi + k) as u32)?;
+        }
+        let body = f.decl.body.clone();
+        let dst = self.alloc();
+        self.block(&body, dst)?;
+        self.emit(Op::Ret(dst));
+        self.end_fn(id, saved);
+        Ok(())
+    }
+
+    fn bind_param(&mut self, p: &Pat, reg: Reg) -> CResult<()> {
+        if let PatKind::Ident { by_ref: ByRef::No, sub: None, .. } = &p.kind {
+            if let Some(&lid) = self.ck.t.binds.get(&p.id) {
+                self.st.locals.insert(lid, Slot::Reg(reg));
+                return Ok(());
+            }
+        }
+        let mut fail = vec![];
+        self.pat(p, reg, &mut fail)?;
+        if !fail.is_empty() {
+            let l = self.label();
+            self.patch_all(&fail, l);
+            self.emit(Op::Unreachable);
+            let l2 = self.label();
+            let _ = l2;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ blocks & statements
+
+    fn block(&mut self, b: &Block, dst: Reg) -> CResult<()> {
+        let mark = self.st.next;
+        for s in &b.stmts {
+            self.stmt(s)?;
+        }
+        match &b.tail {
+            Some(e) => self.expr(e, dst)?,
+            None => {
+                self.emit(Op::Unit(dst));
+            }
+        }
+        if dst < mark {
+            self.st.next = mark;
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+        match s {
+            Stmt::Empty => Ok(()),
+            Stmt::Expr(e, _) => {
+                let mark = self.st.next;
+                let t = self.alloc();
+                self.expr(e, t)?;
+                self.st.next = mark;
+                Ok(())
+            }
+            Stmt::Let { pat, init, els, .. } => {
+                if let PatKind::Ident { by_ref: ByRef::No, sub: None, .. } = &pat.kind {
+                    if !self.ck.t.res.contains_key(&pat.id) {
+                        let lid = self.ck.t.binds[&pat.id];
+                        let r = self.alloc();
+                        match init {
+                            Some(e) => self.expr_move(e, r)?,
+                            None => {
+                                self.emit(Op::Unit(r));
+                            }
+                        }
+                        self.st.locals.insert(lid, Slot::Reg(r));
+                        return Ok(());
+                    }
+                }
+                let init = match init {
+                    Some(i) => i,
+                    None => return Ok(()),
+                };
+                let src = if has_ref_mut_binding(pat) {
+                    self.place_ref(init)?
+                } else {
+                    let t = self.alloc();
+                    self.expr_move(init, t)?;
+                    t
+                };
+                let mut fail = vec![];
+                self.pat(pat, src, &mut fail)?;
+                if !fail.is_empty() {
+                    let skip = self.emit(Op::Jmp(0));
+                    let l = self.label();
+                    self.patch_all(&fail, l);
+                    match els {
+                        Some(b) => {
+                            let t = self.alloc();
+                            self.block(b, t)?;
+                            self.emit(Op::Unreachable);
+                        }
+                        None => {
+                            self.emit(Op::Unreachable);
+                        }
+                    }
+                    let l2 = self.label();
+                    self.patch(skip, l2);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ places
+
+    fn place(&mut self, e: &Expr) -> CResult<PlaceC> {
+        match &e.kind {
+            ExprKind::Path(_) => {
+                if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
+                    return Ok(match self.local_slot(*lid) {
+                        Slot::Reg(r) => PlaceC::Local(r),
+                        Slot::RefCap(r) => PlaceC::Ref(r),
+                    });
+                }
+                let t = self.alloc();
+                self.expr(e, t)?;
+                let r = self.alloc();
+                self.emit(Op::RefLocal(r, t));
+                Ok(PlaceC::Ref(r))
+            }
+            ExprKind::Field(b, name) => {
+                let br = self.place_ref(b)?;
+                let bt = self.ty(b.id);
+                let idx = self.field_index(&bt, name);
+                let r = self.alloc();
+                self.emit_at(Op::RefField(r, br, idx), e.pos);
+                Ok(PlaceC::Ref(r))
+            }
+            ExprKind::TupleField(b, i) => {
+                let br = self.place_ref(b)?;
+                let r = self.alloc();
+                self.emit_at(Op::RefField(r, br, *i as u32), e.pos);
+                Ok(PlaceC::Ref(r))
+            }
+            ExprKind::Index(b, i, bpos) => {
+                let bt = self.ty(b.id);
+                if matches!(bt, Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _)) {
+                    return Err(Diag::new("H006", "cannot assign through an index of a map (use `get_mut` or `entry`)", e.pos));
+                }
+                let br = self.place_ref(b)?;
+                let ir = self.expr_tmp(i)?;
+                let r = self.alloc();
+                self.emit_at(Op::RefIndex(r, br, ir), *bpos);
+                Ok(PlaceC::Ref(r))
+            }
+            ExprKind::Unary(UnOp::Deref, inner) => {
+                match self.place(inner)? {
+                    PlaceC::Local(reg) => {
+                        let r = self.alloc();
+                        self.emit(Op::RefLocal(r, reg));
+                        Ok(PlaceC::Ref(r))
+                    }
+                    PlaceC::Ref(rr) => {
+                        // the referenced slot may itself hold a reference (`&mut &mut T`): follow it
+                        Ok(PlaceC::Ref(rr))
+                    }
+                }
+            }
+            _ => {
+                let t = self.alloc();
+                self.expr(e, t)?;
+                let r = self.alloc();
+                self.emit(Op::RefLocal(r, t));
+                Ok(PlaceC::Ref(r))
+            }
+        }
+    }
+
+    fn place_ref(&mut self, e: &Expr) -> CResult<Reg> {
+        match self.place(e)? {
+            PlaceC::Local(reg) => {
+                let r = self.alloc();
+                self.emit(Op::RefLocal(r, reg));
+                Ok(r)
+            }
+            PlaceC::Ref(r) => Ok(r),
+        }
+    }
+
+    fn field_index(&self, t: &Ty, name: &str) -> u32 {
+        match t {
+            Ty::Adt(a) => self.ck.adts[*a as usize].variants[0].fields.iter().position(|f| f.0 == name).unwrap_or(0) as u32,
+            Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) => {
+                if name == "end" {
+                    1
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    /// Value of `e` in some register (a local's own register when possible).
+    fn expr_tmp(&mut self, e: &Expr) -> CResult<Reg> {
+        if let ExprKind::Path(_) = &e.kind {
+            if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
+                if let Slot::Reg(r) = self.local_slot(*lid) {
+                    return Ok(r);
+                }
+            }
+        }
+        let t = self.alloc();
+        self.expr(e, t)?;
+        Ok(t)
+    }
+
+    /// Evaluate in a move context: owned non-Copy locals are moved out.
+    fn expr_move(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        if let ExprKind::Path(_) = &e.kind {
+            if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
+                let info = &self.ck.t.locals[*lid as usize];
+                if info.owned && !self.is_copy(&info.ty) {
+                    if let Slot::Reg(r) = self.local_slot(*lid) {
+                        self.emit(Op::Take(dst, r));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.expr(e, dst)
+    }
+
+    fn expr(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        let saved = self.st.pos;
+        self.st.pos = e.pos;
+        let r = self.expr_inner(e, dst);
+        self.st.pos = saved;
+        r
+    }
+
+    fn args_into(&mut self, args: &[Expr], base: Reg) -> CResult<()> {
+        for (i, a) in args.iter().enumerate() {
+            self.expr_move(a, base + i as u32)?;
+        }
+        Ok(())
+    }
+
+    fn expr_inner(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        let pos = e.pos;
+        match &e.kind {
+            ExprKind::Lit(l) => {
+                let t = self.ty(e.id);
+                self.lit(l, &t, false, dst);
+            }
+            ExprKind::Path(_) => self.path_value(e, dst)?,
+            ExprKind::Unary(op, x) => {
+                let t = self.ty(e.id);
+                match op {
+                    UnOp::Neg => {
+                        if let ExprKind::Lit(l) = &x.kind {
+                            self.lit(l, &t, true, dst);
+                            return Ok(());
+                        }
+                        let r = self.expr_tmp(x)?;
+                        match t {
+                            Ty::Int(it) => self.emit_at(Op::INeg(it, dst, r), pos),
+                            _ => self.emit(Op::FNeg(dst, r)),
+                        };
+                    }
+                    UnOp::Not => {
+                        let r = self.expr_tmp(x)?;
+                        match t {
+                            Ty::Int(it) => self.emit(Op::INot(it, dst, r)),
+                            _ => self.emit(Op::Not(dst, r)),
+                        };
+                    }
+                    UnOp::Deref => {
+                        let r = self.expr_tmp(x)?;
+                        self.emit(Op::Load(dst, r));
+                    }
+                }
+            }
+            ExprKind::Ref(m, x) => {
+                if *m {
+                    match self.place(x)? {
+                        PlaceC::Local(r) => {
+                            self.emit(Op::RefLocal(dst, r));
+                        }
+                        PlaceC::Ref(r) => {
+                            self.emit(Op::Move(dst, r));
+                        }
+                    }
+                } else {
+                    self.expr(x, dst)?;
+                    self.emit(Op::Load(dst, dst));
+                }
+            }
+            ExprKind::Binary(op, l, r) => self.binary(e, *op, l, r, dst)?,
+            ExprKind::Assign(l, r) => {
+                let direct = matches!(r.kind, ExprKind::Lit(_) | ExprKind::Binary(..) | ExprKind::Unary(..) | ExprKind::Call(..) | ExprKind::MethodCall { .. } | ExprKind::Macro(_));
+                match self.place(l)? {
+                    PlaceC::Local(reg) if direct => self.expr_move(r, reg)?,
+                    PlaceC::Local(reg) => {
+                        let t = self.alloc();
+                        self.expr_move(r, t)?;
+                        self.emit(Op::Move(reg, t));
+                    }
+                    PlaceC::Ref(rr) => {
+                        let t = self.alloc();
+                        self.expr_move(r, t)?;
+                        self.emit(Op::StoreRef(rr, t));
+                    }
+                }
+                self.emit(Op::Unit(dst));
+            }
+            ExprKind::AssignOp(op, l, r) => {
+                let lt = self.ty(l.id);
+                let rv = self.expr_tmp(r)?;
+                let rv = if let ExprKind::Path(_) = r.kind {
+                    // copy: the operand register may be the place itself
+                    let t = self.alloc();
+                    self.emit(Op::Load(t, rv));
+                    t
+                } else {
+                    rv
+                };
+                let mk = |c: &mut Self, d: Reg, a: Reg, b: Reg| -> Op {
+                    let _ = c;
+                    match (&lt, op) {
+                        (Ty::App(Con::String, _), BinOp::Add) => Op::StrAdd(d, a, b),
+                        (Ty::Int(it), _) => Op::IBin(bin_int_op(*op).unwrap(), *it, d, a, b),
+                        (Ty::Float(ft), _) => Op::FBin(bin_int_op(*op).unwrap(), *ft, d, a, b),
+                        _ => Op::IBin(bin_int_op(*op).unwrap_or(IntOp::Add), IntTy::I64, d, a, b),
+                    }
+                };
+                let is_bool = matches!(lt, Ty::Bool);
+                match self.place(l)? {
+                    PlaceC::Local(reg) => {
+                        if is_bool {
+                            self.bool_bitop(*op, reg, reg, rv);
+                        } else {
+                            let o = mk(self, reg, reg, rv);
+                            self.emit_at(o, pos);
+                        }
+                    }
+                    PlaceC::Ref(rr) => {
+                        let t = self.alloc();
+                        self.emit(Op::Load(t, rr));
+                        if is_bool {
+                            self.bool_bitop(*op, t, t, rv);
+                        } else {
+                            let o = mk(self, t, t, rv);
+                            self.emit_at(o, pos);
+                        }
+                        self.emit(Op::StoreRef(rr, t));
+                    }
+                }
+                self.emit(Op::Unit(dst));
+            }
+            ExprKind::Call(callee, args) => self.call(e, callee, args, dst)?,
+            ExprKind::MethodCall { recv, name_pos, args, .. } => self.method_call(e, recv, *name_pos, args, dst)?,
+            ExprKind::Field(x, name) => {
+                let bt = self.ty(x.id);
+                let idx = self.field_index(&bt, name);
+                let r = self.expr_tmp(x)?;
+                self.emit(Op::Field(dst, r, idx));
+            }
+            ExprKind::TupleField(x, i) => {
+                let r = self.expr_tmp(x)?;
+                self.emit(Op::Field(dst, r, *i as u32));
+            }
+            ExprKind::Index(b, i, bpos) => {
+                let bt = self.ty(b.id);
+                let is_range = matches!(i.kind, ExprKind::Range(..));
+                let base = self.alloc_n(2);
+                self.expr(b, base)?;
+                self.expr(i, base + 1)?;
+                match bt {
+                    Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _) => {
+                        let id = self.nat("index.map", *bpos)?;
+                        self.emit_at(Op::Native(id, base, 2, dst, 0), *bpos);
+                    }
+                    Ty::App(Con::Deque, _) if !is_range => {
+                        let id = self.nat("index.deque", *bpos)?;
+                        self.emit_at(Op::Native(id, base, 2, dst, 0), *bpos);
+                    }
+                    _ if is_range => {
+                        let id = self.nat("index.slice", *bpos)?;
+                        self.emit_at(Op::Native(id, base, 2, dst, 0), *bpos);
+                    }
+                    _ => {
+                        self.emit_at(Op::Index(dst, base, base + 1), *bpos);
+                    }
+                }
+            }
+            ExprKind::Struct { fields, base, .. } => self.struct_lit(e, fields, base.as_deref(), dst)?,
+            ExprKind::Tuple(es) => {
+                if es.is_empty() {
+                    self.emit(Op::Unit(dst));
+                } else {
+                    let b = self.alloc_n(es.len() as u32);
+                    self.args_into(es, b)?;
+                    self.emit(Op::MakeTuple(dst, b, es.len() as u32));
+                }
+            }
+            ExprKind::Array(es) => {
+                let b = self.alloc_n(es.len() as u32);
+                self.args_into(es, b)?;
+                self.emit(Op::MakeVec(dst, b, es.len() as u32));
+            }
+            ExprKind::ArrayRepeat(x, n) => self.vec_repeat(x, n, dst)?,
+            ExprKind::Block(b) => {
+                let mark = self.st.next;
+                self.block(b, dst)?;
+                self.st.next = mark.max(dst + 1);
+            }
+            ExprKind::If(c, then, els) => {
+                let mark = self.st.next;
+                let mut fail = vec![];
+                self.cond(c, &mut fail)?;
+                self.block(then, dst)?;
+                self.st.next = mark;
+                match els {
+                    Some(eb) => {
+                        let j = self.emit(Op::Jmp(0));
+                        let l = self.label();
+                        self.patch_all(&fail, l);
+                        self.expr(eb, dst)?;
+                        let end = self.label();
+                        self.patch(j, end);
+                    }
+                    None => {
+                        let l = self.label();
+                        self.patch_all(&fail, l);
+                    }
+                }
+            }
+            ExprKind::Let(..) => {
+                // `let` as a plain boolean (only valid in conditions; matches! style)
+                let mut fail = vec![];
+                self.cond(e, &mut fail)?;
+                self.emit(Op::Const(dst, 0));
+                let k = self.konst(Value::Bool(true));
+                let last = self.st.code.len() - 1;
+                self.st.code[last] = Op::Const(dst, k);
+                let j = self.emit(Op::Jmp(0));
+                let l = self.label();
+                self.patch_all(&fail, l);
+                let kf = self.konst(Value::Bool(false));
+                self.emit(Op::Const(dst, kf));
+                let end = self.label();
+                self.patch(j, end);
+            }
+            ExprKind::Match(scrut, arms) => self.match_expr(scrut, arms, dst)?,
+            ExprKind::While(c, body, label) => {
+                let mark = self.st.next;
+                let start = self.label();
+                self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: Some(start) });
+                let mut fail = vec![];
+                self.cond(c, &mut fail)?;
+                let t = self.alloc();
+                self.block(body, t)?;
+                self.emit(Op::Jmp(start as u32));
+                let exit = self.label();
+                self.patch_all(&fail, exit);
+                let cx = self.st.loops.pop().unwrap();
+                self.patch_all(&cx.breaks, exit);
+                self.st.next = mark;
+                self.emit(Op::Unit(dst));
+            }
+            ExprKind::Loop(body, label) => {
+                let mark = self.st.next;
+                let start = self.label();
+                self.st.loops.push(LoopCx { label: label.clone(), result: Some(dst), breaks: vec![], continues: vec![], cont_target: Some(start) });
+                let t = self.alloc();
+                self.block(body, t)?;
+                self.emit(Op::Jmp(start as u32));
+                let exit = self.label();
+                let cx = self.st.loops.pop().unwrap();
+                self.patch_all(&cx.breaks, exit);
+                self.st.next = mark.max(dst + 1);
+            }
+            ExprKind::For(p, it, body, label) => self.for_loop(p, it, body, label, dst)?,
+            ExprKind::Break(label, val) => {
+                let idx = self.find_loop(label);
+                if let Some(v) = val {
+                    let res = self.st.loops[idx].result.unwrap_or(dst);
+                    self.expr_move(v, res)?;
+                } else if let Some(res) = self.st.loops[idx].result {
+                    self.emit(Op::Unit(res));
+                }
+                let j = self.emit(Op::Jmp(0));
+                self.st.loops[idx].breaks.push(j);
+            }
+            ExprKind::Continue(label) => {
+                let idx = self.find_loop(label);
+                let j = self.emit(Op::Jmp(0));
+                match self.st.loops[idx].cont_target {
+                    Some(t) => self.patch(j, t),
+                    None => self.st.loops[idx].continues.push(j),
+                }
+            }
+            ExprKind::Return(v) => {
+                let t = self.alloc();
+                match v {
+                    Some(v) => self.expr_move(v, t)?,
+                    None => {
+                        self.emit(Op::Unit(t));
+                    }
+                }
+                self.emit(Op::Ret(t));
+            }
+            ExprKind::Try(x) => {
+                let (option, conv) = match self.ck.t.res.get(&e.id) {
+                    Some(Res::Try { option, conv }) => (*option, *conv),
+                    _ => return Err(Diag::new("H900", "internal: unresolved `?`", pos)),
+                };
+                let r = self.alloc();
+                self.expr(x, r)?;
+                let c = self.alloc();
+                self.emit(Op::IsTag(c, r, if option { 1 } else { 0 }));
+                let j = self.emit(Op::JmpIf(c, 0));
+                let ret = self.alloc();
+                if option {
+                    self.emit(Op::Variant(ret, 0));
+                } else {
+                    let er = self.alloc();
+                    self.emit(Op::Field(er, r, 0));
+                    if let Some(f) = conv {
+                        self.emit(Op::Call(f, er, 1, er));
+                    }
+                    self.emit(Op::MakeEnum(ret, 1, er, 1));
+                }
+                self.emit(Op::Ret(ret));
+                let ok = self.label();
+                self.patch(j, ok);
+                self.emit(Op::Field(dst, r, 0));
+            }
+            ExprKind::Closure { .. } => self.closure(e, dst)?,
+            ExprKind::Cast(x, _) => {
+                let from = self.ty(x.id);
+                let to = self.ty(e.id);
+                let r = self.expr_tmp(x)?;
+                if let Ty::Adt(a) = from {
+                    let id = self.nat("enum.disc", pos)?;
+                    let t = self.alloc();
+                    self.emit(Op::Move(t, r));
+                    self.emit(Op::Native(id, t, 1, dst, a));
+                    let tp = prim_of(&to).unwrap_or(0);
+                    self.emit(Op::Cast(IntTy::I64.code() as Prim, tp, dst, dst));
+                    return Ok(());
+                }
+                let fp = prim_of(&from).unwrap_or(IntTy::I64.code() as Prim);
+                let tp = prim_of(&to).unwrap_or(IntTy::I64.code() as Prim);
+                self.emit(Op::Cast(fp, tp, dst, r));
+            }
+            ExprKind::Range(lo, hi, incl) => {
+                let b = self.alloc_n(3);
+                match lo {
+                    Some(x) => self.expr(x, b)?,
+                    None => {
+                        self.emit(Op::Unit(b));
+                    }
+                }
+                match hi {
+                    Some(x) => self.expr(x, b + 1)?,
+                    None => {
+                        self.emit(Op::Unit(b + 1));
+                    }
+                }
+                let k = self.konst(Value::Bool(*incl));
+                self.emit(Op::Const(b + 2, k));
+                self.emit(Op::MakeTuple(dst, b, 3));
+            }
+            ExprKind::Macro(m) => self.macro_call(e, m, dst)?,
+        }
+        Ok(())
+    }
+
+    fn bool_bitop(&mut self, op: BinOp, d: Reg, a: Reg, b: Reg) {
+        match op {
+            BinOp::BitXor => {
+                self.emit(Op::VCmp(CmpOp::Ne, d, a, b));
+            }
+            BinOp::BitAnd | BinOp::BitOr => {
+                let t = self.alloc();
+                self.emit(Op::Move(t, a));
+                let j = if op == BinOp::BitAnd { self.emit(Op::JmpIfNot(t, 0)) } else { self.emit(Op::JmpIf(t, 0)) };
+                self.emit(Op::Move(t, b));
+                let l = self.label();
+                self.patch(j, l);
+                self.emit(Op::Move(d, t));
+            }
+            _ => {}
+        }
+    }
+
+    fn lit(&mut self, l: &Lit, t: &Ty, neg: bool, dst: Reg) {
+        match l {
+            Lit::Int(v, _) => match t {
+                Ty::Float(_) => {
+                    let f = if neg { -(*v as f64) } else { *v as f64 };
+                    let k = self.konst(Value::Float(f));
+                    self.emit(Op::Const(dst, k));
+                }
+                _ => {
+                    let x = if neg { (*v as i128).wrapping_neg() as i64 } else { *v as i64 };
+                    self.emit(Op::Int(dst, x));
+                }
+            },
+            Lit::Float(f, _) => {
+                let mut f = if neg { -*f } else { *f };
+                if let Ty::Float(FloatTy::F32) = t {
+                    f = f as f32 as f64;
+                }
+                let k = self.konst(Value::Float(f));
+                self.emit(Op::Const(dst, k));
+            }
+            Lit::Str(s) => {
+                let k = self.konst(Value::str(s.clone()));
+                self.emit(Op::Const(dst, k));
+            }
+            Lit::Char(c) => {
+                let k = self.konst(Value::Char(*c));
+                self.emit(Op::Const(dst, k));
+            }
+            Lit::Byte(b) => {
+                self.emit(Op::Int(dst, *b as i64));
+            }
+            Lit::Bool(b) => {
+                let k = self.konst(Value::Bool(*b));
+                self.emit(Op::Const(dst, k));
+            }
+        }
+    }
+
+    fn path_value(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        let res = match self.ck.t.res.get(&e.id) {
+            Some(r) => r.clone(),
+            None => return Err(Diag::new("H900", "internal: unresolved path", e.pos)),
+        };
+        match res {
+            Res::Local(lid) => match self.local_slot(lid) {
+                Slot::Reg(r) => {
+                    if r != dst {
+                        self.emit(Op::Move(dst, r));
+                    }
+                }
+                Slot::RefCap(r) => {
+                    self.emit(Op::Load(dst, r));
+                }
+            },
+            Res::Fn(f) => {
+                self.emit(Op::FuncRef(dst, f));
+            }
+            Res::Const(c) => {
+                let ex = self.ck.consts[c as usize].expr.clone();
+                self.expr(&ex, dst)?;
+            }
+            Res::NumConst(c) => self.num_const(&c, dst),
+            Res::Variant(VariantRef::Adt(a, i)) => {
+                let v = &self.ck.adts[a as usize].variants[i as usize];
+                if v.kind == FieldsKind::Unit {
+                    self.emit(Op::Variant(dst, i));
+                } else {
+                    let n = v.fields.len() as u32;
+                    let f = self.ctor_fn(&format!("v:{}:{}", a, i), n, Some(i));
+                    self.emit(Op::FuncRef(dst, f));
+                }
+            }
+            Res::Variant(VariantRef::Builtin(c, i)) => match (c, i) {
+                (Con::Option, 0) | (Con::Ordering, _) => {
+                    self.emit(Op::Variant(dst, i));
+                }
+                _ => {
+                    let f = self.ctor_fn(&format!("b:{:?}:{}", c, i), 1, Some(i));
+                    self.emit(Op::FuncRef(dst, f));
+                }
+            },
+            Res::StructCtor(a) => {
+                let v = &self.ck.adts[a as usize].variants[0];
+                if v.kind == FieldsKind::Unit {
+                    self.emit(Op::MakeTuple(dst, dst, 0));
+                } else {
+                    let n = v.fields.len() as u32;
+                    let f = self.ctor_fn(&format!("s:{}", a), n, None);
+                    self.emit(Op::FuncRef(dst, f));
+                }
+            }
+            Res::Method { target, .. } => {
+                let n = match self.ty(e.id) {
+                    Ty::Fn(ps, _) => ps.len() as u32,
+                    _ => 1,
+                };
+                match target {
+                    MethodTarget::User(f) => {
+                        self.emit(Op::FuncRef(dst, f));
+                    }
+                    MethodTarget::Native(key, aux) => {
+                        let f = self.native_wrapper(&key, &aux, n, e.pos)?;
+                        self.emit(Op::FuncRef(dst, f));
+                    }
+                }
+            }
+            Res::Native(key, aux) => {
+                let n = match self.ty(e.id) {
+                    Ty::Fn(ps, _) => ps.len() as u32,
+                    _ => 1,
+                };
+                let f = self.native_wrapper(&key, &aux, n, e.pos)?;
+                self.emit(Op::FuncRef(dst, f));
+            }
+            _ => return Err(Diag::new("H900", "internal: unsupported path value", e.pos)),
+        }
+        Ok(())
+    }
+
+    fn num_const(&mut self, c: &ConstVal, dst: Reg) {
+        match c {
+            ConstVal::Int(v, _) => {
+                self.emit(Op::Int(dst, *v as i64));
+            }
+            ConstVal::Float(f, _) => {
+                let k = self.konst(Value::Float(*f));
+                self.emit(Op::Const(dst, k));
+            }
+            ConstVal::Char(ch) => {
+                let k = self.konst(Value::Char(*ch));
+                self.emit(Op::Const(dst, k));
+            }
+        }
+    }
+
+    fn new_func(&mut self, name: String, nparams: u32) -> u32 {
+        self.funcs.push(Function { name, nparams, nregs: 0, code: vec![], spans: vec![] });
+        self.funcs.len() as u32 - 1
+    }
+
+    /// Constructor of a tuple variant/struct as a function value.
+    fn ctor_fn(&mut self, key: &str, n: u32, tag: Option<u32>) -> u32 {
+        if let Some(&f) = self.wrappers.get(key) {
+            return f;
+        }
+        let id = self.new_func(format!("<ctor {}>", key), n);
+        let saved = self.begin_fn(n, self.st.pos);
+        let d = self.alloc();
+        match tag {
+            Some(t) => self.emit(Op::MakeEnum(d, t, 0, n)),
+            None => self.emit(Op::MakeTuple(d, 0, n)),
+        };
+        self.emit(Op::Ret(d));
+        self.end_fn(id, saved);
+        self.wrappers.insert(key.to_string(), id);
+        id
+    }
+
+    fn native_wrapper(&mut self, key: &str, aux: &Aux, n: u32, pos: Pos) -> CResult<u32> {
+        let wkey = format!("n:{}:{:?}:{}", key, aux, n);
+        if let Some(&f) = self.wrappers.get(&wkey) {
+            return Ok(f);
+        }
+        let nid = self.nat(key, pos)?;
+        let ax = self.aux(key, aux);
+        let id = self.new_func(format!("<native {}>", key), n);
+        let saved = self.begin_fn(n, pos);
+        let d = self.alloc();
+        self.emit(Op::Native(nid, 0, n, d, ax));
+        self.emit(Op::Ret(d));
+        self.end_fn(id, saved);
+        self.wrappers.insert(wkey, id);
+        Ok(id)
+    }
+
+    fn binary(&mut self, e: &Expr, op: BinOp, l: &Expr, r: &Expr, dst: Reg) -> CResult<()> {
+        let pos = e.pos;
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.expr(l, dst)?;
+                let j = if op == BinOp::And { self.emit(Op::JmpIfNot(dst, 0)) } else { self.emit(Op::JmpIf(dst, 0)) };
+                self.expr(r, dst)?;
+                let end = self.label();
+                self.patch(j, end);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let lt = self.ty(l.id);
+        if op == BinOp::Add && matches!(lt, Ty::App(Con::String, _)) {
+            let a = self.alloc();
+            self.expr_move(l, a)?;
+            let b = self.expr_tmp(r)?;
+            self.emit_at(Op::StrAdd(dst, a, b), pos);
+            return Ok(());
+        }
+        let a = self.expr_tmp(l)?;
+        let b = self.expr_tmp(r)?;
+        if let Some(c) = cmp_op(op) {
+            match lt {
+                Ty::Int(it) => self.emit_at(Op::ICmp(c, it, dst, a, b), pos),
+                Ty::Float(_) => self.emit_at(Op::FCmp(c, dst, a, b), pos),
+                _ => self.emit_at(Op::VCmp(c, dst, a, b), pos),
+            };
+            return Ok(());
+        }
+        let io = bin_int_op(op).unwrap();
+        match lt {
+            Ty::Int(it) => {
+                self.emit_at(Op::IBin(io, it, dst, a, b), pos);
+            }
+            Ty::Float(ft) => {
+                self.emit_at(Op::FBin(io, ft, dst, a, b), pos);
+            }
+            Ty::Bool => self.bool_bitop(op, dst, a, b),
+            _ => return Err(Diag::new("H900", "internal: bad operand type", pos)),
+        }
+        Ok(())
+    }
+
+    fn vec_repeat(&mut self, x: &Expr, n: &Expr, dst: Reg) -> CResult<()> {
+        let b = self.alloc_n(2);
+        self.expr(x, b)?;
+        self.expr(n, b + 1)?;
+        let id = self.nat("vec.from_elem", x.pos)?;
+        self.emit(Op::Native(id, b, 2, dst, 0));
+        Ok(())
+    }
+
+    fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], dst: Reg) -> CResult<()> {
+        let pos = e.pos;
+        let res = self.ck.t.res.get(&callee.id).cloned();
+        let n = args.len() as u32;
+        match res {
+            Some(Res::Fn(f)) => {
+                let base = self.alloc_n(n.max(1));
+                self.args_into(args, base)?;
+                self.emit_at(Op::Call(f, base, n, dst), pos);
+            }
+            Some(Res::Variant(VariantRef::Adt(_, i))) | Some(Res::Variant(VariantRef::Builtin(_, i))) => {
+                let base = self.alloc_n(n.max(1));
+                self.args_into(args, base)?;
+                self.emit(Op::MakeEnum(dst, i, base, n));
+            }
+            Some(Res::StructCtor(_)) => {
+                let base = self.alloc_n(n.max(1));
+                self.args_into(args, base)?;
+                self.emit(Op::MakeTuple(dst, base, n));
+            }
+            Some(Res::Native(key, aux)) => {
+                let base = self.alloc_n(n.max(1));
+                for (i, a) in args.iter().enumerate() {
+                    // `&mut x` arguments become references; others by value
+                    self.expr_move(a, base + i as u32)?;
+                }
+                let id = self.nat(&key, pos)?;
+                let ax = self.aux(&key, &aux);
+                self.emit_at(Op::Native(id, base, n, dst, ax), pos);
+            }
+            Some(Res::Default(t)) => {
+                let id = self.nat("default", pos)?;
+                let ax = self.tyid(&t);
+                self.emit_at(Op::Native(id, dst, 0, dst, ax), pos);
+            }
+            Some(Res::Method { target, self_kind, .. }) => {
+                // UFCS: Type::method(recv, args..)
+                let base = self.alloc_n(n.max(1));
+                if self_kind == SelfKind::RefMut {
+                    let r = self.place_ref(&args[0])?;
+                    self.emit(Op::Move(base, r));
+                } else {
+                    self.expr_move(&args[0], base)?;
+                }
+                for (i, a) in args.iter().enumerate().skip(1) {
+                    self.expr_move(a, base + i as u32)?;
+                }
+                match target {
+                    MethodTarget::User(f) => {
+                        self.emit_at(Op::Call(f, base, n, dst), pos);
+                    }
+                    MethodTarget::Native(key, aux) => {
+                        let id = self.nat(&key, pos)?;
+                        let ax = self.aux(&key, &aux);
+                        self.emit_at(Op::Native(id, base, n, dst, ax), pos);
+                    }
+                }
+            }
+            _ => {
+                let f = self.alloc();
+                self.expr(callee, f)?;
+                let base = self.alloc_n(n.max(1));
+                self.args_into(args, base)?;
+                self.emit_at(Op::CallValue(f, base, n, dst), pos);
+            }
+        }
+        Ok(())
+    }
+
+    fn method_call(&mut self, e: &Expr, recv: &Expr, name_pos: Pos, args: &[Expr], dst: Reg) -> CResult<()> {
+        let res = match self.ck.t.res.get(&e.id) {
+            Some(r) => r.clone(),
+            None => return Err(Diag::new("H900", "internal: unresolved method", e.pos)),
+        };
+        let n = args.len() as u32 + 1;
+        let base = self.alloc_n(n);
+        match res {
+            Res::Method { target, self_kind, recv_iter } => {
+                if self_kind == SelfKind::RefMut && !recv_iter {
+                    let r = self.place_ref(recv)?;
+                    self.emit(Op::Move(base, r));
+                } else if self_kind == SelfKind::Value {
+                    self.expr_move(recv, base)?;
+                } else {
+                    self.expr(recv, base)?;
+                }
+                if recv_iter {
+                    let kind = self.iter_kind(&self.ty(recv.id));
+                    self.emit(Op::IntoIter(base, base, kind));
+                }
+                for (i, a) in args.iter().enumerate() {
+                    self.expr_move(a, base + 1 + i as u32)?;
+                }
+                match target {
+                    MethodTarget::User(f) => {
+                        self.emit_at(Op::Call(f, base, n, dst), name_pos);
+                    }
+                    MethodTarget::Native(key, aux) => {
+                        let id = self.nat(&key, name_pos)?;
+                        let ax = self.aux(&key, &aux);
+                        self.emit_at(Op::Native(id, base, n, dst, ax), name_pos);
+                    }
+                }
+            }
+            Res::Native(key, aux) => {
+                // conversions (`into`)
+                self.expr_move(recv, base)?;
+                let id = self.nat(&key, name_pos)?;
+                let ax = self.aux(&key, &aux);
+                self.emit_at(Op::Native(id, base, 1, dst, ax), name_pos);
+            }
+            Res::Fn(f) => {
+                self.expr_move(recv, base)?;
+                self.emit_at(Op::Call(f, base, 1, dst), name_pos);
+            }
+            Res::Default(t) => {
+                let id = self.nat("default", name_pos)?;
+                let ax = self.tyid(&t);
+                self.emit_at(Op::Native(id, base, 0, dst, ax), name_pos);
+            }
+            _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
+        }
+        Ok(())
+    }
+
+    fn iter_kind(&self, t: &Ty) -> u32 {
+        match t {
+            Ty::App(Con::Range, a) | Ty::App(Con::RangeInclusive, a) => match &a[0] {
+                Ty::Int(i) => 1 + i.code(),
+                Ty::Char => 100,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    fn struct_lit(&mut self, e: &Expr, fields: &[(String, Expr, Pos)], base: Option<&Expr>, dst: Reg) -> CResult<()> {
+        let res = self.ck.t.res.get(&e.id).cloned();
+        let (tag, var) = match &res {
+            Some(Res::StructCtor(a)) => (None, &self.ck.adts[*a as usize].variants[0]),
+            Some(Res::Variant(VariantRef::Adt(a, i))) => (Some(*i), &self.ck.adts[*a as usize].variants[*i as usize]),
+            _ => return Err(Diag::new("H900", "internal: unresolved struct literal", e.pos)),
+        };
+        let names: Vec<String> = var.fields.iter().map(|f| f.0.clone()).collect();
+        let n = names.len() as u32;
+        // evaluate in source order
+        let tmp = self.alloc_n(fields.len().max(1) as u32);
+        for (i, (_, fe, _)) in fields.iter().enumerate() {
+            self.expr_move(fe, tmp + i as u32)?;
+        }
+        let b = match base {
+            Some(be) => {
+                let r = self.alloc();
+                self.expr(be, r)?;
+                Some(r)
+            }
+            None => None,
+        };
+        let out = self.alloc_n(n.max(1));
+        for (k, name) in names.iter().enumerate() {
+            match fields.iter().position(|f| &f.0 == name) {
+                Some(i) => {
+                    self.emit(Op::Take(out + k as u32, tmp + i as u32));
+                }
+                None => {
+                    let br = b.unwrap();
+                    self.emit(Op::Field(out + k as u32, br, k as u32));
+                }
+            }
+        }
+        match tag {
+            Some(t) => self.emit(Op::MakeEnum(dst, t, out, n)),
+            None => self.emit(Op::MakeTuple(dst, out, n)),
+        };
+        Ok(())
+    }
+
+    fn find_loop(&self, label: &Option<String>) -> usize {
+        for i in (0..self.st.loops.len()).rev() {
+            match label {
+                None => return i,
+                Some(l) if self.st.loops[i].label.as_ref() == Some(l) => return i,
+                _ => {}
+            }
+        }
+        0
+    }
+
+    /// Condition of `if`/`while`: jumps to `fail` when false / pattern fails.
+    fn cond(&mut self, c: &Expr, fail: &mut Vec<usize>) -> CResult<()> {
+        if let ExprKind::Let(p, scrut) = &c.kind {
+            let src = if has_ref_mut_binding(p) {
+                self.place_ref(scrut)?
+            } else {
+                let t = self.alloc();
+                self.expr(scrut, t)?;
+                t
+            };
+            return self.pat(p, src, fail);
+        }
+        let r = self.alloc();
+        self.expr(c, r)?;
+        let j = self.emit(Op::JmpIfNot(r, 0));
+        fail.push(j);
+        Ok(())
+    }
+
+    fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], dst: Reg) -> CResult<()> {
+        let mark = self.st.next;
+        let needs_ref = arms.iter().any(|a| has_ref_mut_binding(&a.pat));
+        let src = if needs_ref {
+            self.place_ref(scrut)?
+        } else {
+            let t = self.alloc();
+            self.expr(scrut, t)?;
+            t
+        };
+        let mut ends = vec![];
+        for arm in arms {
+            let amark = self.st.next;
+            let mut fail = vec![];
+            self.pat(&arm.pat, src, &mut fail)?;
+            if let Some(g) = &arm.guard {
+                let gr = self.alloc();
+                self.expr(g, gr)?;
+                let j = self.emit(Op::JmpIfNot(gr, 0));
+                fail.push(j);
+            }
+            self.expr(&arm.body, dst)?;
+            let j = self.emit(Op::Jmp(0));
+            ends.push(j);
+            let next = self.label();
+            self.patch_all(&fail, next);
+            self.st.next = amark;
+        }
+        self.emit(Op::Unreachable);
+        let end = self.label();
+        self.patch_all(&ends, end);
+        self.st.next = mark.max(dst + 1);
+        Ok(())
+    }
+
+    fn for_loop(&mut self, p: &Pat, it: &Expr, body: &Block, label: &Option<String>, dst: Reg) -> CResult<()> {
+        let mark = self.st.next;
+        let it_ty = self.ty(it.id);
+        // fast path: integer ranges with both bounds
+        if let ExprKind::Range(Some(lo), Some(hi), incl) = &it.kind {
+            if let Ty::App(_, a) = &it_ty {
+                if let Ty::Int(ity) = a[0] {
+                    let ctr = self.alloc();
+                    let end = self.alloc();
+                    self.expr(lo, ctr)?;
+                    self.expr(hi, end)?;
+                    let c = self.alloc();
+                    let one = self.alloc();
+                    self.emit(Op::Int(one, 1));
+                    let start = self.label();
+                    self.emit(Op::ICmp(if *incl { CmpOp::Le } else { CmpOp::Lt }, ity, c, ctr, end));
+                    let exit_j = self.emit(Op::JmpIfNot(c, 0));
+                    self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: None });
+                    let bmark = self.st.next;
+                    let mut fail = vec![];
+                    self.pat(p, ctr, &mut fail)?;
+                    let t = self.alloc();
+                    self.block(body, t)?;
+                    self.st.next = bmark;
+                    let cont = self.label();
+                    if *incl {
+                        self.emit(Op::ICmp(CmpOp::Eq, ity, c, ctr, end));
+                        let j = self.emit(Op::JmpIf(c, 0));
+                        self.st.loops.last_mut().unwrap().breaks.push(j);
+                    }
+                    self.emit(Op::IBin(IntOp::Add, ity, ctr, ctr, one));
+                    self.emit(Op::Jmp(start as u32));
+                    let exit = self.label();
+                    let cx = self.st.loops.pop().unwrap();
+                    self.patch(exit_j, exit);
+                    self.patch_all(&cx.breaks, exit);
+                    self.patch_all(&cx.continues, cont);
+                    self.patch_all(&fail, exit);
+                    self.st.next = mark;
+                    self.emit(Op::Unit(dst));
+                    return Ok(());
+                }
+            }
+        }
+        let src = self.alloc();
+        if let ExprKind::Ref(true, inner) = &it.kind {
+            let r = self.place_ref(inner)?;
+            self.emit(Op::Move(src, r));
+        } else {
+            self.expr(it, src)?;
+        }
+        let iter = self.alloc();
+        let kind = self.iter_kind(&it_ty);
+        self.emit(Op::IntoIter(iter, src, kind));
+        let item = self.alloc();
+        let start = self.label();
+        let next_j = self.emit(Op::IterNext(item, iter, 0));
+        self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: Some(start) });
+        let bmark = self.st.next;
+        let mut fail = vec![];
+        self.pat(p, item, &mut fail)?;
+        let t = self.alloc();
+        self.block(body, t)?;
+        self.st.next = bmark;
+        self.emit(Op::Jmp(start as u32));
+        let exit = self.label();
+        let cx = self.st.loops.pop().unwrap();
+        self.patch(next_j, exit);
+        self.patch_all(&cx.breaks, exit);
+        self.patch_all(&fail, exit);
+        self.st.next = mark;
+        self.emit(Op::Unit(dst));
+        Ok(())
+    }
+
+    fn closure(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        let (params, body) = match &e.kind {
+            ExprKind::Closure { params, body, .. } => (params, body),
+            _ => unreachable!(),
+        };
+        let info = self.ck.t.closures.get(&e.id).cloned().ok_or_else(|| Diag::new("H900", "internal: closure info", e.pos))?;
+        let np = params.len() as u32;
+        let nc = info.captures.len() as u32;
+        // capture values in the enclosing function
+        let caps = self.alloc_n(nc.max(1));
+        for (i, (lid, mutated)) in info.captures.iter().enumerate() {
+            let by_ref = *mutated && !info.is_move;
+            let slot = self.local_slot(*lid);
+            let r = caps + i as u32;
+            match (slot, by_ref) {
+                (Slot::Reg(o), true) => {
+                    self.emit(Op::RefLocal(r, o));
+                }
+                (Slot::RefCap(o), true) => {
+                    self.emit(Op::Move(r, o));
+                }
+                (Slot::Reg(o), false) => {
+                    self.emit(Op::Move(r, o));
+                }
+                (Slot::RefCap(o), false) => {
+                    self.emit(Op::Load(r, o));
+                }
+            }
+        }
+        let writeback = info.is_move && info.captures.iter().any(|c| c.1);
+        let fid = self.new_func(format!("<closure {}:{}>", e.pos.line, e.pos.col), np);
+        let saved = self.begin_fn(np, e.pos);
+        self.st.next = np + nc;
+        self.st.max = np + nc;
+        for (i, (lid, mutated)) in info.captures.iter().enumerate() {
+            let by_ref = *mutated && !info.is_move;
+            let r = np + i as u32;
+            self.st.locals.insert(*lid, if by_ref { Slot::RefCap(r) } else { Slot::Reg(r) });
+        }
+        let ps: Vec<Pat> = params.iter().map(|p| p.pat.clone()).collect();
+        for (i, p) in ps.iter().enumerate() {
+            self.bind_param(p, i as u32)?;
+        }
+        let d = self.alloc();
+        let body = (**body).clone();
+        self.expr(&body, d)?;
+        self.emit(Op::Ret(d));
+        self.end_fn(fid, saved);
+        self.emit(Op::MakeClosure(dst, fid, caps, nc, writeback));
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ patterns
+
+    fn pat(&mut self, p: &Pat, src: Reg, fail: &mut Vec<usize>) -> CResult<()> {
+        let saved = self.st.pos;
+        self.st.pos = p.pos;
+        let r = self.pat_inner(p, src, fail);
+        self.st.pos = saved;
+        r
+    }
+
+    fn test_tag(&mut self, src: Reg, tag: u32, fail: &mut Vec<usize>) {
+        let c = self.alloc();
+        self.emit(Op::IsTag(c, src, tag));
+        let j = self.emit(Op::JmpIfNot(c, 0));
+        fail.push(j);
+    }
+
+    fn test_eq(&mut self, src: Reg, val: Reg, t: &Ty, fail: &mut Vec<usize>) {
+        let c = self.alloc();
+        match t {
+            Ty::Int(it) => self.emit(Op::ICmp(CmpOp::Eq, *it, c, src, val)),
+            Ty::Float(_) => self.emit(Op::FCmp(CmpOp::Eq, c, src, val)),
+            _ => self.emit(Op::VCmp(CmpOp::Eq, c, src, val)),
+        };
+        let j = self.emit(Op::JmpIfNot(c, 0));
+        fail.push(j);
+    }
+
+    fn pat_res(&mut self, p: &Pat, res: &Res, src: Reg, fail: &mut Vec<usize>) -> CResult<()> {
+        let t = self.ty(p.id);
+        match res {
+            Res::Variant(VariantRef::Adt(_, i)) | Res::Variant(VariantRef::Builtin(_, i)) => {
+                let single = matches!(&t, Ty::Adt(a) if self.ck.adts[*a as usize].variants.len() == 1);
+                if !single {
+                    self.test_tag(src, *i, fail);
+                }
+            }
+            Res::StructCtor(_) => {}
+            Res::Const(c) => {
+                let ex = self.ck.consts[*c as usize].expr.clone();
+                let v = self.alloc();
+                self.expr(&ex, v)?;
+                self.test_eq(src, v, &t, fail);
+            }
+            Res::NumConst(c) => {
+                let v = self.alloc();
+                self.num_const(c, v);
+                self.test_eq(src, v, &t, fail);
+            }
+            _ => return Err(Diag::new("H900", "internal: bad pattern path", p.pos)),
+        }
+        Ok(())
+    }
+
+    fn seq_pats(&mut self, ps: &[Pat], src: Reg, n_total: Option<usize>, fail: &mut Vec<usize>) -> CResult<()> {
+        let rest = ps.iter().position(|x| matches!(x.kind, PatKind::Rest));
+        for (i, sp) in ps.iter().enumerate() {
+            if matches!(sp.kind, PatKind::Wild | PatKind::Rest) {
+                continue;
+            }
+            let idx = match rest {
+                Some(r) if i > r => n_total.unwrap_or(ps.len()) - (ps.len() - i),
+                _ => i,
+            };
+            let t = self.alloc();
+            self.emit(Op::Proj(t, src, idx as u32));
+            self.pat(sp, t, fail)?;
+        }
+        Ok(())
+    }
+
+    fn pat_inner(&mut self, p: &Pat, src: Reg, fail: &mut Vec<usize>) -> CResult<()> {
+        match &p.kind {
+            PatKind::Wild | PatKind::Rest => Ok(()),
+            PatKind::Ident { sub, .. } => {
+                if let Some(res) = self.ck.t.res.get(&p.id).cloned() {
+                    return self.pat_res(p, &res, src, fail);
+                }
+                if let Some(s) = sub {
+                    self.pat(s, src, fail)?;
+                }
+                let lid = match self.ck.t.binds.get(&p.id) {
+                    Some(l) => *l,
+                    None => return Err(Diag::new("H900", "internal: unbound pattern variable", p.pos)),
+                };
+                let slot = self.local_slot(lid);
+                match slot {
+                    Slot::Reg(r) => {
+                        if r != src {
+                            self.emit(Op::Move(r, src));
+                        }
+                    }
+                    Slot::RefCap(r) => {
+                        self.emit(Op::StoreRef(r, src));
+                    }
+                }
+                Ok(())
+            }
+            PatKind::Lit(e) => {
+                let t = self.ty(p.id);
+                let v = self.alloc();
+                self.expr(e, v)?;
+                self.test_eq(src, v, &t, fail);
+                Ok(())
+            }
+            PatKind::Range(lo, hi, incl) => {
+                let t = self.ty(p.id);
+                let c = self.alloc();
+                if let Some(lo) = lo {
+                    let v = self.alloc();
+                    self.expr(lo, v)?;
+                    match &t {
+                        Ty::Int(it) => self.emit(Op::ICmp(CmpOp::Ge, *it, c, src, v)),
+                        Ty::Float(_) => self.emit(Op::FCmp(CmpOp::Ge, c, src, v)),
+                        _ => self.emit(Op::VCmp(CmpOp::Ge, c, src, v)),
+                    };
+                    let j = self.emit(Op::JmpIfNot(c, 0));
+                    fail.push(j);
+                }
+                if let Some(hi) = hi {
+                    let v = self.alloc();
+                    self.expr(hi, v)?;
+                    let op = if *incl { CmpOp::Le } else { CmpOp::Lt };
+                    match &t {
+                        Ty::Int(it) => self.emit(Op::ICmp(op, *it, c, src, v)),
+                        Ty::Float(_) => self.emit(Op::FCmp(op, c, src, v)),
+                        _ => self.emit(Op::VCmp(op, c, src, v)),
+                    };
+                    let j = self.emit(Op::JmpIfNot(c, 0));
+                    fail.push(j);
+                }
+                Ok(())
+            }
+            PatKind::Tuple(ps) => {
+                let n = match self.ty(p.id) {
+                    Ty::Tuple(ts) => Some(ts.len()),
+                    _ => None,
+                };
+                self.seq_pats(ps, src, n, fail)
+            }
+            PatKind::Path(_) => {
+                let res = self.ck.t.res.get(&p.id).cloned().ok_or_else(|| Diag::new("H900", "internal: unresolved pattern", p.pos))?;
+                self.pat_res(p, &res, src, fail)
+            }
+            PatKind::TupleStruct(_, ps) => {
+                let res = self.ck.t.res.get(&p.id).cloned().ok_or_else(|| Diag::new("H900", "internal: unresolved pattern", p.pos))?;
+                self.pat_res(p, &res, src, fail)?;
+                let n = match &res {
+                    Res::Variant(VariantRef::Adt(a, i)) => Some(self.ck.adts[*a as usize].variants[*i as usize].fields.len()),
+                    Res::StructCtor(a) => Some(self.ck.adts[*a as usize].variants[0].fields.len()),
+                    _ => Some(1),
+                };
+                self.seq_pats(ps, src, n, fail)
+            }
+            PatKind::Struct(_, fps, _) => {
+                let res = self.ck.t.res.get(&p.id).cloned().ok_or_else(|| Diag::new("H900", "internal: unresolved pattern", p.pos))?;
+                self.pat_res(p, &res, src, fail)?;
+                let names: Vec<String> = match &res {
+                    Res::Variant(VariantRef::Adt(a, i)) => self.ck.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.0.clone()).collect(),
+                    Res::StructCtor(a) => self.ck.adts[*a as usize].variants[0].fields.iter().map(|f| f.0.clone()).collect(),
+                    _ => vec![],
+                };
+                for (fname, fp) in fps {
+                    if matches!(fp.kind, PatKind::Wild) {
+                        continue;
+                    }
+                    let idx = names.iter().position(|n| n == fname).unwrap_or(0);
+                    let t = self.alloc();
+                    self.emit(Op::Proj(t, src, idx as u32));
+                    self.pat(fp, t, fail)?;
+                }
+                Ok(())
+            }
+            PatKind::Or(alts) => {
+                let mut oks = vec![];
+                for (i, alt) in alts.iter().enumerate() {
+                    if i + 1 == alts.len() {
+                        self.pat(alt, src, fail)?;
+                    } else {
+                        let mut f2 = vec![];
+                        self.pat(alt, src, &mut f2)?;
+                        let j = self.emit(Op::Jmp(0));
+                        oks.push(j);
+                        let l = self.label();
+                        self.patch_all(&f2, l);
+                    }
+                }
+                let l = self.label();
+                self.patch_all(&oks, l);
+                Ok(())
+            }
+            PatKind::Ref(inner, _) => {
+                let t = self.alloc();
+                self.emit(Op::ProjDeref(t, src));
+                self.pat(inner, t, fail)
+            }
+            PatKind::Slice(ps) => {
+                let rest = ps.iter().position(|x| matches!(x.kind, PatKind::Rest) || matches!(&x.kind, PatKind::Ident { sub: Some(s), .. } if matches!(s.kind, PatKind::Rest)));
+                let fixed = ps.len() - rest.is_some() as usize;
+                let len = self.alloc();
+                self.emit(Op::Len(len, src));
+                let k = self.alloc();
+                self.emit(Op::Int(k, fixed as i64));
+                let c = self.alloc();
+                self.emit(Op::ICmp(if rest.is_some() { CmpOp::Ge } else { CmpOp::Eq }, IntTy::Usize, c, len, k));
+                let j = self.emit(Op::JmpIfNot(c, 0));
+                fail.push(j);
+                for (i, sp) in ps.iter().enumerate() {
+                    match rest {
+                        Some(r) if i == r => {
+                            if let PatKind::Ident { .. } = &sp.kind {
+                                let t = self.alloc();
+                                self.emit(Op::ProjSlice(t, src, r as u32, (ps.len() - r - 1) as u32));
+                                // bind the name (the sub-pattern is `..`)
+                                let lid = self.ck.t.binds[&sp.id];
+                                if let Slot::Reg(reg) = self.local_slot(lid) {
+                                    self.emit(Op::Move(reg, t));
+                                }
+                            }
+                        }
+                        _ => {
+                            if matches!(sp.kind, PatKind::Wild) {
+                                continue;
+                            }
+                            let t = self.alloc();
+                            match rest {
+                                Some(r) if i > r => self.emit(Op::ProjIndex(t, src, (ps.len() - 1 - i) as u32, true)),
+                                _ => self.emit(Op::ProjIndex(t, src, i as u32, false)),
+                            };
+                            self.pat(sp, t, fail)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ macros
+
+    fn format_args(&mut self, f: &FormatArgs, newline: bool) -> CResult<(u32, Reg)> {
+        let n = f.args.len() as u32;
+        let base = self.alloc_n(n.max(1));
+        for (i, a) in f.args.iter().enumerate() {
+            self.expr(a, base + i as u32)?;
+        }
+        let mut pieces = Vec::new();
+        for p in &f.pieces {
+            match p {
+                Piece::Lit(s) => pieces.push(FmtPiece::Lit(s.clone())),
+                Piece::Arg(i, spec) => {
+                    let t = self.ty(f.args[*i].id);
+                    let ty = self.tyid(&t);
+                    pieces.push(FmtPiece::Arg { arg: *i as u32, spec: spec.clone(), ty });
+                }
+            }
+        }
+        if newline {
+            pieces.push(FmtPiece::Lit("\n".into()));
+        }
+        self.fmts.push(FmtDesc { pieces });
+        Ok((self.fmts.len() as u32 - 1, base))
+    }
+
+    fn fmt_string(&mut self, f: Option<&FormatArgs>, prefix: &str, default: &str, dst: Reg) -> CResult<()> {
+        match f {
+            Some(f) => {
+                let (fi, base) = self.format_args(f, false)?;
+                if prefix.is_empty() {
+                    self.emit(Op::Format(dst, fi, base));
+                } else {
+                    let d = &mut self.fmts[fi as usize];
+                    d.pieces.insert(0, FmtPiece::Lit(prefix.to_string()));
+                    self.emit(Op::Format(dst, fi, base));
+                }
+            }
+            None => {
+                let k = self.konst(Value::str(default));
+                self.emit(Op::Const(dst, k));
+            }
+        }
+        Ok(())
+    }
+
+    fn macro_call(&mut self, e: &Expr, m: &MacroCall, dst: Reg) -> CResult<()> {
+        let pos = e.pos;
+        match m {
+            MacroCall::Fmt { name, fmt } => match name.as_str() {
+                "format" => {
+                    let (fi, base) = self.format_args(fmt.as_ref().unwrap(), false)?;
+                    self.emit_at(Op::Format(dst, fi, base), pos);
+                }
+                "println" | "print" | "eprintln" | "eprint" => {
+                    let nl = name.ends_with("ln");
+                    let err = name.starts_with('e');
+                    let t = self.alloc();
+                    match fmt {
+                        Some(f) => {
+                            let (fi, base) = self.format_args(f, nl)?;
+                            self.emit_at(Op::Format(t, fi, base), pos);
+                        }
+                        None => {
+                            let k = self.konst(Value::str("\n"));
+                            self.emit(Op::Const(t, k));
+                        }
+                    }
+                    self.emit(Op::Print(t, err));
+                    self.emit(Op::Unit(dst));
+                }
+                _ => {
+                    let t = self.alloc();
+                    match name.as_str() {
+                        "panic" => self.fmt_string(fmt.as_ref(), "", "explicit panic", t)?,
+                        "unreachable" => self.fmt_string(fmt.as_ref(), "internal error: entered unreachable code: ", "internal error: entered unreachable code", t)?,
+                        "todo" => self.fmt_string(fmt.as_ref(), "not yet implemented: ", "not yet implemented", t)?,
+                        _ => self.fmt_string(fmt.as_ref(), "not implemented: ", "not implemented", t)?,
+                    }
+                    self.emit_at(Op::Panic(t), pos);
+                }
+            },
+            MacroCall::Write { target, newline, fmt } => {
+                let t = self.alloc();
+                match fmt {
+                    Some(f) => {
+                        let (fi, base) = self.format_args(f, *newline)?;
+                        self.emit_at(Op::Format(t, fi, base), pos);
+                    }
+                    None => {
+                        let k = self.konst(Value::str("\n"));
+                        self.emit(Op::Const(t, k));
+                    }
+                }
+                let base = self.alloc_n(2);
+                let r = self.place_ref(target)?;
+                self.emit(Op::Move(base, r));
+                self.emit(Op::Move(base + 1, t));
+                let id = self.nat("fmt.write_str", pos)?;
+                self.emit(Op::Native(id, base, 2, dst, 0));
+            }
+            MacroCall::Vec(es) => {
+                let b = self.alloc_n(es.len().max(1) as u32);
+                self.args_into(es, b)?;
+                self.emit(Op::MakeVec(dst, b, es.len() as u32));
+            }
+            MacroCall::VecRepeat(x, n) => self.vec_repeat(x, n, dst)?,
+            MacroCall::Assert { cond, text, fmt } => {
+                let c = self.alloc();
+                self.expr(cond, c)?;
+                let j = self.emit(Op::JmpIf(c, 0));
+                let t = self.alloc();
+                match fmt {
+                    Some(f) => self.fmt_string(Some(f), "", "", t)?,
+                    None => {
+                        let k = self.konst(Value::str(format!("assertion failed: {}", text)));
+                        self.emit(Op::Const(t, k));
+                    }
+                }
+                self.emit_at(Op::Panic(t), pos);
+                let ok = self.label();
+                self.patch(j, ok);
+                self.emit(Op::Unit(dst));
+            }
+            MacroCall::AssertCmp { eq, left, right, fmt } => {
+                let n = if fmt.is_some() { 3 } else { 2 };
+                let b = self.alloc_n(n);
+                self.expr(left, b)?;
+                self.expr(right, b + 1)?;
+                let lt = self.ty(left.id);
+                let c = self.alloc();
+                let op = if *eq { CmpOp::Eq } else { CmpOp::Ne };
+                match &lt {
+                    Ty::Int(it) => self.emit(Op::ICmp(op, *it, c, b, b + 1)),
+                    Ty::Float(_) => self.emit(Op::FCmp(op, c, b, b + 1)),
+                    _ => self.emit(Op::VCmp(op, c, b, b + 1)),
+                };
+                let j = self.emit(Op::JmpIf(c, 0));
+                if let Some(f) = fmt {
+                    self.fmt_string(Some(f), "", "", b + 2)?;
+                }
+                let id = self.nat(if *eq { "panic.assert_eq" } else { "panic.assert_ne" }, pos)?;
+                let ax = self.tyid(&lt);
+                self.emit_at(Op::Native(id, b, n, dst, ax), pos);
+                let ok = self.label();
+                self.patch(j, ok);
+                self.emit(Op::Unit(dst));
+            }
+            MacroCall::Matches(x, p, g) => {
+                let src = self.alloc();
+                self.expr(x, src)?;
+                let mut fail = vec![];
+                self.pat(p, src, &mut fail)?;
+                if let Some(g) = g {
+                    let gr = self.alloc();
+                    self.expr(g, gr)?;
+                    let j = self.emit(Op::JmpIfNot(gr, 0));
+                    fail.push(j);
+                }
+                let kt = self.konst(Value::Bool(true));
+                self.emit(Op::Const(dst, kt));
+                let j = self.emit(Op::Jmp(0));
+                let l = self.label();
+                self.patch_all(&fail, l);
+                let kf = self.konst(Value::Bool(false));
+                self.emit(Op::Const(dst, kf));
+                let end = self.label();
+                self.patch(j, end);
+            }
+        }
+        Ok(())
+    }
+}

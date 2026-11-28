@@ -1,0 +1,971 @@
+//! The register VM: frames over one value stack, typed opcodes, fuel, memory limit.
+
+use std::io::Write;
+use std::rc::Rc;
+
+use crate::bytecode::*;
+use crate::diag::Pos;
+use crate::iter::IterObj;
+use crate::types::{FloatTy, IntTy};
+use crate::value::*;
+
+pub const MAX_FRAMES: usize = 20_000;
+pub const MAX_SLOTS: usize = 4_000_000;
+pub const MAX_NATIVE_DEPTH: usize = 400;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrapKind {
+    Panic(String),
+    Fuel,
+    Memory,
+    StackOverflow,
+    Internal(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Trap {
+    pub kind: TrapKind,
+    pub pos: Option<Pos>,
+}
+
+impl Trap {
+    pub fn panic(msg: impl Into<String>) -> Trap {
+        Trap { kind: TrapKind::Panic(msg.into()), pos: None }
+    }
+    pub fn internal(msg: impl Into<String>) -> Trap {
+        Trap { kind: TrapKind::Internal(msg.into()), pos: None }
+    }
+}
+
+pub type VResult<T> = Result<T, Trap>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Args {
+    pub base: usize,
+    pub n: usize,
+}
+
+pub type NativeFn = fn(&mut Vm, Args, u32) -> VResult<Value>;
+
+pub enum Sink {
+    Stdout(std::io::BufWriter<std::io::Stdout>),
+    Capture(Vec<u8>),
+}
+
+#[derive(Clone, Debug)]
+struct Frame {
+    func: u32,
+    pc: usize,
+    base: usize,
+    ret: usize,
+    closure: Option<Rc<Closure>>,
+}
+
+const NATIVE_RET: usize = usize::MAX;
+
+pub struct Vm<'p> {
+    pub prog: &'p Program,
+    pub stack: Vec<Value>,
+    frames: Vec<Frame>,
+    pub fuel: u64,
+    pub out: Sink,
+    pub err_out: Vec<u8>,
+    pub capture_err: bool,
+    native_ret: Value,
+    native_depth: usize,
+}
+
+pub struct Limits {
+    pub fuel: u64,
+    pub mem: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { fuel: 10_000_000_000, mem: 1 << 30 }
+    }
+}
+
+// ------------------------------------------------------------------ integer helpers
+
+#[inline]
+pub fn widen(t: IntTy, x: i64) -> i128 {
+    if matches!(t, IntTy::U64 | IntTy::Usize) {
+        x as u64 as i128
+    } else {
+        x as i128
+    }
+}
+
+#[inline]
+pub fn narrow(t: IntTy, v: i128) -> Option<i64> {
+    if v < t.min() || v > t.max() {
+        None
+    } else {
+        Some(v as i64)
+    }
+}
+
+/// Truncate to the type's width and canonicalise (sign- or zero-extend).
+#[inline]
+pub fn wrap(t: IntTy, v: i128) -> i64 {
+    let bits = t.bits();
+    if bits == 64 {
+        return v as i64;
+    }
+    let m = (v as u128) & ((1u128 << bits) - 1);
+    if t.signed() && (m >> (bits - 1)) & 1 == 1 {
+        (m as i128 - (1i128 << bits)) as i64
+    } else {
+        m as i64
+    }
+}
+
+pub fn int_bin(op: IntOp, t: IntTy, a: i64, b: i64) -> VResult<i64> {
+    let (wa, wb) = (widen(t, a), widen(t, b));
+    let r = match op {
+        IntOp::Add => narrow(t, wa + wb).ok_or_else(|| Trap::panic("attempt to add with overflow"))?,
+        IntOp::Sub => narrow(t, wa - wb).ok_or_else(|| Trap::panic("attempt to subtract with overflow"))?,
+        IntOp::Mul => wa.checked_mul(wb).and_then(|v| narrow(t, v)).ok_or_else(|| Trap::panic("attempt to multiply with overflow"))?,
+        IntOp::Div => {
+            if wb == 0 {
+                return Err(Trap::panic("attempt to divide by zero"));
+            }
+            narrow(t, wa / wb).ok_or_else(|| Trap::panic("attempt to divide with overflow"))?
+        }
+        IntOp::Rem => {
+            if wb == 0 {
+                return Err(Trap::panic("attempt to calculate the remainder with a divisor of zero"));
+            }
+            if t.signed() && wa == t.min() && wb == -1 {
+                return Err(Trap::panic("attempt to calculate the remainder with overflow"));
+            }
+            narrow(t, wa % wb).unwrap_or(0)
+        }
+        IntOp::And => a & b,
+        IntOp::Or => a | b,
+        IntOp::Xor => a ^ b,
+        IntOp::Shl | IntOp::Shr => {
+            // b is the raw shift amount (already canonical for its own type)
+            if b < 0 || b >= t.bits() as i64 {
+                return Err(Trap::panic(if op == IntOp::Shl { "attempt to shift left with overflow" } else { "attempt to shift right with overflow" }));
+            }
+            if op == IntOp::Shl {
+                wrap(t, ((a as u64 as u128) << b) as i128)
+            } else if t.signed() {
+                a >> b
+            } else {
+                ((a as u64) >> b) as i64
+            }
+        }
+    };
+    Ok(r)
+}
+
+#[inline]
+fn cmp_holds(op: CmpOp, o: std::cmp::Ordering) -> bool {
+    use std::cmp::Ordering::*;
+    match op {
+        CmpOp::Eq => o == Equal,
+        CmpOp::Ne => o != Equal,
+        CmpOp::Lt => o == Less,
+        CmpOp::Le => o != Greater,
+        CmpOp::Gt => o == Greater,
+        CmpOp::Ge => o != Less,
+    }
+}
+
+pub fn round_f(t: FloatTy, v: f64) -> f64 {
+    if t == FloatTy::F32 {
+        v as f32 as f64
+    } else {
+        v
+    }
+}
+
+pub fn float_to_int(t: IntTy, f: f64) -> i64 {
+    match t {
+        IntTy::I8 => f as i8 as i64,
+        IntTy::I16 => f as i16 as i64,
+        IntTy::I32 => f as i32 as i64,
+        IntTy::I64 | IntTy::Isize => f as i64,
+        IntTy::U8 => f as u8 as i64,
+        IntTy::U16 => f as u16 as i64,
+        IntTy::U32 => f as u32 as i64,
+        IntTy::U64 | IntTy::Usize => f as u64 as i64,
+    }
+}
+
+pub fn type_err(what: &str, v: &Value) -> Trap {
+    Trap::internal(format!("expected {}, found {}", what, v.kind()))
+}
+
+impl<'p> Vm<'p> {
+    pub fn new(prog: &'p Program, limits: &Limits, out: Sink) -> Vm<'p> {
+        mem_reset(limits.mem);
+        Vm { prog, stack: Vec::new(), frames: Vec::new(), fuel: limits.fuel, out, err_out: Vec::new(), capture_err: false, native_ret: Value::Unit, native_depth: 0 }
+    }
+
+    pub fn write_out(&mut self, s: &str, err: bool) {
+        if err {
+            if self.capture_err {
+                self.err_out.extend_from_slice(s.as_bytes());
+            } else {
+                let _ = std::io::stderr().write_all(s.as_bytes());
+            }
+            return;
+        }
+        match &mut self.out {
+            Sink::Stdout(w) => {
+                let _ = w.write_all(s.as_bytes());
+            }
+            Sink::Capture(v) => v.extend_from_slice(s.as_bytes()),
+        }
+    }
+
+    pub fn flush(&mut self) {
+        if let Sink::Stdout(w) = &mut self.out {
+            let _ = w.flush();
+        }
+    }
+
+    pub fn charge(&mut self, n: u64) -> VResult<()> {
+        match self.fuel.checked_sub(n) {
+            Some(f) => {
+                self.fuel = f;
+                Ok(())
+            }
+            None => {
+                self.fuel = 0;
+                Err(Trap { kind: TrapKind::Fuel, pos: None })
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ places
+
+    /// Flatten references found at the root or inside the path of a place.
+    fn flatten_place(&self, p: &Place) -> VResult<Place> {
+        let mut place = p.clone();
+        for _ in 0..64 {
+            let mut cur = match self.stack.get(place.root) {
+                Some(v) => v,
+                None => return Err(Trap::panic("dangling reference")),
+            };
+            if let Value::Ref(inner) = cur {
+                let mut np = (**inner).clone();
+                np.path.extend(place.path.iter().cloned());
+                place = np;
+                continue;
+            }
+            let mut found = None;
+            for (i, el) in place.path.iter().enumerate() {
+                cur = match step(cur, el) {
+                    Some(v) => v,
+                    None => return Err(Trap::panic("dangling reference")),
+                };
+                if let Value::Ref(inner) = cur {
+                    found = Some((i, inner.clone()));
+                    break;
+                }
+            }
+            match found {
+                None => return Ok(place),
+                Some((i, inner)) => {
+                    let mut np = (*inner).clone();
+                    np.path.extend(place.path[i + 1..].iter().cloned());
+                    place = np;
+                }
+            }
+        }
+        Err(Trap::internal("reference cycle"))
+    }
+
+    pub fn load_place(&self, p: &Place) -> VResult<Value> {
+        let place = self.flatten_place(p)?;
+        let mut cur = &self.stack[place.root];
+        for el in &place.path {
+            cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+        }
+        Ok(cur.clone())
+    }
+
+    pub fn with_place<R>(&mut self, p: &Place, f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
+        let place = self.flatten_place(p)?;
+        let mut cur: &mut Value = &mut self.stack[place.root];
+        for el in &place.path {
+            cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+        }
+        f(cur)
+    }
+
+    /// Mutate the value a `&mut` argument refers to.
+    pub fn with_mut<R>(&mut self, r: &Value, f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
+        match r {
+            Value::Ref(p) => {
+                let p = (**p).clone();
+                self.with_place(&p, f)
+            }
+            _ => Err(Trap::internal(format!("expected a mutable reference, found {}", r.kind()))),
+        }
+    }
+
+    #[inline]
+    pub fn deref(&self, v: &Value) -> VResult<Value> {
+        match v {
+            Value::Ref(p) => {
+                let x = self.load_place(p)?;
+                if let Value::Ref(_) = x {
+                    return self.deref(&x);
+                }
+                Ok(x)
+            }
+            _ => Ok(v.clone()),
+        }
+    }
+
+    /// Argument i of a native call, dereferenced.
+    #[inline]
+    pub fn arg(&self, a: Args, i: usize) -> VResult<Value> {
+        self.deref(&self.stack[a.base + i])
+    }
+    #[inline]
+    pub fn raw(&self, a: Args, i: usize) -> Value {
+        self.stack[a.base + i].clone()
+    }
+
+    #[inline]
+    fn int_at(&self, abs: usize) -> VResult<i64> {
+        match &self.stack[abs] {
+            Value::Int(i) => Ok(*i),
+            Value::Ref(p) => match self.load_place(p)? {
+                Value::Int(i) => Ok(i),
+                v => Err(type_err("int", &v)),
+            },
+            v => Err(type_err("int", v)),
+        }
+    }
+    #[inline]
+    fn float_at(&self, abs: usize) -> VResult<f64> {
+        match &self.stack[abs] {
+            Value::Float(f) => Ok(*f),
+            Value::Ref(p) => match self.load_place(p)? {
+                Value::Float(f) => Ok(f),
+                v => Err(type_err("float", &v)),
+            },
+            v => Err(type_err("float", v)),
+        }
+    }
+    #[inline]
+    fn bool_at(&self, abs: usize) -> VResult<bool> {
+        match &self.stack[abs] {
+            Value::Bool(b) => Ok(*b),
+            Value::Ref(p) => match self.load_place(p)? {
+                Value::Bool(b) => Ok(b),
+                v => Err(type_err("bool", &v)),
+            },
+            v => Err(type_err("bool", v)),
+        }
+    }
+
+    // ------------------------------------------------------------------ calls
+
+    fn push_frame(&mut self, func: u32, base: usize, ret: usize, closure: Option<Rc<Closure>>) -> VResult<()> {
+        if self.frames.len() >= MAX_FRAMES {
+            return Err(Trap { kind: TrapKind::StackOverflow, pos: None });
+        }
+        let f = &self.prog.funcs[func as usize];
+        let need = base + f.nregs as usize;
+        if need > MAX_SLOTS {
+            return Err(Trap { kind: TrapKind::StackOverflow, pos: None });
+        }
+        if self.stack.len() < need {
+            self.stack.resize(need, Value::Unit);
+        }
+        if let Some(c) = &closure {
+            let env = c.env.borrow();
+            let np = f.nparams as usize;
+            for (i, v) in env.iter().enumerate() {
+                self.stack[base + np + i] = v.clone();
+            }
+        }
+        self.frames.push(Frame { func, pc: 0, base, ret, closure });
+        Ok(())
+    }
+
+    /// Call a function value (fn item or closure) from native code.
+    pub fn call_value(&mut self, f: &Value, args: &[Value]) -> VResult<Value> {
+        if self.native_depth >= MAX_NATIVE_DEPTH {
+            return Err(Trap { kind: TrapKind::StackOverflow, pos: None });
+        }
+        let f = self.deref(f)?;
+        let (func, closure) = match &f {
+            Value::Func(id) => (*id, None),
+            Value::Closure(c) => (c.func, Some(c.clone())),
+            v => return Err(type_err("function", v)),
+        };
+        let base = self.stack.len();
+        for a in args {
+            self.stack.push(a.clone());
+        }
+        let depth = self.frames.len();
+        self.push_frame(func, base, NATIVE_RET, closure)?;
+        self.native_depth += 1;
+        let r = self.run(depth);
+        self.native_depth -= 1;
+        if r.is_err() {
+            self.frames.truncate(depth);
+            self.stack.truncate(base);
+        }
+        r?;
+        Ok(std::mem::take(&mut self.native_ret))
+    }
+
+    pub fn call_func(&mut self, func: u32, args: &[Value]) -> VResult<Value> {
+        self.call_value(&Value::Func(func), args)
+    }
+
+    /// Temporary stack slot for natives that need a place (e.g. `&mut Formatter`).
+    pub fn push_temp(&mut self, v: Value) -> usize {
+        self.stack.push(v);
+        self.stack.len() - 1
+    }
+    pub fn pop_temp(&mut self, slot: usize) -> Value {
+        let v = std::mem::take(&mut self.stack[slot]);
+        self.stack.truncate(slot);
+        v
+    }
+
+    pub fn run_main(&mut self) -> VResult<Value> {
+        let main = self.prog.main;
+        let r = self.call_func(main, &[]);
+        self.flush();
+        r
+    }
+
+    fn locate(&self, mut t: Trap) -> Trap {
+        if t.pos.is_none() {
+            if let Some(f) = self.frames.last() {
+                let func = &self.prog.funcs[f.func as usize];
+                let pc = f.pc.saturating_sub(1);
+                if let Some(p) = func.spans.get(pc) {
+                    t.pos = Some(*p);
+                }
+            }
+        }
+        t
+    }
+
+    // ------------------------------------------------------------------ main loop
+
+    fn run(&mut self, stop: usize) -> VResult<()> {
+        let prog: &'p Program = self.prog;
+        'outer: loop {
+            let fi = self.frames.len() - 1;
+            let (func_id, base, mut pc) = {
+                let f = &self.frames[fi];
+                (f.func, f.base, f.pc)
+            };
+            let func = &prog.funcs[func_id as usize];
+            let code = &func.code[..];
+            macro_rules! r {
+                ($x:expr) => {
+                    base + $x as usize
+                };
+            }
+            macro_rules! tr {
+                ($e:expr) => {
+                    match $e {
+                        Ok(v) => v,
+                        Err(t) => {
+                            self.frames[fi].pc = pc;
+                            return Err(self.locate(t));
+                        }
+                    }
+                };
+            }
+            loop {
+                let op = code[pc];
+                pc += 1;
+                match op {
+                    Op::Fuel(n) => {
+                        tr!(self.charge(n as u64));
+                        if mem_exceeded() {
+                            tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
+                        }
+                    }
+                    Op::Const(d, k) => self.stack[r!(d)] = prog.consts[k as usize].clone(),
+                    Op::Int(d, v) => self.stack[r!(d)] = Value::Int(v),
+                    Op::Unit(d) => self.stack[r!(d)] = Value::Unit,
+                    Op::Move(d, s) => {
+                        let v = self.stack[r!(s)].clone();
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::Take(d, s) => {
+                        let v = std::mem::take(&mut self.stack[r!(s)]);
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::Load(d, s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::IBin(o, t, d, a, b) => {
+                        let x = tr!(self.int_at(r!(a)));
+                        let y = tr!(self.int_at(r!(b)));
+                        let v = tr!(int_bin(o, t, x, y));
+                        self.stack[r!(d)] = Value::Int(v);
+                    }
+                    Op::FBin(o, t, d, a, b) => {
+                        let x = tr!(self.float_at(r!(a)));
+                        let y = tr!(self.float_at(r!(b)));
+                        let v = match o {
+                            IntOp::Add => x + y,
+                            IntOp::Sub => x - y,
+                            IntOp::Mul => x * y,
+                            IntOp::Div => x / y,
+                            IntOp::Rem => x % y,
+                            _ => tr!(Err(Trap::internal("bad float op"))),
+                        };
+                        self.stack[r!(d)] = Value::Float(round_f(t, v));
+                    }
+                    Op::ICmp(o, t, d, a, b) => {
+                        let x = widen(t, tr!(self.int_at(r!(a))));
+                        let y = widen(t, tr!(self.int_at(r!(b))));
+                        self.stack[r!(d)] = Value::Bool(cmp_holds(o, x.cmp(&y)));
+                    }
+                    Op::FCmp(o, d, a, b) => {
+                        let x = tr!(self.float_at(r!(a)));
+                        let y = tr!(self.float_at(r!(b)));
+                        let res = match x.partial_cmp(&y) {
+                            Some(ord) => cmp_holds(o, ord),
+                            None => o == CmpOp::Ne,
+                        };
+                        self.stack[r!(d)] = Value::Bool(res);
+                    }
+                    Op::VCmp(o, d, a, b) => {
+                        let x = tr!(self.deref(&self.stack[r!(a)]));
+                        let y = tr!(self.deref(&self.stack[r!(b)]));
+                        let res = match o {
+                            CmpOp::Eq => x == y,
+                            CmpOp::Ne => x != y,
+                            _ => match partial_cmp_values(&x, &y) {
+                                Some(ord) => cmp_holds(o, ord),
+                                None => false,
+                            },
+                        };
+                        self.stack[r!(d)] = Value::Bool(res);
+                    }
+                    Op::INeg(t, d, s) => {
+                        let x = tr!(self.int_at(r!(s)));
+                        let v = tr!(narrow(t, -widen(t, x)).ok_or_else(|| Trap::panic("attempt to negate with overflow")));
+                        self.stack[r!(d)] = Value::Int(v);
+                    }
+                    Op::FNeg(d, s) => {
+                        let x = tr!(self.float_at(r!(s)));
+                        self.stack[r!(d)] = Value::Float(-x);
+                    }
+                    Op::Not(d, s) => {
+                        let x = tr!(self.bool_at(r!(s)));
+                        self.stack[r!(d)] = Value::Bool(!x);
+                    }
+                    Op::INot(t, d, s) => {
+                        let x = tr!(self.int_at(r!(s)));
+                        self.stack[r!(d)] = Value::Int(wrap(t, (!x) as i128));
+                    }
+                    Op::Cast(from, to, d, s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        let out = tr!(cast(from, to, &v));
+                        self.stack[r!(d)] = out;
+                    }
+                    Op::StrAdd(d, a, b) => {
+                        let x = tr!(self.deref(&self.stack[r!(a)]));
+                        let y = tr!(self.deref(&self.stack[r!(b)]));
+                        let out = match (x, y) {
+                            (Value::Str(mut s), Value::Str(t)) => {
+                                tr!(self.charge(t.s.len() as u64 / 16));
+                                let h = Rc::make_mut(&mut s);
+                                h.s.push_str(&t.s);
+                                h.recharge();
+                                Value::Str(s)
+                            }
+                            (x, _) => tr!(Err(type_err("str", &x))),
+                        };
+                        self.stack[r!(d)] = out;
+                    }
+                    Op::Jmp(t) => pc = t as usize,
+                    Op::JmpIf(c, t) => {
+                        if tr!(self.bool_at(r!(c))) {
+                            pc = t as usize;
+                        }
+                    }
+                    Op::JmpIfNot(c, t) => {
+                        if !tr!(self.bool_at(r!(c))) {
+                            pc = t as usize;
+                        }
+                    }
+                    Op::Call(f, a, _n, d) => {
+                        self.frames[fi].pc = pc;
+                        tr!(self.push_frame(f, r!(a), r!(d), None));
+                        continue 'outer;
+                    }
+                    Op::CallValue(fr, a, _n, d) => {
+                        let fv = tr!(self.deref(&self.stack[r!(fr)]));
+                        self.frames[fi].pc = pc;
+                        match fv {
+                            Value::Func(f) => tr!(self.push_frame(f, r!(a), r!(d), None)),
+                            Value::Closure(c) => tr!(self.push_frame(c.func, r!(a), r!(d), Some(c.clone()))),
+                            v => tr!(Err(type_err("function", &v))),
+                        }
+                        continue 'outer;
+                    }
+                    Op::Native(id, a, n, d, aux) => {
+                        self.frames[fi].pc = pc;
+                        let f = prog.natives[id as usize].1;
+                        let v = tr!(f(self, Args { base: r!(a), n: n as usize }, aux));
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::Ret(s) => {
+                        let v = std::mem::take(&mut self.stack[r!(s)]);
+                        let fr = self.frames.pop().unwrap();
+                        if let Some(c) = &fr.closure {
+                            if c.writeback {
+                                let np = prog.funcs[fr.func as usize].nparams as usize;
+                                let mut env = c.env.borrow_mut();
+                                for i in 0..env.len() {
+                                    env[i] = std::mem::take(&mut self.stack[fr.base + np + i]);
+                                }
+                            }
+                        }
+                        if fr.ret == NATIVE_RET {
+                            self.native_ret = v;
+                            self.stack.truncate(fr.base);
+                        } else {
+                            let caller = self.frames.last().unwrap();
+                            let cend = caller.base + prog.funcs[caller.func as usize].nregs as usize;
+                            let fend = (fr.base + func.nregs as usize).min(self.stack.len());
+                            if self.stack.len() > cend {
+                                self.stack.truncate(cend);
+                            }
+                            for i in fr.base..fend.min(cend) {
+                                self.stack[i] = Value::Unit;
+                            }
+                            self.stack[fr.ret] = v;
+                        }
+                        if self.frames.len() <= stop {
+                            return Ok(());
+                        }
+                        continue 'outer;
+                    }
+                    Op::MakeTuple(d, b, n) => {
+                        let mut v = Vec::with_capacity(n as usize);
+                        for i in 0..n {
+                            v.push(std::mem::take(&mut self.stack[r!(b + i)]));
+                        }
+                        self.stack[r!(d)] = Value::tuple(v);
+                    }
+                    Op::MakeVec(d, b, n) => {
+                        let mut v = Vec::with_capacity(n as usize);
+                        for i in 0..n {
+                            v.push(std::mem::take(&mut self.stack[r!(b + i)]));
+                        }
+                        self.stack[r!(d)] = Value::vec(v);
+                    }
+                    Op::MakeEnum(d, tag, b, n) => {
+                        let mut v = Vec::with_capacity(n as usize);
+                        for i in 0..n {
+                            v.push(std::mem::take(&mut self.stack[r!(b + i)]));
+                        }
+                        self.stack[r!(d)] = Value::Enum(tag, Rc::new(HVec::new(v)));
+                    }
+                    Op::Variant(d, tag) => self.stack[r!(d)] = Value::Variant(tag),
+                    Op::MakeClosure(d, f, b, n, wb) => {
+                        let mut env = Vec::with_capacity(n as usize);
+                        for i in 0..n {
+                            env.push(self.stack[r!(b + i)].clone());
+                        }
+                        self.stack[r!(d)] = Value::Closure(Rc::new(Closure { func: f, env: std::cell::RefCell::new(env), writeback: wb }));
+                    }
+                    Op::FuncRef(d, f) => self.stack[r!(d)] = Value::Func(f),
+                    Op::Field(d, s, i) => {
+                        let v = match &self.stack[r!(s)] {
+                            Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
+                            Value::Ref(p) => {
+                                let x = tr!(self.load_place(p));
+                                x.fields().and_then(|f| f.get(i as usize).cloned())
+                            }
+                            _ => None,
+                        };
+                        let v = tr!(v.ok_or_else(|| Trap::internal(format!("bad field access {} on {}", i, self.stack[r!(s)].kind()))));
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::Proj(d, s, i) => {
+                        let v = match &self.stack[r!(s)] {
+                            Value::Ref(p) => {
+                                let mut np = (**p).clone();
+                                np.path.push(PathElem::Field(i));
+                                Some(Value::Ref(Rc::new(np)))
+                            }
+                            Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
+                            _ => None,
+                        };
+                        let v = tr!(v.ok_or_else(|| Trap::internal("bad projection")));
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::ProjDeref(d, s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::Tag(d, s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        let t = tr!(v.tag().ok_or_else(|| type_err("enum", &v)));
+                        self.stack[r!(d)] = Value::Int(t as i64);
+                    }
+                    Op::IsTag(d, s, tag) => {
+                        let t = match &self.stack[r!(s)] {
+                            Value::Variant(t) | Value::Enum(t, _) => *t,
+                            Value::Ref(p) => {
+                                let v = tr!(self.load_place(p));
+                                tr!(v.tag().ok_or_else(|| type_err("enum", &v)))
+                            }
+                            v => tr!(Err(type_err("enum", v))),
+                        };
+                        self.stack[r!(d)] = Value::Bool(t == tag);
+                    }
+                    Op::Index(d, b, i) => {
+                        let idx = tr!(self.int_at(r!(i))) as u64 as usize;
+                        let v = match &self.stack[r!(b)] {
+                            Value::Vec(h) => index_vec(&h.v, idx),
+                            Value::Ref(p) => {
+                                let x = tr!(self.load_place(p));
+                                match x {
+                                    Value::Vec(h) => index_vec(&h.v, idx),
+                                    v => Err(type_err("vec", &v)),
+                                }
+                            }
+                            v => Err(type_err("vec", v)),
+                        };
+                        let v = tr!(v);
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::ProjIndex(d, s, i, from_end) => {
+                        let v = match &self.stack[r!(s)] {
+                            Value::Ref(p) => {
+                                let len = match tr!(self.load_place(p)) {
+                                    Value::Vec(h) => h.v.len(),
+                                    _ => 0,
+                                };
+                                let idx = if from_end { len - 1 - i as usize } else { i as usize };
+                                let mut np = (**p).clone();
+                                np.path.push(PathElem::Index(idx));
+                                Value::Ref(Rc::new(np))
+                            }
+                            Value::Vec(h) => {
+                                let idx = if from_end { h.v.len() - 1 - i as usize } else { i as usize };
+                                h.v[idx].clone()
+                            }
+                            v => tr!(Err(type_err("slice", v))),
+                        };
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::ProjSlice(d, s, from, from_end) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        let out = match v {
+                            Value::Vec(h) => {
+                                let end = h.v.len() - from_end as usize;
+                                Value::vec(h.v[from as usize..end].to_vec())
+                            }
+                            v => tr!(Err(type_err("slice", &v))),
+                        };
+                        self.stack[r!(d)] = out;
+                    }
+                    Op::Len(d, s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        let n = match &v {
+                            Value::Vec(h) => h.v.len(),
+                            Value::Str(s) => s.s.len(),
+                            v => tr!(Err(type_err("vec", v))),
+                        };
+                        self.stack[r!(d)] = Value::Int(n as i64);
+                    }
+                    Op::RefLocal(d, s) => {
+                        let v = match &self.stack[r!(s)] {
+                            Value::Ref(p) => Value::Ref(p.clone()),
+                            _ => Value::Ref(Rc::new(Place { root: r!(s), path: vec![] })),
+                        };
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::RefField(d, s, i) => {
+                        let v = match &self.stack[r!(s)] {
+                            Value::Ref(p) => {
+                                let mut np = (**p).clone();
+                                np.path.push(PathElem::Field(i));
+                                Value::Ref(Rc::new(np))
+                            }
+                            v => tr!(Err(type_err("reference", v))),
+                        };
+                        self.stack[r!(d)] = v;
+                    }
+                    Op::RefIndex(d, s, i) => {
+                        let idx = tr!(self.int_at(r!(i))) as u64 as usize;
+                        let p = match &self.stack[r!(s)] {
+                            Value::Ref(p) => (**p).clone(),
+                            v => tr!(Err(type_err("reference", v))),
+                        };
+                        let len = match tr!(self.load_place(&p)) {
+                            Value::Vec(h) => h.v.len(),
+                            v => tr!(Err(type_err("vec", &v))),
+                        };
+                        if idx >= len {
+                            tr!(Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", len, idx))));
+                        }
+                        let mut np = p;
+                        np.path.push(PathElem::Index(idx));
+                        self.stack[r!(d)] = Value::Ref(Rc::new(np));
+                    }
+                    Op::StoreRef(rr, s) => {
+                        let v = std::mem::take(&mut self.stack[r!(s)]);
+                        let refv = self.stack[r!(rr)].clone();
+                        tr!(self.with_mut(&refv, |slot| {
+                            *slot = v;
+                            Ok(())
+                        }));
+                    }
+                    Op::Format(d, fi2, a) => {
+                        self.frames[fi].pc = pc;
+                        let s = tr!(self.format(fi2, r!(a)));
+                        self.stack[r!(d)] = Value::str(s);
+                    }
+                    Op::Print(s, err) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        if let Value::Str(h) = v {
+                            self.write_out(&h.s, err);
+                        }
+                    }
+                    Op::Panic(s) => {
+                        let v = tr!(self.deref(&self.stack[r!(s)]));
+                        let msg = match v {
+                            Value::Str(h) => h.s.clone(),
+                            _ => "explicit panic".to_string(),
+                        };
+                        tr!(Err(Trap::panic(msg)));
+                    }
+                    Op::IntoIter(d, s, kind) => {
+                        let v = self.stack[r!(s)].clone();
+                        let it = tr!(self.into_iter(v, kind));
+                        self.stack[r!(d)] = it;
+                    }
+                    Op::IterNext(d, it, target) => {
+                        self.frames[fi].pc = pc;
+                        let itv = self.stack[r!(it)].clone();
+                        let next = tr!(self.iter_next_value(&itv));
+                        match next {
+                            Some(v) => self.stack[r!(d)] = v,
+                            None => pc = target as usize,
+                        }
+                    }
+                    Op::Unreachable => {
+                        tr!(Err(Trap::internal("entered unreachable code: no match arm matched")));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn iter_next_value(&mut self, it: &Value) -> VResult<Option<Value>> {
+        match it {
+            Value::Iter(rc) => {
+                let mut obj = match rc.try_borrow_mut() {
+                    Ok(mut b) => std::mem::replace(&mut *b, IterObj::Busy),
+                    Err(_) => return Err(Trap::internal("iterator is already in use")),
+                };
+                if let IterObj::Busy = obj {
+                    return Err(Trap::internal("iterator is already in use"));
+                }
+                let r = self.iter_next(&mut obj);
+                *rc.borrow_mut() = obj;
+                r
+            }
+            Value::Ref(p) => {
+                let v = self.load_place(p)?;
+                self.iter_next_value(&v)
+            }
+            v => Err(type_err("iterator", v)),
+        }
+    }
+}
+
+fn index_vec(v: &[Value], idx: usize) -> VResult<Value> {
+    match v.get(idx) {
+        Some(x) => Ok(x.clone()),
+        None => Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", v.len(), idx))),
+    }
+}
+
+pub fn partial_cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(y),
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::Vec(x), Value::Vec(y)) => {
+            for (p, q) in x.v.iter().zip(y.v.iter()) {
+                match partial_cmp_values(p, q) {
+                    Some(std::cmp::Ordering::Equal) => continue,
+                    other => return other,
+                }
+            }
+            Some(x.v.len().cmp(&y.v.len()))
+        }
+        _ => Some(a.cmp(b)),
+    }
+}
+
+fn step<'a>(v: &'a Value, el: &PathElem) -> Option<&'a Value> {
+    match (v, el) {
+        (Value::Tuple(h) | Value::Enum(_, h), PathElem::Field(i)) => h.v.get(*i as usize),
+        (Value::Vec(h), PathElem::Index(i)) => h.v.get(*i),
+        (Value::Map(m), PathElem::Key(k)) => m.get(k),
+        (Value::BMap(m), PathElem::Key(k)) => m.m.get(k),
+        _ => None,
+    }
+}
+
+fn step_mut<'a>(v: &'a mut Value, el: &PathElem) -> Option<&'a mut Value> {
+    match (v, el) {
+        (Value::Tuple(h) | Value::Enum(_, h), PathElem::Field(i)) => Rc::make_mut(h).v.get_mut(*i as usize),
+        (Value::Vec(h), PathElem::Index(i)) => Rc::make_mut(h).v.get_mut(*i),
+        (Value::Map(m), PathElem::Key(k)) => Rc::make_mut(m).get_mut(k),
+        (Value::BMap(m), PathElem::Key(k)) => Rc::make_mut(m).m.get_mut(k),
+        _ => None,
+    }
+}
+
+pub fn cast(from: Prim, to: Prim, v: &Value) -> VResult<Value> {
+    let int_ty = |p: Prim| IntTy::from_code(p as u32);
+    Ok(match (from, v) {
+        (0..=9, Value::Int(x)) => {
+            let w = widen(int_ty(from), *x);
+            match to {
+                0..=9 => Value::Int(wrap(int_ty(to), w)),
+                P_F32 => Value::Float(w as f64 as f32 as f64),
+                P_F64 => Value::Float(w as f64),
+                P_CHAR => Value::Char(char::from(*x as u8)),
+                _ => return Err(Trap::internal("bad cast")),
+            }
+        }
+        (P_F32 | P_F64, Value::Float(f)) => match to {
+            0..=9 => Value::Int(float_to_int(int_ty(to), *f)),
+            P_F32 => Value::Float(*f as f32 as f64),
+            P_F64 => Value::Float(*f),
+            _ => return Err(Trap::internal("bad cast")),
+        },
+        (P_CHAR, Value::Char(c)) => match to {
+            0..=9 => Value::Int(wrap(int_ty(to), *c as u32 as i128)),
+            P_CHAR => Value::Char(*c),
+            _ => return Err(Trap::internal("bad cast")),
+        },
+        (P_BOOL, Value::Bool(b)) => match to {
+            0..=9 => Value::Int(*b as i64),
+            P_BOOL => Value::Bool(*b),
+            _ => return Err(Trap::internal("bad cast")),
+        },
+        _ => return Err(type_err("primitive", v)),
+    })
+}

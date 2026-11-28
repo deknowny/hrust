@@ -1,0 +1,1915 @@
+//! Recursive-descent parser for the hrust subset.
+
+use crate::ast::*;
+use crate::diag::{Diag, Pos};
+use crate::lexer::{Tok, Token};
+
+pub struct Parser {
+    toks: Vec<Token>,
+    i: usize,
+    next_id: NodeId,
+    no_struct: bool,
+}
+
+type PResult<T> = Result<T, Diag>;
+
+const KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "crate", "else", "enum", "false", "fn", "for", "if", "impl", "in", "let", "loop",
+    "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "dyn", "async", "await",
+];
+
+pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
+    let mut p = Parser { toks, i: 0, next_id: 0, no_struct: false };
+    let mut items = Vec::new();
+    while !p.at_eof() {
+        p.skip_attrs_inner()?;
+        if p.at_eof() {
+            break;
+        }
+        items.push(p.item()?);
+    }
+    Ok((Program { items }, p.next_id))
+}
+
+/// Parse REPL input: either items or statements. Returns (items, stmts-as-block).
+pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Option<Block>, NodeId)> {
+    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false };
+    if p.looks_like_item() {
+        let mut items = Vec::new();
+        while !p.at_eof() {
+            items.push(p.item()?);
+        }
+        return Ok((items, None, p.next_id));
+    }
+    let pos = p.pos();
+    let (stmts, tail) = p.block_body(true)?;
+    Ok((vec![], Some(Block { stmts, tail, pos }), p.next_id))
+}
+
+impl Parser {
+    fn id(&mut self) -> NodeId {
+        self.next_id += 1;
+        self.next_id
+    }
+    fn peek(&self) -> &Tok {
+        &self.toks[self.i].tok
+    }
+    fn peek_at(&self, k: usize) -> &Tok {
+        let j = (self.i + k).min(self.toks.len() - 1);
+        &self.toks[j].tok
+    }
+    fn pos(&self) -> Pos {
+        self.toks[self.i].pos
+    }
+    fn at_eof(&self) -> bool {
+        matches!(self.peek(), Tok::Eof)
+    }
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.i].clone();
+        if self.i < self.toks.len() - 1 {
+            self.i += 1;
+        }
+        t
+    }
+    fn is_punct(&self, p: &str) -> bool {
+        matches!(self.peek(), Tok::Punct(q) if *q == p)
+    }
+    fn is_punct_at(&self, k: usize, p: &str) -> bool {
+        matches!(self.peek_at(k), Tok::Punct(q) if *q == p)
+    }
+    fn is_kw(&self, k: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if s == k)
+    }
+    fn is_kw_at(&self, n: usize, k: &str) -> bool {
+        matches!(self.peek_at(n), Tok::Ident(s) if s == k)
+    }
+    fn eat_punct(&mut self, p: &str) -> bool {
+        if self.is_punct(p) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn eat_kw(&mut self, k: &str) -> bool {
+        if self.is_kw(k) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn err<T>(&self, msg: impl Into<String>) -> PResult<T> {
+        Err(Diag::new("H001", msg, self.pos()))
+    }
+    fn describe(&self) -> String {
+        match self.peek() {
+            Tok::Ident(s) => format!("`{}`", s),
+            Tok::Lifetime(s) => format!("`'{}`", s),
+            Tok::Int(v, _) => format!("`{}`", v),
+            Tok::Float(v, _) => format!("`{}`", v),
+            Tok::Str(_) => "string literal".into(),
+            Tok::Char(_) | Tok::Byte(_) => "char literal".into(),
+            Tok::Punct(p) => format!("`{}`", p),
+            Tok::Eof => "end of file".into(),
+        }
+    }
+    fn expect_punct(&mut self, p: &str) -> PResult<Pos> {
+        if self.is_punct(p) {
+            Ok(self.bump().pos)
+        } else {
+            self.err(format!("expected `{}`, found {}", p, self.describe()))
+        }
+    }
+    fn expect_kw(&mut self, k: &str) -> PResult<Pos> {
+        if self.is_kw(k) {
+            Ok(self.bump().pos)
+        } else {
+            self.err(format!("expected `{}`, found {}", k, self.describe()))
+        }
+    }
+    /// Expect `>`, splitting `>>`, `>=`, `>>=` tokens.
+    fn expect_gt(&mut self) -> PResult<()> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Punct(">") => {
+                self.bump();
+                Ok(())
+            }
+            Tok::Punct(">>") => {
+                self.toks[self.i] = Token { tok: Tok::Punct(">"), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                Ok(())
+            }
+            Tok::Punct(">=") => {
+                self.toks[self.i] = Token { tok: Tok::Punct("="), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                Ok(())
+            }
+            Tok::Punct(">>=") => {
+                self.toks[self.i] = Token { tok: Tok::Punct(">="), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                Ok(())
+            }
+            _ => self.err(format!("expected `>`, found {}", self.describe())),
+        }
+    }
+    fn ident(&mut self) -> PResult<(String, Pos)> {
+        match self.peek().clone() {
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) || s == "self" => {
+                let p = self.bump().pos;
+                Ok((s, p))
+            }
+            _ => self.err(format!("expected identifier, found {}", self.describe())),
+        }
+    }
+    fn looks_like_item(&self) -> bool {
+        let mut k = 0;
+        if self.is_punct("#") {
+            return true;
+        }
+        if self.is_kw("pub") {
+            k = 1;
+        }
+        matches!(self.peek_at(k), Tok::Ident(s) if matches!(s.as_str(), "fn" | "struct" | "enum" | "impl" | "use" | "const" | "trait" | "mod" | "static" | "type"))
+    }
+
+    // ---------------------------------------------------------------- items
+
+    fn skip_attrs_inner(&mut self) -> PResult<()> {
+        while self.is_punct("#") && self.is_punct_at(1, "!") {
+            self.bump();
+            self.bump();
+            self.skip_delimited()?;
+        }
+        Ok(())
+    }
+
+    fn skip_delimited(&mut self) -> PResult<()> {
+        let open = match self.peek() {
+            Tok::Punct(p) => *p,
+            _ => return self.err("expected delimiter"),
+        };
+        let close = match open {
+            "[" => "]",
+            "(" => ")",
+            "{" => "}",
+            _ => return self.err("expected delimiter"),
+        };
+        self.bump();
+        let mut depth = 1;
+        while depth > 0 {
+            if self.at_eof() {
+                return self.err(format!("unclosed `{}`", open));
+            }
+            if self.is_punct(open) {
+                depth += 1;
+            } else if self.is_punct(close) {
+                depth -= 1;
+            }
+            self.bump();
+        }
+        Ok(())
+    }
+
+    /// Parses outer attributes, returns derive list.
+    fn attrs(&mut self) -> PResult<Vec<String>> {
+        let mut derives = Vec::new();
+        while self.is_punct("#") {
+            self.bump();
+            if self.is_punct("!") {
+                self.bump();
+            }
+            self.expect_punct("[")?;
+            let (name, pos) = self.ident()?;
+            if name == "derive" {
+                self.expect_punct("(")?;
+                while !self.is_punct(")") {
+                    let mut last = self.ident()?.0;
+                    while self.eat_punct("::") {
+                        last = self.ident()?.0;
+                    }
+                    derives.push(last);
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct(")")?;
+                self.expect_punct("]")?;
+            } else if matches!(name.as_str(), "allow" | "warn" | "deny" | "inline" | "must_use" | "rustfmt" | "doc" | "cfg_attr") {
+                while !self.is_punct("]") {
+                    if self.at_eof() {
+                        return self.err("unclosed attribute");
+                    }
+                    if self.is_punct("(") || self.is_punct("[") || self.is_punct("{") {
+                        self.skip_delimited()?;
+                    } else {
+                        self.bump();
+                    }
+                }
+                self.bump();
+            } else {
+                return Err(Diag::new("H010", format!("attribute `#[{}]` is not supported in v0", name), pos));
+            }
+        }
+        Ok(derives)
+    }
+
+    fn item(&mut self) -> PResult<Item> {
+        let derives = self.attrs()?;
+        self.eat_kw("pub");
+        if self.is_punct("(") {
+            // pub(crate)
+            self.skip_delimited()?;
+        }
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Ident(k) => match k.as_str() {
+                "fn" => Ok(Item::Fn(self.fn_decl(false)?)),
+                "struct" => self.struct_decl(derives),
+                "enum" => self.enum_decl(derives),
+                "impl" => self.impl_decl(),
+                "const" => Ok(Item::Const(self.const_decl()?)),
+                "use" => self.use_decl(),
+                "trait" => Err(Diag::new("H010", "user traits are not supported in v0", pos)),
+                "mod" => Err(Diag::new("H010", "modules are not supported in v0", pos)),
+                "static" => Err(Diag::new("H010", "`static` items are not supported in v0 (use `const`)", pos)),
+                "type" => Err(Diag::new("H010", "type aliases are not supported in v0", pos)),
+                "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
+                "macro_rules" => Err(Diag::new("H010", "`macro_rules!` is not supported in v0", pos)),
+                "async" => Err(Diag::new("H010", "`async` is not supported in v0", pos)),
+                "extern" => Err(Diag::new("H010", "`extern` is not supported in hrust", pos)),
+                _ => self.err(format!("expected item, found {}", self.describe())),
+            },
+            _ => self.err(format!("expected item, found {}", self.describe())),
+        }
+    }
+
+    fn const_decl(&mut self) -> PResult<ConstDecl> {
+        self.expect_kw("const")?;
+        let (name, pos) = self.ident()?;
+        self.expect_punct(":")?;
+        let ty = self.ty()?;
+        self.expect_punct("=")?;
+        let value = self.expr()?;
+        self.expect_punct(";")?;
+        Ok(ConstDecl { name, pos, ty, value })
+    }
+
+    fn use_decl(&mut self) -> PResult<Item> {
+        let pos = self.expect_kw("use")?;
+        let mut entries = Vec::new();
+        self.use_tree(Vec::new(), &mut entries)?;
+        self.expect_punct(";")?;
+        Ok(Item::Use(UseDecl { pos, entries }))
+    }
+
+    fn use_tree(&mut self, prefix: Vec<String>, out: &mut Vec<(Vec<String>, Option<String>, Pos)>) -> PResult<()> {
+        let mut path = prefix;
+        let pos = self.pos();
+        loop {
+            if self.is_punct("{") {
+                self.bump();
+                while !self.is_punct("}") {
+                    self.use_tree(path.clone(), out)?;
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct("}")?;
+                return Ok(());
+            }
+            if self.eat_punct("*") {
+                out.push((path, None, pos));
+                return Ok(());
+            }
+            let (name, _) = self.ident()?;
+            path.push(name);
+            if !self.eat_punct("::") {
+                break;
+            }
+        }
+        let mut alias = path.last().cloned().unwrap_or_default();
+        if self.eat_kw("as") {
+            alias = self.ident()?.0;
+        }
+        if alias == "self" && path.len() >= 2 {
+            path.pop();
+            alias = path.last().cloned().unwrap_or_default();
+        }
+        out.push((path, Some(alias), pos));
+        Ok(())
+    }
+
+    fn fields(&mut self) -> PResult<Fields> {
+        if self.is_punct("{") {
+            self.bump();
+            let mut fs = Vec::new();
+            while !self.is_punct("}") {
+                self.attrs()?;
+                self.eat_kw("pub");
+                let (n, p) = self.ident()?;
+                self.expect_punct(":")?;
+                let t = self.ty()?;
+                fs.push((n, t, p));
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_punct("}")?;
+            Ok(Fields::Named(fs))
+        } else if self.is_punct("(") {
+            self.bump();
+            let mut ts = Vec::new();
+            while !self.is_punct(")") {
+                self.eat_kw("pub");
+                ts.push(self.ty()?);
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_punct(")")?;
+            Ok(Fields::Tuple(ts))
+        } else {
+            Ok(Fields::Unit)
+        }
+    }
+
+    fn no_generics(&mut self) -> PResult<()> {
+        if self.is_punct("<") {
+            return Err(Diag::new("H010", "generic parameters are not supported in v0", self.pos()));
+        }
+        Ok(())
+    }
+
+    fn struct_decl(&mut self, derives: Vec<String>) -> PResult<Item> {
+        self.expect_kw("struct")?;
+        let (name, pos) = self.ident()?;
+        self.no_generics()?;
+        let fields = self.fields()?;
+        if !matches!(fields, Fields::Named(_)) {
+            self.expect_punct(";")?;
+        }
+        Ok(Item::Struct(StructDecl { name, pos, fields, derives }))
+    }
+
+    fn enum_decl(&mut self, derives: Vec<String>) -> PResult<Item> {
+        self.expect_kw("enum")?;
+        let (name, pos) = self.ident()?;
+        self.no_generics()?;
+        self.expect_punct("{")?;
+        let mut variants = Vec::new();
+        while !self.is_punct("}") {
+            self.attrs()?;
+            let (vn, vp) = self.ident()?;
+            let fields = self.fields()?;
+            let disc = if self.eat_punct("=") { Some(self.expr()?) } else { None };
+            variants.push(Variant { name: vn, pos: vp, fields, disc });
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct("}")?;
+        Ok(Item::Enum(EnumDecl { name, pos, variants, derives }))
+    }
+
+    fn impl_decl(&mut self) -> PResult<Item> {
+        let pos = self.expect_kw("impl")?;
+        self.no_generics()?;
+        let first = self.ty()?;
+        let (ty, trait_) = if self.eat_kw("for") {
+            let t = self.ty()?;
+            let tr = match first {
+                TypeExpr::Path(p) => p,
+                _ => return Err(Diag::new("H001", "expected trait path", pos)),
+            };
+            (t, Some(tr))
+        } else {
+            (first, None)
+        };
+        self.expect_punct("{")?;
+        let mut fns = Vec::new();
+        let mut consts = Vec::new();
+        while !self.is_punct("}") {
+            self.attrs()?;
+            self.eat_kw("pub");
+            if self.is_punct("(") {
+                self.skip_delimited()?;
+            }
+            if self.is_kw("const") {
+                consts.push(self.const_decl()?);
+            } else if self.is_kw("fn") {
+                fns.push(self.fn_decl(true)?);
+            } else if self.is_kw("type") {
+                return Err(Diag::new("H010", "associated types are not supported in v0", self.pos()));
+            } else {
+                return self.err(format!("expected `fn` or `const` in impl, found {}", self.describe()));
+            }
+        }
+        self.expect_punct("}")?;
+        Ok(Item::Impl(ImplDecl { pos, ty, trait_, fns, consts }))
+    }
+
+    fn fn_decl(&mut self, in_impl: bool) -> PResult<FnDecl> {
+        self.expect_kw("fn")?;
+        let (name, pos) = self.ident()?;
+        let mut generics = Vec::new();
+        if self.eat_punct("<") {
+            while !self.is_punct(">") {
+                if let Tok::Lifetime(_) = self.peek() {
+                    self.bump();
+                    if self.eat_punct(":") {
+                        while let Tok::Lifetime(_) = self.peek() {
+                            self.bump();
+                            if !self.eat_punct("+") {
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let (g, gp) = self.ident()?;
+                    let mut bound = None;
+                    if self.eat_punct(":") {
+                        bound = Some(self.bounds()?);
+                    }
+                    generics.push((g, bound, gp));
+                }
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_gt()?;
+        }
+        self.expect_punct("(")?;
+        let mut self_param = None;
+        let mut params = Vec::new();
+        // self parameter
+        if in_impl {
+            let save = self.i;
+            if self.is_punct("&") {
+                self.bump();
+                if let Tok::Lifetime(_) = self.peek() {
+                    self.bump();
+                }
+                let m = self.eat_kw("mut");
+                if self.eat_kw("self") {
+                    self_param = Some((if m { SelfKind::RefMut } else { SelfKind::Ref }, false));
+                } else {
+                    self.i = save;
+                }
+            } else if self.is_kw("mut") && self.is_kw_at(1, "self") {
+                self.bump();
+                self.bump();
+                self_param = Some((SelfKind::Value, true));
+            } else if self.is_kw("self") {
+                self.bump();
+                self_param = Some((SelfKind::Value, false));
+            }
+            if self_param.is_some() {
+                if self.eat_punct(":") {
+                    return Err(Diag::new("H010", "typed `self` parameters are not supported in v0", self.pos()));
+                }
+                if !self.eat_punct(",") && !self.is_punct(")") {
+                    return self.err("expected `,` or `)`");
+                }
+            }
+        }
+        while !self.is_punct(")") {
+            let pat = self.pattern_no_alt()?;
+            self.expect_punct(":")?;
+            let ty = self.ty()?;
+            params.push(Param { pat, ty });
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct(")")?;
+        let ret = if self.eat_punct("->") { Some(self.ty()?) } else { None };
+        if self.eat_kw("where") {
+            while !self.is_punct("{") {
+                let (g, gp) = self.ident()?;
+                self.expect_punct(":")?;
+                let b = self.bounds()?;
+                if let Some(e) = generics.iter_mut().find(|x| x.0 == g) {
+                    e.1 = Some(b);
+                } else {
+                    return Err(Diag::new("H002", format!("unknown generic parameter `{}`", g), gp));
+                }
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+        }
+        let body = self.block()?;
+        Ok(FnDecl { name, pos, self_param, params, ret, body, generics })
+    }
+
+    /// Trait bounds: we accept `Fn(..) -> ..` (+ lifetimes / Copy / Clone markers ignored).
+    fn bounds(&mut self) -> PResult<TypeExpr> {
+        let mut result: Option<TypeExpr> = None;
+        loop {
+            if let Tok::Lifetime(_) = self.peek() {
+                self.bump();
+            } else {
+                let pos = self.pos();
+                let t = self.ty_path_or_fn()?;
+                match &t {
+                    TypeExpr::Fn(..) => result = Some(t),
+                    TypeExpr::Path(p) if matches!(p.last(), "Copy" | "Clone" | "Send" | "Sync") => {}
+                    _ => return Err(Diag::new("H010", "only `Fn`/`FnMut`/`FnOnce` bounds are supported in v0", pos)),
+                }
+            }
+            if !self.eat_punct("+") {
+                break;
+            }
+        }
+        match result {
+            Some(t) => Ok(t),
+            None => Err(Diag::new("H010", "generic parameters without an `Fn` bound are not supported in v0", self.pos())),
+        }
+    }
+
+    // ---------------------------------------------------------------- types
+
+    pub fn ty(&mut self) -> PResult<TypeExpr> {
+        let pos = self.pos();
+        if self.eat_punct("&") {
+            if let Tok::Lifetime(_) = self.peek() {
+                self.bump();
+            }
+            let m = self.eat_kw("mut");
+            let inner = self.ty()?;
+            return Ok(TypeExpr::Ref(m, Box::new(inner), pos));
+        }
+        if self.is_punct("&&") {
+            // split
+            self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { line: pos.line, col: pos.col + 1 } };
+            let inner = self.ty()?;
+            return Ok(TypeExpr::Ref(false, Box::new(inner), pos));
+        }
+        if self.eat_punct("(") {
+            let mut ts = Vec::new();
+            let mut trailing = false;
+            while !self.is_punct(")") {
+                ts.push(self.ty()?);
+                trailing = false;
+                if !self.eat_punct(",") {
+                    break;
+                }
+                trailing = true;
+            }
+            self.expect_punct(")")?;
+            if ts.len() == 1 && !trailing {
+                return Ok(ts.pop().unwrap());
+            }
+            return Ok(TypeExpr::Tuple(ts, pos));
+        }
+        if self.eat_punct("[") {
+            let el = self.ty()?;
+            if self.eat_punct(";") {
+                let n = self.expr()?;
+                self.expect_punct("]")?;
+                return Ok(TypeExpr::Array(Box::new(el), Box::new(n), pos));
+            }
+            self.expect_punct("]")?;
+            return Ok(TypeExpr::Slice(Box::new(el), pos));
+        }
+        if self.eat_punct("!") {
+            return Ok(TypeExpr::Never(pos));
+        }
+        if self.is_kw("_") {
+            self.bump();
+            return Ok(TypeExpr::Infer(pos));
+        }
+        if self.is_kw("impl") || self.is_kw("dyn") {
+            self.bump();
+            let mut t = None;
+            loop {
+                if let Tok::Lifetime(_) = self.peek() {
+                    self.bump();
+                } else {
+                    let p = self.ty_path_or_fn()?;
+                    match &p {
+                        TypeExpr::Path(pp) if matches!(pp.last(), "Send" | "Sync" | "Copy" | "Clone") => {}
+                        _ => {
+                            if t.is_none() {
+                                t = Some(p)
+                            }
+                        }
+                    }
+                }
+                if !self.eat_punct("+") {
+                    break;
+                }
+            }
+            return match t {
+                Some(TypeExpr::Fn(a, b, _)) => Ok(TypeExpr::Fn(a, b, pos)),
+                Some(TypeExpr::Path(p)) if matches!(p.last(), "Display" | "Debug" | "Error") => {
+                    Err(Diag::new("H010", "`impl/dyn Trait` other than `Fn` is not supported in v0", pos))
+                }
+                _ => Err(Diag::new("H010", "`impl/dyn Trait` other than `Fn` is not supported in v0", pos)),
+            };
+        }
+        if self.is_kw("fn") {
+            self.bump();
+            return self.fn_type_rest(pos);
+        }
+        self.ty_path_or_fn()
+    }
+
+    fn fn_type_rest(&mut self, pos: Pos) -> PResult<TypeExpr> {
+        self.expect_punct("(")?;
+        let mut args = Vec::new();
+        while !self.is_punct(")") {
+            args.push(self.ty()?);
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct(")")?;
+        let ret = if self.eat_punct("->") { Some(Box::new(self.ty()?)) } else { None };
+        Ok(TypeExpr::Fn(args, ret, pos))
+    }
+
+    fn ty_path_or_fn(&mut self) -> PResult<TypeExpr> {
+        let pos = self.pos();
+        if matches!(self.peek(), Tok::Ident(s) if s == "Fn" || s == "FnMut" || s == "FnOnce") && self.is_punct_at(1, "(") {
+            self.bump();
+            return self.fn_type_rest(pos);
+        }
+        let path = self.path(false)?;
+        Ok(TypeExpr::Path(path))
+    }
+
+    /// Path; in expression context generics need `::<`.
+    fn path(&mut self, expr_ctx: bool) -> PResult<Path> {
+        let pos = self.pos();
+        let mut segs = Vec::new();
+        if self.is_punct("::") {
+            self.bump();
+        }
+        loop {
+            let (name, p) = match self.peek().clone() {
+                Tok::Ident(s) if s == "self" || s == "Self" || s == "crate" || s == "super" || !KEYWORDS.contains(&s.as_str()) => {
+                    let p = self.bump().pos;
+                    (s, p)
+                }
+                _ => return self.err(format!("expected identifier, found {}", self.describe())),
+            };
+            let mut generics = Vec::new();
+            let has_generics = if expr_ctx {
+                self.is_punct("::") && self.is_punct_at(1, "<")
+            } else {
+                self.is_punct("<") || (self.is_punct("::") && self.is_punct_at(1, "<"))
+            };
+            if has_generics {
+                if self.is_punct("::") {
+                    self.bump();
+                }
+                self.expect_punct("<")?;
+                while !self.is_punct(">") && !self.is_punct(">>") && !self.is_punct(">=") && !self.is_punct(">>=") {
+                    if let Tok::Lifetime(_) = self.peek() {
+                        self.bump();
+                    } else {
+                        generics.push(self.ty()?);
+                    }
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_gt()?;
+            }
+            segs.push(PathSeg { name, generics, pos: p });
+            if self.is_punct("::") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+        Ok(Path { segs, pos })
+    }
+
+    // ---------------------------------------------------------------- blocks & statements
+
+    fn block(&mut self) -> PResult<Block> {
+        let pos = self.expect_punct("{")?;
+        let (stmts, tail) = self.block_body(false)?;
+        self.expect_punct("}")?;
+        Ok(Block { stmts, tail, pos })
+    }
+
+    fn block_body(&mut self, top: bool) -> PResult<(Vec<Stmt>, Option<Box<Expr>>)> {
+        let mut stmts = Vec::new();
+        let mut tail = None;
+        loop {
+            if top && self.at_eof() {
+                break;
+            }
+            if !top && self.is_punct("}") {
+                break;
+            }
+            if self.eat_punct(";") {
+                continue;
+            }
+            if self.looks_like_item() && !(self.is_kw("use")) {
+                if self.is_punct("#") {
+                    // attributes on statements (e.g. #[allow]) — skip
+                    self.attrs()?;
+                    continue;
+                }
+                return Err(Diag::new("H010", "items inside function bodies are not supported in v0", self.pos()));
+            }
+            if self.is_kw("use") {
+                return Err(Diag::new("H010", "`use` inside function bodies is not supported in v0; put it at the top level", self.pos()));
+            }
+            if self.is_kw("let") {
+                let pos = self.bump().pos;
+                let pat = self.pattern()?;
+                let ty = if self.eat_punct(":") { Some(self.ty()?) } else { None };
+                let init = if self.eat_punct("=") { Some(self.expr()?) } else { None };
+                let els = if self.eat_kw("else") { Some(self.block()?) } else { None };
+                self.expect_punct(";")?;
+                stmts.push(Stmt::Let { pat, ty, init, els, pos });
+                continue;
+            }
+            let block_like = self.starts_block_like();
+            let e = if block_like { self.block_like_stmt_expr()? } else { self.expr()? };
+            if self.eat_punct(";") {
+                stmts.push(Stmt::Expr(e, true));
+                continue;
+            }
+            let at_end = if top { self.at_eof() } else { self.is_punct("}") };
+            if at_end {
+                tail = Some(Box::new(e));
+                break;
+            }
+            if block_like {
+                stmts.push(Stmt::Expr(e, false));
+                continue;
+            }
+            return self.err(format!("expected `;`, found {}", self.describe()));
+        }
+        Ok((stmts, tail))
+    }
+
+    fn starts_block_like(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(s) => matches!(s.as_str(), "if" | "match" | "loop" | "while" | "for" | "unsafe"),
+            Tok::Punct("{") => true,
+            Tok::Lifetime(_) => self.is_punct_at(1, ":"),
+            _ => false,
+        }
+    }
+
+    fn block_like_stmt_expr(&mut self) -> PResult<Expr> {
+        let e = self.primary()?;
+        // allow method-call chains after block-like expressions e.g. `match x {..}.len()` is rare; keep Rust semantics
+        if self.is_punct(".") || self.is_punct("?") {
+            let e = self.postfix(e)?;
+            return self.binary_rest(e, 1);
+        }
+        Ok(e)
+    }
+
+    // ---------------------------------------------------------------- expressions
+
+    pub fn expr(&mut self) -> PResult<Expr> {
+        self.expr_ns(false)
+    }
+
+    fn mk(&mut self, pos: Pos, kind: ExprKind) -> Expr {
+        Expr { id: self.id(), pos, kind }
+    }
+
+    fn expr_ns(&mut self, no_struct: bool) -> PResult<Expr> {
+        let save = self.no_struct;
+        self.no_struct = no_struct;
+        let r = self.assign_expr();
+        self.no_struct = save;
+        r
+    }
+
+    fn assign_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        // prefix-only forms
+        if self.is_kw("return") {
+            self.bump();
+            let v = if self.expr_ends() { None } else { Some(Box::new(self.assign_expr()?)) };
+            return Ok(self.mk(pos, ExprKind::Return(v)));
+        }
+        if self.is_kw("break") {
+            self.bump();
+            let label = if let Tok::Lifetime(l) = self.peek().clone() {
+                self.bump();
+                Some(l)
+            } else {
+                None
+            };
+            let v = if self.expr_ends() { None } else { Some(Box::new(self.assign_expr()?)) };
+            return Ok(self.mk(pos, ExprKind::Break(label, v)));
+        }
+        if self.is_kw("continue") {
+            self.bump();
+            let label = if let Tok::Lifetime(l) = self.peek().clone() {
+                self.bump();
+                Some(l)
+            } else {
+                None
+            };
+            return Ok(self.mk(pos, ExprKind::Continue(label)));
+        }
+        if self.is_punct("|") || self.is_punct("||") || (self.is_kw("move") && (self.is_punct_at(1, "|") || self.is_punct_at(1, "||"))) {
+            return self.closure();
+        }
+        let lhs = self.range_expr()?;
+        if self.is_punct("=") {
+            self.bump();
+            let rhs = self.assign_expr()?;
+            return Ok(self.mk(lhs.pos, ExprKind::Assign(Box::new(lhs), Box::new(rhs))));
+        }
+        let op = match self.peek() {
+            Tok::Punct("+=") => Some(BinOp::Add),
+            Tok::Punct("-=") => Some(BinOp::Sub),
+            Tok::Punct("*=") => Some(BinOp::Mul),
+            Tok::Punct("/=") => Some(BinOp::Div),
+            Tok::Punct("%=") => Some(BinOp::Rem),
+            Tok::Punct("&=") => Some(BinOp::BitAnd),
+            Tok::Punct("|=") => Some(BinOp::BitOr),
+            Tok::Punct("^=") => Some(BinOp::BitXor),
+            Tok::Punct("<<=") => Some(BinOp::Shl),
+            Tok::Punct(">>=") => Some(BinOp::Shr),
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.bump();
+            let rhs = self.assign_expr()?;
+            return Ok(self.mk(lhs.pos, ExprKind::AssignOp(op, Box::new(lhs), Box::new(rhs))));
+        }
+        Ok(lhs)
+    }
+
+    fn expr_ends(&self) -> bool {
+        matches!(self.peek(), Tok::Punct(";") | Tok::Punct("}") | Tok::Punct(")") | Tok::Punct("]") | Tok::Punct(",") | Tok::Eof)
+            || (self.no_struct && self.is_punct("{"))
+            || self.is_punct("=>")
+    }
+
+    fn closure(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        let is_move = self.eat_kw("move");
+        let mut params = Vec::new();
+        if !self.eat_punct("||") {
+            self.expect_punct("|")?;
+            while !self.is_punct("|") {
+                let pat = self.pattern_no_alt()?;
+                let ty = if self.eat_punct(":") { Some(self.ty()?) } else { None };
+                params.push(ClosureParam { pat, ty });
+                if !self.eat_punct(",") {
+                    break;
+                }
+            }
+            self.expect_punct("|")?;
+        }
+        let (ret, body) = if self.eat_punct("->") {
+            let t = self.ty()?;
+            let b = self.block()?;
+            let bp = b.pos;
+            (Some(t), self.mk(bp, ExprKind::Block(b)))
+        } else {
+            (None, self.assign_expr()?)
+        };
+        Ok(self.mk(pos, ExprKind::Closure { params, ret, body: Box::new(body), is_move }))
+    }
+
+    fn range_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        if self.is_punct("..") || self.is_punct("..=") {
+            let incl = self.bump().tok == Tok::Punct("..=");
+            let hi = if self.range_end() { None } else { Some(Box::new(self.bin_expr(1)?)) };
+            return Ok(self.mk(pos, ExprKind::Range(None, hi, incl)));
+        }
+        let lo = self.bin_expr(1)?;
+        if self.is_punct("..") || self.is_punct("..=") {
+            let incl = self.bump().tok == Tok::Punct("..=");
+            let hi = if self.range_end() { None } else { Some(Box::new(self.bin_expr(1)?)) };
+            return Ok(self.mk(lo.pos, ExprKind::Range(Some(Box::new(lo)), hi, incl)));
+        }
+        Ok(lo)
+    }
+
+    fn range_end(&self) -> bool {
+        self.expr_ends() || self.is_punct("{") && self.no_struct
+    }
+
+    fn bin_prec(&self) -> Option<(BinOp, u8)> {
+        let op = match self.peek() {
+            Tok::Punct(p) => *p,
+            _ => return None,
+        };
+        Some(match op {
+            "||" => (BinOp::Or, 1),
+            "&&" => (BinOp::And, 2),
+            "==" => (BinOp::Eq, 3),
+            "!=" => (BinOp::Ne, 3),
+            "<" => (BinOp::Lt, 3),
+            ">" => (BinOp::Gt, 3),
+            "<=" => (BinOp::Le, 3),
+            ">=" => (BinOp::Ge, 3),
+            "|" => (BinOp::BitOr, 4),
+            "^" => (BinOp::BitXor, 5),
+            "&" => (BinOp::BitAnd, 6),
+            "<<" => (BinOp::Shl, 7),
+            ">>" => (BinOp::Shr, 7),
+            "+" => (BinOp::Add, 8),
+            "-" => (BinOp::Sub, 8),
+            "*" => (BinOp::Mul, 9),
+            "/" => (BinOp::Div, 9),
+            "%" => (BinOp::Rem, 9),
+            _ => return None,
+        })
+    }
+
+    fn bin_expr(&mut self, min: u8) -> PResult<Expr> {
+        let lhs = self.cast_expr()?;
+        self.binary_rest(lhs, min)
+    }
+
+    fn binary_rest(&mut self, mut lhs: Expr, min: u8) -> PResult<Expr> {
+        while let Some((op, prec)) = self.bin_prec() {
+            if prec < min {
+                break;
+            }
+            self.bump();
+            let rhs = self.bin_expr(prec + 1)?;
+            let pos = lhs.pos;
+            lhs = self.mk(pos, ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)));
+            if prec == 3 && self.bin_prec().map(|x| x.1) == Some(3) {
+                return self.err("comparison operators cannot be chained");
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn cast_expr(&mut self) -> PResult<Expr> {
+        let mut e = self.unary_expr()?;
+        while self.is_kw("as") {
+            self.bump();
+            let t = self.ty()?;
+            let pos = e.pos;
+            e = self.mk(pos, ExprKind::Cast(Box::new(e), t));
+        }
+        Ok(e)
+    }
+
+    fn unary_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        if self.eat_punct("-") {
+            let e = self.unary_expr()?;
+            return Ok(self.mk(pos, ExprKind::Unary(UnOp::Neg, Box::new(e))));
+        }
+        if self.eat_punct("!") {
+            let e = self.unary_expr()?;
+            return Ok(self.mk(pos, ExprKind::Unary(UnOp::Not, Box::new(e))));
+        }
+        if self.eat_punct("*") {
+            let e = self.unary_expr()?;
+            return Ok(self.mk(pos, ExprKind::Unary(UnOp::Deref, Box::new(e))));
+        }
+        if self.is_punct("&&") {
+            self.bump();
+            let m = self.eat_kw("mut");
+            let e = self.unary_expr()?;
+            let inner = self.mk(Pos { line: pos.line, col: pos.col + 1 }, ExprKind::Ref(m, Box::new(e)));
+            return Ok(self.mk(pos, ExprKind::Ref(false, Box::new(inner))));
+        }
+        if self.eat_punct("&") {
+            let m = self.eat_kw("mut");
+            let e = self.unary_expr()?;
+            return Ok(self.mk(pos, ExprKind::Ref(m, Box::new(e))));
+        }
+        let e = self.primary()?;
+        self.postfix(e)
+    }
+
+    fn postfix(&mut self, mut e: Expr) -> PResult<Expr> {
+        loop {
+            if self.is_punct("?") {
+                let pos = self.bump().pos;
+                let _ = pos;
+                let p = e.pos;
+                e = self.mk(p, ExprKind::Try(Box::new(e)));
+            } else if self.is_punct(".") {
+                self.bump();
+                match self.peek().clone() {
+                    Tok::Int(n, None) => {
+                        self.bump();
+                        let p = e.pos;
+                        e = self.mk(p, ExprKind::TupleField(Box::new(e), n as usize));
+                    }
+                    Tok::Float(_, None) => {
+                        return self.err("nested tuple fields like `.0.1` must be written `.0 .1` in v0");
+                    }
+                    Tok::Ident(name) if name == "await" => return Err(Diag::new("H010", "`.await` is not supported in v0", self.pos())),
+                    Tok::Ident(name) => {
+                        let name_pos = self.bump().pos;
+                        let mut generics = Vec::new();
+                        if self.is_punct("::") {
+                            self.bump();
+                            self.expect_punct("<")?;
+                            while !self.is_punct(">") && !self.is_punct(">>") {
+                                generics.push(self.ty()?);
+                                if !self.eat_punct(",") {
+                                    break;
+                                }
+                            }
+                            self.expect_gt()?;
+                        }
+                        if self.is_punct("(") {
+                            let args = self.call_args()?;
+                            let p = e.pos;
+                            e = self.mk(p, ExprKind::MethodCall { recv: Box::new(e), name, name_pos, generics, args });
+                        } else {
+                            let p = e.pos;
+                            e = self.mk(p, ExprKind::Field(Box::new(e), name));
+                        }
+                    }
+                    _ => return self.err(format!("expected field or method, found {}", self.describe())),
+                }
+            } else if self.is_punct("(") {
+                let args = self.call_args()?;
+                let p = e.pos;
+                e = self.mk(p, ExprKind::Call(Box::new(e), args));
+            } else if self.is_punct("[") {
+                let bpos = self.bump().pos;
+                let idx = self.expr_ns(false)?;
+                self.expect_punct("]")?;
+                let p = e.pos;
+                e = self.mk(p, ExprKind::Index(Box::new(e), Box::new(idx), bpos));
+            } else {
+                break;
+            }
+        }
+        Ok(e)
+    }
+
+    fn call_args(&mut self) -> PResult<Vec<Expr>> {
+        self.expect_punct("(")?;
+        let mut args = Vec::new();
+        while !self.is_punct(")") {
+            args.push(self.expr_ns(false)?);
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct(")")?;
+        Ok(args)
+    }
+
+    fn label(&mut self) -> Option<String> {
+        if let Tok::Lifetime(l) = self.peek().clone() {
+            if self.is_punct_at(1, ":") {
+                self.bump();
+                self.bump();
+                return Some(l);
+            }
+        }
+        None
+    }
+
+    fn cond(&mut self) -> PResult<Expr> {
+        if self.is_kw("let") {
+            let pos = self.bump().pos;
+            let pat = self.pattern()?;
+            self.expect_punct("=")?;
+            let save = self.no_struct;
+            self.no_struct = true;
+            let e = self.bin_expr_no_lazy()?;
+            self.no_struct = save;
+            if self.is_punct("&&") {
+                return Err(Diag::new("H010", "let chains are not supported", self.pos()));
+            }
+            return Ok(self.mk(pos, ExprKind::Let(pat, Box::new(e))));
+        }
+        self.expr_ns(true)
+    }
+
+    /// scrutinee of `if let`: binary expression excluding `&&`/`||`
+    fn bin_expr_no_lazy(&mut self) -> PResult<Expr> {
+        let lhs = self.cast_expr()?;
+        self.binary_rest(lhs, 3)
+    }
+
+    fn primary(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Int(v, s) => {
+                self.bump();
+                Ok(self.mk(pos, ExprKind::Lit(Lit::Int(v, s))))
+            }
+            Tok::Float(v, s) => {
+                self.bump();
+                Ok(self.mk(pos, ExprKind::Lit(Lit::Float(v, s))))
+            }
+            Tok::Str(s) => {
+                self.bump();
+                Ok(self.mk(pos, ExprKind::Lit(Lit::Str(s))))
+            }
+            Tok::Char(c) => {
+                self.bump();
+                Ok(self.mk(pos, ExprKind::Lit(Lit::Char(c))))
+            }
+            Tok::Byte(b) => {
+                self.bump();
+                Ok(self.mk(pos, ExprKind::Lit(Lit::Byte(b))))
+            }
+            Tok::Lifetime(_) => {
+                let label = self.label();
+                if self.is_kw("loop") || self.is_kw("while") || self.is_kw("for") {
+                    self.loop_expr(label)
+                } else if self.is_punct("{") {
+                    Err(Diag::new("H010", "labeled blocks are not supported in v0", pos))
+                } else {
+                    self.err("expected loop after label")
+                }
+            }
+            Tok::Punct("(") => {
+                self.bump();
+                let mut es = Vec::new();
+                let mut trailing = false;
+                while !self.is_punct(")") {
+                    es.push(self.expr_ns(false)?);
+                    trailing = false;
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                    trailing = true;
+                }
+                self.expect_punct(")")?;
+                if es.len() == 1 && !trailing {
+                    let mut e = es.pop().unwrap();
+                    // keep inner expr; parenthesised
+                    e.pos = e.pos;
+                    return Ok(e);
+                }
+                Ok(self.mk(pos, ExprKind::Tuple(es)))
+            }
+            Tok::Punct("[") => {
+                self.bump();
+                if self.eat_punct("]") {
+                    return Ok(self.mk(pos, ExprKind::Array(vec![])));
+                }
+                let first = self.expr_ns(false)?;
+                if self.eat_punct(";") {
+                    let n = self.expr_ns(false)?;
+                    self.expect_punct("]")?;
+                    return Ok(self.mk(pos, ExprKind::ArrayRepeat(Box::new(first), Box::new(n))));
+                }
+                let mut es = vec![first];
+                while self.eat_punct(",") {
+                    if self.is_punct("]") {
+                        break;
+                    }
+                    es.push(self.expr_ns(false)?);
+                }
+                self.expect_punct("]")?;
+                Ok(self.mk(pos, ExprKind::Array(es)))
+            }
+            Tok::Punct("{") => {
+                let b = self.block_ns()?;
+                Ok(self.mk(pos, ExprKind::Block(b)))
+            }
+            Tok::Ident(k) => match k.as_str() {
+                "true" | "false" => {
+                    self.bump();
+                    Ok(self.mk(pos, ExprKind::Lit(Lit::Bool(k == "true"))))
+                }
+                "if" => self.if_expr(),
+                "match" => {
+                    self.bump();
+                    let scrut = self.expr_ns(true)?;
+                    self.expect_punct("{")?;
+                    let mut arms = Vec::new();
+                    while !self.is_punct("}") {
+                        let apos = self.pos();
+                        let pat = self.pattern()?;
+                        let guard = if self.eat_kw("if") { Some(self.expr_ns(false)?) } else { None };
+                        self.expect_punct("=>")?;
+                        let body_block_like = self.is_punct("{");
+                        let body = if body_block_like {
+                            let bp = self.pos();
+                            let b = self.block_ns()?;
+                            let e = self.mk(bp, ExprKind::Block(b));
+                            if self.is_punct(".") || self.is_punct("?") {
+                                let e = self.postfix(e)?;
+                                self.binary_rest(e, 1)?
+                            } else {
+                                e
+                            }
+                        } else {
+                            self.expr_ns(false)?
+                        };
+                        arms.push(Arm { pat, guard, body, pos: apos });
+                        if self.eat_punct(",") {
+                            continue;
+                        }
+                        if !body_block_like && !self.is_punct("}") {
+                            return self.err(format!("expected `,` after match arm, found {}", self.describe()));
+                        }
+                    }
+                    self.expect_punct("}")?;
+                    Ok(self.mk(pos, ExprKind::Match(Box::new(scrut), arms)))
+                }
+                "loop" | "while" | "for" => self.loop_expr(None),
+                "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
+                "async" => Err(Diag::new("H010", "`async` is not supported in v0", pos)),
+                _ => {
+                    if KEYWORDS.contains(&k.as_str()) && k != "self" && k != "Self" && k != "crate" && k != "super" {
+                        return self.err(format!("expected expression, found keyword `{}`", k));
+                    }
+                    let path = self.path(true)?;
+                    if self.is_punct("!") && path.segs.len() == 1 && !self.is_punct_at(1, "=") {
+                        self.bump();
+                        return self.macro_call(path.segs[0].name.clone(), pos);
+                    }
+                    if self.is_punct("{") && !self.no_struct && self.looks_like_struct_lit(&path) {
+                        return self.struct_lit(path);
+                    }
+                    Ok(self.mk(pos, ExprKind::Path(path)))
+                }
+            },
+            _ => self.err(format!("expected expression, found {}", self.describe())),
+        }
+    }
+
+    fn looks_like_struct_lit(&self, path: &Path) -> bool {
+        // `Name {` followed by `}` / `ident :` / `ident ,` / `ident }` / `..`
+        let first_upper = path.last().chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+        if !first_upper {
+            return false;
+        }
+        match self.peek_at(1) {
+            Tok::Punct("}") => true,
+            Tok::Punct("..") => true,
+            Tok::Ident(_) => matches!(self.peek_at(2), Tok::Punct(":") | Tok::Punct(",") | Tok::Punct("}")),
+            _ => false,
+        }
+    }
+
+    fn block_ns(&mut self) -> PResult<Block> {
+        let save = self.no_struct;
+        self.no_struct = false;
+        let b = self.block();
+        self.no_struct = save;
+        b
+    }
+
+    fn struct_lit(&mut self, path: Path) -> PResult<Expr> {
+        let pos = path.pos;
+        self.expect_punct("{")?;
+        let mut fields = Vec::new();
+        let mut base = None;
+        while !self.is_punct("}") {
+            if self.eat_punct("..") {
+                base = Some(Box::new(self.expr_ns(false)?));
+                break;
+            }
+            let (name, fpos) = self.ident()?;
+            let value = if self.eat_punct(":") {
+                self.expr_ns(false)?
+            } else {
+                let p = Path { segs: vec![PathSeg { name: name.clone(), generics: vec![], pos: fpos }], pos: fpos };
+                self.mk(fpos, ExprKind::Path(p))
+            };
+            fields.push((name, value, fpos));
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_punct("}")?;
+        Ok(self.mk(pos, ExprKind::Struct { path, fields, base }))
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let pos = self.expect_kw("if")?;
+        let cond = self.cond()?;
+        let then = self.block_ns()?;
+        let els = if self.eat_kw("else") {
+            if self.is_kw("if") {
+                Some(Box::new(self.if_expr()?))
+            } else {
+                let bp = self.pos();
+                let b = self.block_ns()?;
+                Some(Box::new(self.mk(bp, ExprKind::Block(b))))
+            }
+        } else {
+            None
+        };
+        Ok(self.mk(pos, ExprKind::If(Box::new(cond), then, els)))
+    }
+
+    fn loop_expr(&mut self, label: Option<String>) -> PResult<Expr> {
+        let pos = self.pos();
+        if self.eat_kw("loop") {
+            let b = self.block_ns()?;
+            return Ok(self.mk(pos, ExprKind::Loop(b, label)));
+        }
+        if self.eat_kw("while") {
+            let c = self.cond()?;
+            let b = self.block_ns()?;
+            return Ok(self.mk(pos, ExprKind::While(Box::new(c), b, label)));
+        }
+        self.expect_kw("for")?;
+        let pat = self.pattern()?;
+        self.expect_kw("in")?;
+        let it = self.expr_ns(true)?;
+        let b = self.block_ns()?;
+        Ok(self.mk(pos, ExprKind::For(pat, Box::new(it), b, label)))
+    }
+
+    // ---------------------------------------------------------------- macros
+
+    fn macro_call(&mut self, name: String, pos: Pos) -> PResult<Expr> {
+        let close = match self.peek() {
+            Tok::Punct("(") => ")",
+            Tok::Punct("[") => "]",
+            Tok::Punct("{") => "}",
+            _ => return self.err("expected macro delimiter"),
+        };
+        self.bump();
+        let save = self.no_struct;
+        self.no_struct = false;
+        let r = self.macro_body(&name, close, pos);
+        self.no_struct = save;
+        let m = r?;
+        self.expect_punct(close)?;
+        Ok(self.mk(pos, ExprKind::Macro(m)))
+    }
+
+    fn macro_body(&mut self, name: &str, close: &str, pos: Pos) -> PResult<MacroCall> {
+        match name {
+            "println" | "print" | "eprintln" | "eprint" | "format" | "panic" | "unreachable" | "todo" | "unimplemented" => {
+                let fmt = if self.is_punct(close) { None } else { Some(self.format_args(close)?) };
+                if fmt.is_none() && matches!(name, "print" | "eprint" | "format") {
+                    return Err(Diag::new("H001", format!("`{}!` requires a format string", name), pos));
+                }
+                Ok(MacroCall::Fmt { name: name.to_string(), fmt })
+            }
+            "write" | "writeln" => {
+                let target = self.expr()?;
+                let fmt = if self.eat_punct(",") && !self.is_punct(close) { Some(self.format_args(close)?) } else { None };
+                if fmt.is_none() && name == "write" {
+                    return Err(Diag::new("H001", "`write!` requires a format string", pos));
+                }
+                Ok(MacroCall::Write { target: Box::new(target), newline: name == "writeln", fmt })
+            }
+            "vec" => {
+                if self.is_punct(close) {
+                    return Ok(MacroCall::Vec(vec![]));
+                }
+                let first = self.expr()?;
+                if self.eat_punct(";") {
+                    let n = self.expr()?;
+                    return Ok(MacroCall::VecRepeat(Box::new(first), Box::new(n)));
+                }
+                let mut es = vec![first];
+                while self.eat_punct(",") {
+                    if self.is_punct(close) {
+                        break;
+                    }
+                    es.push(self.expr()?);
+                }
+                Ok(MacroCall::Vec(es))
+            }
+            "assert" | "debug_assert" => {
+                let start = self.i;
+                let cond = self.expr()?;
+                let text = self.tokens_text(start, self.i);
+                let fmt = if self.eat_punct(",") && !self.is_punct(close) { Some(self.format_args(close)?) } else { None };
+                Ok(MacroCall::Assert { cond: Box::new(cond), text, fmt })
+            }
+            "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => {
+                let left = self.expr()?;
+                self.expect_punct(",")?;
+                let right = self.expr()?;
+                let fmt = if self.eat_punct(",") && !self.is_punct(close) { Some(self.format_args(close)?) } else { None };
+                Ok(MacroCall::AssertCmp { eq: name.ends_with("eq"), left: Box::new(left), right: Box::new(right), fmt })
+            }
+            "matches" => {
+                let e = self.expr()?;
+                self.expect_punct(",")?;
+                let p = self.pattern()?;
+                let g = if self.eat_kw("if") { Some(Box::new(self.expr()?)) } else { None };
+                self.eat_punct(",");
+                Ok(MacroCall::Matches(Box::new(e), p, g))
+            }
+            _ => Err(Diag::new("H010", format!("macro `{}!` is not supported in v0", name), pos)),
+        }
+    }
+
+    /// Reconstruct source text of tokens (for assert! messages), rustc-style spacing.
+    fn tokens_text(&self, a: usize, b: usize) -> String {
+        let mut s = String::new();
+        let mut prev: Option<&Token> = None;
+        for t in &self.toks[a..b] {
+            if let Some(p) = prev {
+                let p_end_same_line = p.pos.line == t.pos.line;
+                let p_len = tok_len(&p.tok);
+                if !p_end_same_line || p.pos.col + p_len < t.pos.col {
+                    s.push(' ');
+                }
+            }
+            s.push_str(&tok_text(&t.tok));
+            prev = Some(t);
+        }
+        s
+    }
+
+    fn format_args(&mut self, close: &str) -> PResult<FormatArgs> {
+        let pos = self.pos();
+        let fmt = match self.peek().clone() {
+            Tok::Str(s) => {
+                self.bump();
+                s
+            }
+            _ => return self.err("format argument must be a string literal"),
+        };
+        let mut args: Vec<Expr> = Vec::new();
+        let mut names: Vec<Option<String>> = Vec::new();
+        while self.eat_punct(",") {
+            if self.is_punct(close) {
+                break;
+            }
+            if matches!(self.peek(), Tok::Ident(_)) && self.is_punct_at(1, "=") && !self.is_punct_at(1, "==") {
+                let (n, _) = self.ident()?;
+                self.bump();
+                args.push(self.expr()?);
+                names.push(Some(n));
+            } else {
+                args.push(self.expr()?);
+                names.push(None);
+            }
+        }
+        let pieces = self.parse_fmt_string(&fmt, pos, &mut args, &mut names)?;
+        Ok(FormatArgs { pieces, args, pos })
+    }
+
+    fn parse_fmt_string(&mut self, fmt: &str, pos: Pos, args: &mut Vec<Expr>, names: &mut Vec<Option<String>>) -> PResult<Vec<Piece>> {
+        let cs: Vec<char> = fmt.chars().collect();
+        let mut pieces = Vec::new();
+        let mut lit = String::new();
+        let mut i = 0;
+        let mut next_pos_arg = 0usize;
+        let explicit = names.len();
+        let mut used = vec![false; explicit];
+        let err = |m: &str| Diag::new("H001", format!("invalid format string: {}", m), pos);
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '{' {
+                if i + 1 < cs.len() && cs[i + 1] == '{' {
+                    lit.push('{');
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                let mut arg_s = String::new();
+                while i < cs.len() && cs[i] != ':' && cs[i] != '}' {
+                    arg_s.push(cs[i]);
+                    i += 1;
+                }
+                let arg_s = arg_s.trim().to_string();
+                let mut spec = FmtSpec { fill: ' ', align: None, plus: false, alt: false, zero: false, width: None, prec: None, kind: FmtKind::Display };
+                let mut star_prec = false;
+                if i < cs.len() && cs[i] == ':' {
+                    i += 1;
+                    let mut sp = String::new();
+                    while i < cs.len() && cs[i] != '}' {
+                        sp.push(cs[i]);
+                        i += 1;
+                    }
+                    let spc: Vec<char> = sp.chars().collect();
+                    let mut j = 0;
+                    // fill + align
+                    if spc.len() >= 2 && matches!(spc[1], '<' | '>' | '^') {
+                        spec.fill = spc[0];
+                        spec.align = Some(align_of(spc[1]));
+                        j = 2;
+                    } else if !spc.is_empty() && matches!(spc[0], '<' | '>' | '^') {
+                        spec.align = Some(align_of(spc[0]));
+                        j = 1;
+                    }
+                    if j < spc.len() && spc[j] == '+' {
+                        spec.plus = true;
+                        j += 1;
+                    } else if j < spc.len() && spc[j] == '-' {
+                        j += 1;
+                    }
+                    if j < spc.len() && spc[j] == '#' {
+                        spec.alt = true;
+                        j += 1;
+                    }
+                    if j < spc.len() && spc[j] == '0' && !(j + 1 < spc.len() && spc[j + 1] == '$') {
+                        spec.zero = true;
+                        j += 1;
+                    }
+                    // width
+                    let mut w = String::new();
+                    while j < spc.len() && (spc[j].is_alphanumeric() || spc[j] == '_') {
+                        w.push(spc[j]);
+                        j += 1;
+                    }
+                    if j < spc.len() && spc[j] == '$' {
+                        j += 1;
+                        spec.width = Some(Count::Arg(self.fmt_arg_ref(&w, args, names, &mut used, pos)?));
+                    } else if !w.is_empty() {
+                        if w.chars().all(|c| c.is_ascii_digit()) {
+                            spec.width = Some(Count::Lit(w.parse().map_err(|_| err("bad width"))?));
+                        } else {
+                            // it was the type (e.g. `x`, `?`), rewind
+                            j -= w.chars().count();
+                        }
+                    }
+                    if j < spc.len() && spc[j] == '.' {
+                        j += 1;
+                        if j < spc.len() && spc[j] == '*' {
+                            j += 1;
+                            star_prec = true;
+                        } else {
+                            let mut p = String::new();
+                            while j < spc.len() && (spc[j].is_alphanumeric() || spc[j] == '_') {
+                                p.push(spc[j]);
+                                j += 1;
+                            }
+                            if j < spc.len() && spc[j] == '$' {
+                                j += 1;
+                                spec.prec = Some(Count::Arg(self.fmt_arg_ref(&p, args, names, &mut used, pos)?));
+                            } else {
+                                spec.prec = Some(Count::Lit(p.parse().map_err(|_| err("bad precision"))?));
+                            }
+                        }
+                    }
+                    let rest: String = spc[j..].iter().collect();
+                    spec.kind = match rest.as_str() {
+                        "" => FmtKind::Display,
+                        "?" => FmtKind::Debug,
+                        "x" => FmtKind::LowerHex,
+                        "X" => FmtKind::UpperHex,
+                        "o" => FmtKind::Octal,
+                        "b" => FmtKind::Binary,
+                        "e" => FmtKind::LowerExp,
+                        "E" => FmtKind::UpperExp,
+                        "x?" | "X?" => FmtKind::Debug,
+                        _ => return Err(err(&format!("unknown format trait `{}`", rest))),
+                    };
+                }
+                if i >= cs.len() {
+                    return Err(err("expected `}`"));
+                }
+                i += 1; // '}'
+                if star_prec {
+                    if next_pos_arg >= explicit {
+                        return Err(err("missing argument for `.*`"));
+                    }
+                    used[next_pos_arg] = true;
+                    spec.prec = Some(Count::Arg(next_pos_arg));
+                    next_pos_arg += 1;
+                }
+                let idx = if arg_s.is_empty() {
+                    let k = next_pos_arg;
+                    next_pos_arg += 1;
+                    if k >= explicit {
+                        return Err(err(&format!("{} positional arguments in format string, but there are fewer arguments", k + 1)));
+                    }
+                    used[k] = true;
+                    k
+                } else {
+                    self.fmt_arg_ref(&arg_s, args, names, &mut used, pos)?
+                };
+                if !lit.is_empty() {
+                    pieces.push(Piece::Lit(std::mem::take(&mut lit)));
+                }
+                pieces.push(Piece::Arg(idx, spec));
+            } else if c == '}' {
+                if i + 1 < cs.len() && cs[i + 1] == '}' {
+                    lit.push('}');
+                    i += 2;
+                    continue;
+                }
+                return Err(err("unmatched `}` found"));
+            } else {
+                lit.push(c);
+                i += 1;
+            }
+        }
+        if !lit.is_empty() {
+            pieces.push(Piece::Lit(lit));
+        }
+        if let Some(k) = used.iter().position(|u| !u) {
+            return Err(Diag::new("H001", if names[k].is_some() { "named argument never used" } else { "argument never used" }, args[k].pos));
+        }
+        Ok(pieces)
+    }
+
+    fn fmt_arg_ref(&mut self, s: &str, args: &mut Vec<Expr>, names: &mut Vec<Option<String>>, used: &mut Vec<bool>, pos: Pos) -> PResult<usize> {
+        if let Ok(n) = s.parse::<usize>() {
+            if n >= used.len() {
+                return Err(Diag::new("H001", format!("invalid reference to positional argument {}", n), pos));
+            }
+            used[n] = true;
+            return Ok(n);
+        }
+        if let Some(k) = names.iter().position(|x| x.as_deref() == Some(s)) {
+            if k < used.len() {
+                used[k] = true;
+            }
+            return Ok(k);
+        }
+        if s.is_empty() || !(s.chars().next().unwrap().is_alphabetic() || s.starts_with('_')) {
+            return Err(Diag::new("H001", format!("invalid format argument `{}`", s), pos));
+        }
+        // implicit capture
+        let path = Path { segs: vec![PathSeg { name: s.to_string(), generics: vec![], pos }], pos };
+        let e = self.mk(pos, ExprKind::Path(path));
+        args.push(e);
+        names.push(Some(s.to_string()));
+        Ok(args.len() - 1)
+    }
+
+    // ---------------------------------------------------------------- patterns
+
+    pub fn pattern(&mut self) -> PResult<Pat> {
+        let pos = self.pos();
+        self.eat_punct("|");
+        let first = self.pattern_no_alt()?;
+        if self.is_punct("|") {
+            let mut alts = vec![first];
+            while self.eat_punct("|") {
+                alts.push(self.pattern_no_alt()?);
+            }
+            return Ok(Pat { id: self.id(), pos, kind: PatKind::Or(alts) });
+        }
+        Ok(first)
+    }
+
+    fn mkp(&mut self, pos: Pos, kind: PatKind) -> Pat {
+        Pat { id: self.id(), pos, kind }
+    }
+
+    fn lit_pat_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        let neg = self.eat_punct("-");
+        let e = match self.peek().clone() {
+            Tok::Int(v, s) => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Int(v, s)))
+            }
+            Tok::Float(v, s) => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Float(v, s)))
+            }
+            Tok::Char(c) => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Char(c)))
+            }
+            Tok::Byte(c) => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Byte(c)))
+            }
+            Tok::Str(s) => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Str(s)))
+            }
+            Tok::Ident(k) if k == "true" || k == "false" => {
+                self.bump();
+                self.mk(pos, ExprKind::Lit(Lit::Bool(k == "true")))
+            }
+            Tok::Ident(_) => {
+                let p = self.path(true)?;
+                self.mk(pos, ExprKind::Path(p))
+            }
+            _ => return self.err(format!("expected pattern, found {}", self.describe())),
+        };
+        if neg {
+            Ok(self.mk(pos, ExprKind::Unary(UnOp::Neg, Box::new(e))))
+        } else {
+            Ok(e)
+        }
+    }
+
+    fn pattern_no_alt(&mut self) -> PResult<Pat> {
+        let pos = self.pos();
+        match self.peek().clone() {
+            Tok::Punct("..") => {
+                self.bump();
+                Ok(self.mkp(pos, PatKind::Rest))
+            }
+            Tok::Punct("&") | Tok::Punct("&&") => {
+                let double = self.is_punct("&&");
+                self.bump();
+                let m = self.eat_kw("mut");
+                let inner = self.pattern_no_alt()?;
+                let p = self.mkp(pos, PatKind::Ref(Box::new(inner), m));
+                if double {
+                    return Ok(self.mkp(pos, PatKind::Ref(Box::new(p), false)));
+                }
+                Ok(p)
+            }
+            Tok::Punct("(") => {
+                self.bump();
+                let mut ps = Vec::new();
+                let mut trailing = false;
+                while !self.is_punct(")") {
+                    ps.push(self.pattern()?);
+                    trailing = false;
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                    trailing = true;
+                }
+                self.expect_punct(")")?;
+                if ps.len() == 1 && !trailing {
+                    return Ok(ps.pop().unwrap());
+                }
+                Ok(self.mkp(pos, PatKind::Tuple(ps)))
+            }
+            Tok::Punct("[") => {
+                self.bump();
+                let mut ps = Vec::new();
+                while !self.is_punct("]") {
+                    ps.push(self.pattern()?);
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct("]")?;
+                Ok(self.mkp(pos, PatKind::Slice(ps)))
+            }
+            Tok::Ident(k) if k == "_" => {
+                self.bump();
+                Ok(self.mkp(pos, PatKind::Wild))
+            }
+            Tok::Ident(k) if k == "ref" || k == "mut" => {
+                let mut by_ref = ByRef::No;
+                let mut mutable = false;
+                if self.eat_kw("ref") {
+                    by_ref = ByRef::Ref;
+                    if self.eat_kw("mut") {
+                        by_ref = ByRef::RefMut;
+                    }
+                } else {
+                    self.bump();
+                    mutable = true;
+                }
+                let (name, npos) = self.ident()?;
+                let sub = if self.eat_punct("@") { Some(Box::new(self.pattern_no_alt()?)) } else { None };
+                Ok(self.mkp(npos, PatKind::Ident { name, mutable, by_ref, sub }))
+            }
+            Tok::Ident(k) if !KEYWORDS.contains(&k.as_str()) || k == "Self" || k == "crate" || k == "self" => {
+                // path or binding
+                let single = !self.is_punct_at(1, "::") && !self.is_punct_at(1, "(") && !self.is_punct_at(1, "{") && !self.is_punct_at(1, "..=") && !self.is_punct_at(1, "...") && !self.is_punct_at(1, "..");
+                if single {
+                    self.bump();
+                    if self.eat_punct("@") {
+                        let sub = self.pattern_no_alt()?;
+                        return Ok(self.mkp(pos, PatKind::Ident { name: k, mutable: false, by_ref: ByRef::No, sub: Some(Box::new(sub)) }));
+                    }
+                    return Ok(self.mkp(pos, PatKind::Ident { name: k, mutable: false, by_ref: ByRef::No, sub: None }));
+                }
+                if self.is_punct_at(1, "..=") || self.is_punct_at(1, "...") || (self.is_punct_at(1, "..") && !self.is_punct_at(1, "::")) {
+                    return self.range_pat(pos);
+                }
+                let path = self.path(true)?;
+                if self.is_punct("..=") || self.is_punct("...") {
+                    let lo = self.mk(pos, ExprKind::Path(path));
+                    self.bump();
+                    let hi = self.lit_pat_expr()?;
+                    return Ok(self.mkp(pos, PatKind::Range(Some(Box::new(lo)), Some(Box::new(hi)), true)));
+                }
+                if self.eat_punct("(") {
+                    let mut ps = Vec::new();
+                    while !self.is_punct(")") {
+                        ps.push(self.pattern()?);
+                        if !self.eat_punct(",") {
+                            break;
+                        }
+                    }
+                    self.expect_punct(")")?;
+                    return Ok(self.mkp(pos, PatKind::TupleStruct(path, ps)));
+                }
+                if self.eat_punct("{") {
+                    let mut fs = Vec::new();
+                    let mut rest = false;
+                    while !self.is_punct("}") {
+                        if self.eat_punct("..") {
+                            rest = true;
+                            break;
+                        }
+                        let fpos = self.pos();
+                        let mut by_ref = ByRef::No;
+                        let mut mutable = false;
+                        if self.eat_kw("ref") {
+                            by_ref = if self.eat_kw("mut") { ByRef::RefMut } else { ByRef::Ref };
+                        } else if self.eat_kw("mut") {
+                            mutable = true;
+                        }
+                        let (fname, _) = self.ident()?;
+                        let p = if by_ref == ByRef::No && !mutable && self.eat_punct(":") {
+                            self.pattern()?
+                        } else {
+                            self.mkp(fpos, PatKind::Ident { name: fname.clone(), mutable, by_ref, sub: None })
+                        };
+                        fs.push((fname, p));
+                        if !self.eat_punct(",") {
+                            break;
+                        }
+                    }
+                    self.expect_punct("}")?;
+                    return Ok(self.mkp(pos, PatKind::Struct(path, fs, rest)));
+                }
+                Ok(self.mkp(pos, PatKind::Path(path)))
+            }
+            _ => self.range_pat(pos),
+        }
+    }
+
+    fn range_pat(&mut self, pos: Pos) -> PResult<Pat> {
+        let lo = self.lit_pat_expr()?;
+        if self.is_punct("..=") || self.is_punct("...") {
+            self.bump();
+            let hi = self.lit_pat_expr()?;
+            return Ok(self.mkp(pos, PatKind::Range(Some(Box::new(lo)), Some(Box::new(hi)), true)));
+        }
+        if self.is_punct("..") {
+            self.bump();
+            if matches!(self.peek(), Tok::Int(..) | Tok::Char(_) | Tok::Float(..)) || self.is_punct("-") {
+                let hi = self.lit_pat_expr()?;
+                return Ok(self.mkp(pos, PatKind::Range(Some(Box::new(lo)), Some(Box::new(hi)), false)));
+            }
+            return Ok(self.mkp(pos, PatKind::Range(Some(Box::new(lo)), None, false)));
+        }
+        Ok(self.mkp(pos, PatKind::Lit(Box::new(lo))))
+    }
+}
+
+fn align_of(c: char) -> Align {
+    match c {
+        '<' => Align::Left,
+        '>' => Align::Right,
+        _ => Align::Center,
+    }
+}
+
+fn tok_text(t: &Tok) -> String {
+    match t {
+        Tok::Ident(s) => s.clone(),
+        Tok::Lifetime(s) => format!("'{}", s),
+        Tok::Int(v, s) => format!("{}{}", v, s.clone().unwrap_or_default()),
+        Tok::Float(v, s) => format!("{:?}{}", v, s.clone().unwrap_or_default()),
+        Tok::Str(s) => format!("{:?}", s),
+        Tok::Char(c) => format!("{:?}", c),
+        Tok::Byte(b) => format!("b{:?}", *b as char),
+        Tok::Punct(p) => p.to_string(),
+        Tok::Eof => String::new(),
+    }
+}
+
+fn tok_len(t: &Tok) -> u32 {
+    tok_text(t).chars().count() as u32
+}
