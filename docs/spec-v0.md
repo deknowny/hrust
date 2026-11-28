@@ -194,8 +194,14 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
   built-in iterator machinery is needed (`for`, adapters, `impl Iterator`
   returns, `I: Iterator` parameters) is wrapped into a built-in iterator that
   calls the type's `next`.
-- Coherence is not checked beyond duplicate impls of the same trait for the
-  same type (H011); the first matching impl wins.
+- **Coherence** (rustc's E0119, reported as H011 for every conflicting impl):
+  two impls of one trait overlap when their headers (self type and trait
+  arguments, an omitted `Rhs` being `Self`) unify and the bounds of both may
+  hold for the unified types. A bound is ruled out only as rustc does it: a
+  program trait with no matching impl, or a std trait on a program type that
+  lacks it; a std type may gain a std impl upstream (`impl<T: Display> Tr for T`
+  conflicts with `impl Tr for Vec<i32>`). With overlap rejected, the matching
+  impl is unique. The orphan rule is not checked.
 
 ### 3.2 Borrow checker
 

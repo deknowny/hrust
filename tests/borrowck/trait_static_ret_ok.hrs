@@ -1,0 +1,29 @@
+// rustc: ok
+// A trait method on a generic or `dyn` receiver: the result's lifetime comes
+// from the trait's declaration (`'static` here), so it does not borrow `k`.
+trait Kind {
+    fn kind(&self) -> &'static str;
+    fn label<'a>(&self, s: &'a str) -> &'a str;
+}
+struct A;
+impl Kind for A {
+    fn kind(&self) -> &'static str {
+        "a"
+    }
+    fn label<'a>(&self, s: &'a str) -> &'a str {
+        s
+    }
+}
+fn kind_of<K: Kind>(k: K) -> &'static str {
+    k.kind()
+}
+fn label_of<'s, K: Kind>(k: K, s: &'s str) -> &'s str {
+    k.label(s)
+}
+fn dyn_kind(k: Box<dyn Kind>) -> &'static str {
+    k.kind()
+}
+fn main() {
+    let s = String::from("x");
+    println!("{} {} {}", kind_of(A), label_of(A, &s), dyn_kind(Box::new(A)));
+}

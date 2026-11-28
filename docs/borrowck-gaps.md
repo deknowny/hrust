@@ -36,8 +36,16 @@ program of `tests/programs`. This file lists where it is known to differ.
 
 ## Other differences
 
-- **Coherence**: overlapping trait impls (E0119) are rejected only when the
-  self types are identical; otherwise the first matching impl wins.
+- **Coherence** (E0119, spec §3.1): overlap is checked by unifying impl
+  headers, as rustc does. Bounds with generic trait arguments
+  (`T: Conv<i32>`) are compared by trait only, and a std-trait bound on a
+  type with parameters (`Vec<U>: Display`) is assumed to possibly hold, so
+  hrust may report a conflict rustc does not (stricter). The orphan rule
+  (E0117) is not checked (more lenient).
+- **`impl Tr for &X` next to `impl Tr for X`** is accepted as by rustc, but a
+  call resolves to the `X` impl whenever `Self` is only known as `&X` at an
+  instance or through `Tr::f(&r)`, where rustc picks the `&X` impl (the
+  compiler sees types with references stripped).
 - **Drop order of pattern `let` bindings** (`let (tx, rx) = channel();`): MIR
   ends the bindings' storage at the end of the scope, while the compiler
   releases the destructured temporary. The cross-check
