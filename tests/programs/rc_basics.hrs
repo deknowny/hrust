@@ -1,0 +1,58 @@
+use std::rc::Rc;
+
+#[derive(Debug)]
+enum List {
+    Cons(i32, Rc<List>),
+    Nil,
+}
+
+use List::{Cons, Nil};
+
+fn sum(l: &List) -> i32 {
+    match l {
+        Cons(v, rest) => v + sum(rest),
+        Nil => 0,
+    }
+}
+
+#[derive(Debug)]
+struct Config {
+    name: String,
+    level: u8,
+}
+
+fn describe(c: Rc<Config>) -> String {
+    format!("{}:{} (refs {})", c.name, c.level, Rc::strong_count(&c))
+}
+
+fn main() {
+    let a = Rc::new(Cons(5, Rc::new(Cons(10, Rc::new(Nil)))));
+    println!("count after creating a = {}", Rc::strong_count(&a));
+    let b = Cons(3, Rc::clone(&a));
+    println!("count after creating b = {}", Rc::strong_count(&a));
+    {
+        let c = Cons(4, Rc::clone(&a));
+        println!("count after creating c = {}", Rc::strong_count(&a));
+        println!("sum c = {}", sum(&c));
+    }
+    println!("count after c goes out of scope = {}", Rc::strong_count(&a));
+    println!("sum b = {} {:?}", sum(&b), b);
+
+    let cfg = Rc::new(Config { name: "main".to_string(), level: 3 });
+    let other = cfg.clone();
+    println!("{}", describe(Rc::clone(&cfg)));
+    println!("{} {} {}", other.name.len(), cfg.level + 1, Rc::ptr_eq(&cfg, &other));
+    drop(other);
+    println!("after drop: {}", Rc::strong_count(&cfg));
+    let s = Rc::new(String::from("shared"));
+    let t = Rc::clone(&s);
+    println!("{} {} {}", s.to_uppercase(), t.len(), *s == *t);
+    let v: Vec<Rc<String>> = (0..3).map(|_| Rc::clone(&s)).collect();
+    println!("{} {}", v.len(), Rc::strong_count(&s));
+    drop(v);
+    println!("{}", Rc::strong_count(&s));
+    match Rc::try_unwrap(t) {
+        Ok(x) => println!("unwrapped {}", x),
+        Err(rc) => println!("still shared {}", Rc::strong_count(&rc)),
+    }
+}

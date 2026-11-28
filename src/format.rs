@@ -233,6 +233,9 @@ impl<'p> Vm<'p> {
 
     fn display(&mut self, v: &Value, t: &Ty, spec: &Spec) -> VResult<String> {
         let v = self.deref(v)?;
+        if let Ty::App(Con::Rc, a) = t {
+            return self.display(&v, &a[0], spec);
+        }
         Ok(match (&v, t) {
             (Value::Int(x), Ty::Int(it)) => fmt_int(*x, *it, spec),
             (Value::Float(x), Ty::Float(ft)) => fmt_float(*x, *ft, spec, false),
@@ -266,7 +269,7 @@ impl<'p> Vm<'p> {
                 let prog: &'p crate::bytecode::Program = self.prog;
                 let fid = prog.adts[*a as usize].display.ok_or_else(|| Trap::internal("missing Display impl"))?;
                 let slot = self.push_temp(Value::str(String::new()));
-                let r = Value::Ref(Rc::new(Place { root: slot, path: vec![] }));
+                let r = Value::Ref(Rc::new(Place::stack(slot)));
                 let res = self.call_func(fid, &[v.clone(), r]);
                 let out = self.pop_temp(slot);
                 let res = res?;
@@ -290,6 +293,24 @@ impl<'p> Vm<'p> {
         let v = self.deref(v)?;
         let pretty = spec.alt;
         self.charge(1)?;
+        match t {
+            Ty::App(Con::Rc, a) => return self.debug(&v, &a[0], spec),
+            Ty::App(Con::Weak, _) => return Ok("(Weak)".to_string()),
+            Ty::App(c @ (Con::RefCell | Con::Cell), a) => {
+                let inner = match &v {
+                    Value::Cell(h) => h.v.borrow().clone(),
+                    other => other.clone(),
+                };
+                let name = if *c == Con::RefCell { "RefCell" } else { "Cell" };
+                let s = self.debug(&inner, &a[0], spec)?;
+                return Ok(if pretty {
+                    format!("{} {{\n{},\n}}", name, indent(&format!("value: {}", s)))
+                } else {
+                    format!("{} {{ value: {} }}", name, s)
+                });
+            }
+            _ => {}
+        }
         Ok(match (t, &v) {
             (Ty::Int(it), Value::Int(x)) => fmt_int(*x, *it, spec),
             (Ty::Float(ft), Value::Float(x)) => fmt_float(*x, *ft, spec, spec.prec.is_none()),

@@ -311,6 +311,28 @@ pub struct Closure {
     pub writeback: bool,
 }
 
+/// Shared mutable box: backs `Rc<T>` (with logical strong/weak counts),
+/// `RefCell<T>` and `Cell<T>`.
+#[derive(Debug)]
+pub struct HCell {
+    pub v: RefCell<Value>,
+    pub strong: Cell<usize>,
+    pub weak: Cell<usize>,
+}
+
+impl HCell {
+    pub fn new(v: Value) -> Rc<HCell> {
+        mem_charge(48);
+        Rc::new(HCell { v: RefCell::new(v), strong: Cell::new(1), weak: Cell::new(0) })
+    }
+}
+
+impl Drop for HCell {
+    fn drop(&mut self) {
+        mem_charge(-48);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PathElem {
     Field(u32),
@@ -318,11 +340,33 @@ pub enum PathElem {
     Key(Value),
 }
 
-/// `&mut` reference: an absolute stack slot plus a path inside it.
-#[derive(Clone, Debug, PartialEq)]
+/// `&mut` reference: an absolute stack slot (or, when `cell` is set, the
+/// contents of a shared cell) plus a path inside it.
+#[derive(Clone, Debug)]
 pub struct Place {
     pub root: usize,
     pub path: Vec<PathElem>,
+    pub cell: Option<Rc<HCell>>,
+}
+
+impl Place {
+    pub fn stack(root: usize) -> Place {
+        Place { root, path: vec![], cell: None }
+    }
+    pub fn of_cell(c: Rc<HCell>) -> Place {
+        Place { root: 0, path: vec![], cell: Some(c) }
+    }
+}
+
+impl PartialEq for Place {
+    fn eq(&self, o: &Place) -> bool {
+        let cells = match (&self.cell, &o.cell) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        cells && self.root == o.root && self.path == o.path
+    }
 }
 
 // ------------------------------------------------------------------ values
@@ -350,6 +394,12 @@ pub enum Value {
     Closure(Rc<Closure>),
     Ref(Rc<Place>),
     Iter(Rc<RefCell<IterObj>>),
+    /// `Rc<T>`: reads see through it like a reference
+    Rc(Rc<HCell>),
+    /// `RefCell<T>` / `Cell<T>`
+    Cell(Rc<HCell>),
+    /// `Weak<T>` (None = `Weak::new()`)
+    Weak(Option<Rc<HCell>>),
 }
 
 impl Value {
@@ -411,6 +461,9 @@ impl Value {
             Value::Closure(_) => "closure",
             Value::Ref(_) => "ref",
             Value::Iter(_) => "iter",
+            Value::Rc(_) => "rc",
+            Value::Cell(_) => "cell",
+            Value::Weak(_) => "weak",
         }
     }
     /// Fields of a tuple/struct/enum payload.
@@ -440,6 +493,9 @@ fn rank(v: &Value) -> u8 {
         Value::Closure(_) => 12,
         Value::Ref(_) => 13,
         Value::Iter(_) => 14,
+        Value::Rc(_) => 15,
+        Value::Cell(_) => 16,
+        Value::Weak(_) => 17,
     }
 }
 
@@ -461,6 +517,12 @@ impl PartialEq for Value {
             (Value::Closure(a), Value::Closure(b)) => Rc::ptr_eq(a, b),
             (Value::Ref(a), Value::Ref(b)) => a == b,
             (Value::Iter(a), Value::Iter(b)) => Rc::ptr_eq(a, b),
+            (Value::Rc(a), Value::Rc(b)) | (Value::Cell(a), Value::Cell(b)) => Rc::ptr_eq(a, b) || *a.v.borrow() == *b.v.borrow(),
+            (Value::Weak(a), Value::Weak(b)) => match (a, b) {
+                (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -491,6 +553,7 @@ impl Ord for Value {
             }
             (Value::BMap(a), Value::BMap(b)) => a.m.iter().cmp(b.m.iter()),
             (Value::Map(a), Value::Map(b)) => a.len().cmp(&b.len()),
+            (Value::Rc(a), Value::Rc(b)) | (Value::Cell(a), Value::Cell(b)) => a.v.borrow().cmp(&b.v.borrow()),
             _ => rank(self).cmp(&rank(o)),
         }
     }
@@ -522,6 +585,7 @@ impl Hash for Value {
             }
             Value::Map(m) => m.len().hash(h),
             Value::Func(f) => f.hash(h),
+            Value::Rc(c) | Value::Cell(c) => c.v.borrow().hash(h),
             _ => {}
         }
     }

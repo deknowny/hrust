@@ -1,0 +1,95 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Debug)]
+struct Node {
+    val: i32,
+    next: Option<Rc<RefCell<Node>>>,
+}
+
+struct Queue {
+    head: Option<Rc<RefCell<Node>>>,
+    tail: Option<Rc<RefCell<Node>>>,
+    len: usize,
+}
+
+impl Queue {
+    fn new() -> Self {
+        Queue { head: None, tail: None, len: 0 }
+    }
+
+    fn push(&mut self, val: i32) {
+        let node = Rc::new(RefCell::new(Node { val, next: None }));
+        match self.tail.take() {
+            Some(old) => old.borrow_mut().next = Some(Rc::clone(&node)),
+            None => self.head = Some(Rc::clone(&node)),
+        }
+        self.tail = Some(node);
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<i32> {
+        self.head.take().map(|old| {
+            match old.borrow_mut().next.take() {
+                Some(next) => self.head = Some(next),
+                None => self.tail = None,
+            }
+            self.len -= 1;
+            let v = old.borrow().val;
+            v
+        })
+    }
+
+    fn values(&self) -> Vec<i32> {
+        let mut out = Vec::new();
+        let mut cur = self.head.clone();
+        while let Some(n) = cur {
+            out.push(n.borrow().val);
+            cur = n.borrow().next.clone();
+        }
+        out
+    }
+}
+
+struct Observer {
+    name: String,
+    seen: RefCell<Vec<i32>>,
+}
+
+struct Subject {
+    observers: Vec<Rc<Observer>>,
+}
+
+impl Subject {
+    fn notify(&self, v: i32) {
+        for o in &self.observers {
+            o.seen.borrow_mut().push(v * 10);
+        }
+    }
+}
+
+fn main() {
+    let mut q = Queue::new();
+    for i in 1..=5 {
+        q.push(i);
+    }
+    println!("{:?} len {}", q.values(), q.len);
+    println!("{:?} {:?}", q.pop(), q.pop());
+    q.push(9);
+    println!("{:?} len {}", q.values(), q.len);
+    while let Some(v) = q.pop() {
+        print!("{} ", v);
+    }
+    println!("| empty {}", q.head.is_none() && q.tail.is_none());
+
+    let a = Rc::new(Observer { name: "a".into(), seen: RefCell::new(vec![]) });
+    let b = Rc::new(Observer { name: "b".into(), seen: RefCell::new(vec![]) });
+    let s = Subject { observers: vec![Rc::clone(&a), Rc::clone(&b), Rc::clone(&a)] };
+    s.notify(1);
+    s.notify(2);
+    println!("{} {:?}", a.name, a.seen.borrow());
+    println!("{} {:?}", b.name, b.seen.borrow());
+    println!("{} {}", Rc::strong_count(&a), Rc::strong_count(&b));
+    drop(s);
+    println!("{} {}", Rc::strong_count(&a), Rc::strong_count(&b));
+}

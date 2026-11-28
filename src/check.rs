@@ -138,6 +138,8 @@ pub struct Tables {
     pub res: HashMap<NodeId, Res>,
     pub binds: HashMap<NodeId, LocalId>,
     pub closures: HashMap<NodeId, ClosureInfo>,
+    /// expressions whose value is (or contains) a reference: never owned temporaries
+    pub borrowed: HashSet<NodeId>,
     /// for-loops: item type of the iteration
     pub locals: Vec<LocalInfo>,
 }
@@ -226,6 +228,8 @@ pub struct Checker {
     assoc_sigs: Vec<MethodSig>,
     uninit_locals: HashSet<LocalId>,
     node_pos: HashMap<NodeId, Pos>,
+    deferred_uses: Vec<UseDecl>,
+    deferring_uses: bool,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -291,6 +295,12 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("f32::consts::E", "f32::E"),
     ("f32::consts::TAU", "f32::TAU"),
     ("process", "mod:process"),
+    ("rc", "mod:rc"),
+    ("rc::Rc", "Rc"),
+    ("rc::Weak", "Weak"),
+    ("cell", "mod:cell"),
+    ("cell::RefCell", "RefCell"),
+    ("cell::Cell", "Cell"),
 ];
 
 const PRELUDE: &[&str] = &[
@@ -369,6 +379,8 @@ impl Checker {
             assoc_sigs: vec![],
             uninit_locals: HashSet::new(),
             node_pos: HashMap::new(),
+            deferred_uses: vec![],
+            deferring_uses: false,
         };
         c.sigs = parse_sigs(builtins::METHODS);
         c.assoc_sigs = parse_sigs(builtins::ASSOC);
@@ -427,6 +439,15 @@ impl Checker {
                 _ => return t,
             }
         }
+    }
+
+    /// Resolve and look through `Rc<T>` (auto-deref for fields, indexing, methods).
+    fn strip_rc(&self, t: &Ty) -> Ty {
+        let mut cur = self.resolve(t);
+        while let Ty::App(Con::Rc, a) = &cur {
+            cur = self.resolve(&a[0]);
+        }
+        cur
     }
 
     fn var_kind(&self, t: &Ty) -> Option<VarKind> {
@@ -653,6 +674,11 @@ impl Checker {
                 _ => {}
             }
         }
+        let deferred = std::mem::take(&mut self.deferred_uses);
+        self.deferring_uses = true;
+        for u in &deferred {
+            self.add_use(u)?;
+        }
         for item in &prog.items {
             match item {
                 Item::Const(c) => {
@@ -809,6 +835,12 @@ impl Checker {
                     }
                     continue;
                 }
+                if rest.len() == 1 && self.adts[adt as usize].is_enum && self.adts[adt as usize].variants.is_empty() && !self.deferring_uses
+                {
+                    // variants are not known yet: resolve after the item types
+                    self.deferred_uses.push(u.clone());
+                    continue;
+                }
                 if rest.len() == 1 && self.adts[adt as usize].is_enum {
                     let vn = &rest[0];
                     let idx = self.enum_variant_names(adt).iter().position(|n| n == vn);
@@ -820,8 +852,8 @@ impl Checker {
                     }
                     continue;
                 }
-                if rest.is_empty() || alias.is_none() {
-                    // glob over enum variants: names are only known after pass 2; use declaration order
+                if rest.is_empty() && alias.is_none() && self.adts[adt as usize].variants.is_empty() && !self.deferring_uses {
+                    self.deferred_uses.push(u.clone());
                     continue;
                 }
             }
@@ -1068,6 +1100,16 @@ impl Checker {
                     }
                     "FmtError" => return Ok(Ty::App(Con::FmtError, vec![])),
                     "Ordering" => return Ok(Ty::ordering()),
+                    "Rc" | "Weak" | "RefCell" | "Cell" => {
+                        let c = match n {
+                            "Rc" => Con::Rc,
+                            "Weak" => Con::Weak,
+                            "RefCell" => Con::RefCell,
+                            _ => Con::Cell,
+                        };
+                        let a = self.generic_args(last, 1, Some(env))?;
+                        return Ok(Ty::App(c, a));
+                    }
                     _ => {}
                 }
             }
@@ -1136,6 +1178,10 @@ impl Checker {
             "BTreeMap" => Ty::App(Con::BTreeMap, self.generic_args(last, 2, env)?),
             "BTreeSet" => Ty::App(Con::BTreeSet, self.generic_args(last, 1, env)?),
             "VecDeque" => Ty::App(Con::Deque, self.generic_args(last, 1, env)?),
+            "Rc" | "rc::Rc" => Ty::App(Con::Rc, self.generic_args(last, 1, env)?),
+            "Weak" | "rc::Weak" => Ty::App(Con::Weak, self.generic_args(last, 1, env)?),
+            "RefCell" | "cell::RefCell" => Ty::App(Con::RefCell, self.generic_args(last, 1, env)?),
+            "Cell" | "cell::Cell" => Ty::App(Con::Cell, self.generic_args(last, 1, env)?),
             "Ordering" => Ty::ordering(),
             "ParseIntError" => Ty::App(Con::ParseIntError, vec![]),
             "ParseFloatError" => Ty::App(Con::ParseFloatError, vec![]),
@@ -1821,6 +1867,9 @@ impl Checker {
     pub fn check_expr(&mut self, e: &Expr, expected: Option<&Ty>) -> CResult<Ty> {
         let t = self.check_expr_inner(e, expected)?;
         self.set_ty(e.id, &t, e.pos);
+        if contains_ref(&self.zonk(&t)) {
+            self.t.borrowed.insert(e.id);
+        }
         Ok(t)
     }
 
@@ -1893,6 +1942,7 @@ impl Checker {
                     let t = self.check_expr(x, None)?;
                     match self.resolve_keep_ref(&t) {
                         Ty::Ref(_, inner) => Ok(*inner),
+                        Ty::App(Con::Rc, a) => Ok(a[0].clone()),
                         other => Ok(other),
                     }
                 }
@@ -1949,7 +1999,7 @@ impl Checker {
             }
             ExprKind::Field(x, name) => {
                 let t = self.check_expr(x, None)?;
-                let rt = self.resolve(&t);
+                let rt = self.strip_rc(&t);
                 match rt {
                     Ty::Adt(a) => {
                         let adt = &self.adts[a as usize];
@@ -1972,7 +2022,7 @@ impl Checker {
             }
             ExprKind::TupleField(x, i) => {
                 let t = self.check_expr(x, None)?;
-                match self.resolve(&t) {
+                match self.strip_rc(&t) {
                     Ty::Tuple(ts) => match ts.get(*i) {
                         Some(t) => Ok(t.clone()),
                         None => Err(Diag::new("H002", format!("no field `{}` on type `{}`", i, self.show(&t)), e.pos)),
@@ -1992,7 +2042,7 @@ impl Checker {
             }
             ExprKind::Index(base, idx, _) => {
                 let bt = self.check_expr(base, None)?;
-                let rb = self.resolve(&bt);
+                let rb = self.strip_rc(&bt);
                 let is_range = matches!(idx.kind, ExprKind::Range(..));
                 match rb {
                     Ty::App(Con::Vec, a) | Ty::App(Con::Slice, a) | Ty::App(Con::Deque, a) => {
@@ -2348,6 +2398,11 @@ impl Checker {
                 self.scopes.push(vec![]);
                 for (p, t) in params.iter().zip(pts.iter()) {
                     self.check_pat(&p.pat, t, true)?;
+                    if !matches!(self.resolve_keep_ref(t), Ty::Ref(..))
+                        && p.ty.as_ref().map(|te| !matches!(te, TypeExpr::Ref(..))).unwrap_or(true)
+                    {
+                        self.mark_owned(&p.pat);
+                    }
                 }
                 let saved_loops = std::mem::take(&mut self.loops);
                 let bt = self.check_expr(body, Some(&rt))?;
@@ -2813,6 +2868,15 @@ impl Checker {
         }
         for (a, p) in args.iter().zip(params.iter()) {
             let t = self.check_expr(a, Some(p))?;
+            // deref coercion `&Rc<T>` -> `&T`
+            if !self.can_unify(p, &t) {
+                if let Ty::App(Con::Rc, inner) = self.resolve(&t) {
+                    if self.can_unify(p, &inner[0]) {
+                        self.unify(p, &inner[0], a.pos)?;
+                        continue;
+                    }
+                }
+            }
             self.unify(p, &t, a.pos)?;
             if let Ty::Ref(true, _) = p {
                 if let ExprKind::Ref(true, _) = a.kind {
@@ -3297,6 +3361,14 @@ impl Checker {
             Ty::App(Con::Entry, a) => vec![("entry", two("K", &a[0], "V", &a[1]))],
             Ty::App(Con::Ordering, _) => vec![("ordering", m.clone()), ("any", m)],
             Ty::App(Con::Formatter, _) => vec![("fmt", m)],
+            Ty::App(Con::Rc, a) => {
+                let mut v = vec![("rc", one(&a[0]))];
+                v.extend(self.kinds_for(&a[0]));
+                v
+            }
+            Ty::App(Con::Weak, a) => vec![("weak", one(&a[0])), ("any", m)],
+            Ty::App(Con::RefCell, a) => vec![("refcell", one(&a[0])), ("any", m)],
+            Ty::App(Con::Cell, a) => vec![("cell", one(&a[0])), ("any", m)],
             _ => {
                 m.clear();
                 vec![("any", m)]
@@ -3373,8 +3445,9 @@ impl Checker {
                 ));
             }
         }
-        // user methods
-        if let Ty::Adt(a) = r {
+        // user methods (also through `Rc<T>`)
+        let r_user = if name == "clone" { r.clone() } else { self.strip_rc(&r) };
+        if let Ty::Adt(a) = r_user {
             if let Some(&f) = self.adts[a as usize].methods.get(name) {
                 let fd = self.fns[f as usize].clone();
                 let sk = match fd.self_kind {
@@ -4186,6 +4259,7 @@ impl Checker {
                 }
                 Ty::App(Con::Iter, a) => matches!(a[0], Ty::Char),
                 Ty::Adt(a) => self.adts[*a as usize].display.is_some(),
+                Ty::App(Con::Rc, a) => return self.has_trait(&a[0], tr),
                 Ty::Var(_) => true,
                 _ => false,
             },
@@ -4272,6 +4346,15 @@ pub fn strip_all(t: &Ty) -> Ty {
         Ty::App(c, ts) => Ty::App(*c, ts.iter().map(strip_all).collect()),
         Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(strip_all).collect(), Box::new(strip_all(r))),
         _ => t.clone(),
+    }
+}
+
+pub fn contains_ref(t: &Ty) -> bool {
+    match t {
+        Ty::Ref(..) => true,
+        Ty::Tuple(ts) | Ty::App(_, ts) => ts.iter().any(contains_ref),
+        Ty::Array(e, _) => contains_ref(e),
+        _ => false,
     }
 }
 

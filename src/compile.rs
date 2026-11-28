@@ -24,6 +24,8 @@ enum PlaceC {
 }
 
 struct LoopCx {
+    /// number of drop scopes open when the loop started
+    drop_depth: usize,
     label: Option<String>,
     result: Option<Reg>,
     breaks: Vec<usize>,
@@ -43,6 +45,14 @@ struct FnState {
     fuel_at: Option<usize>,
     /// register whose value is discarded (expression statement): skip unit stores into it
     discard: Option<Reg>,
+    /// open scopes with registers owning `Rc`/cells, released at scope exit
+    drops: Vec<Vec<Reg>>,
+    /// temporary scrutinee of the last `if let` / `while let` condition that owns Rc/cells
+    cond_temp: Option<Reg>,
+    /// temporaries owning Rc/cells to release after the current instruction group
+    temp_drops: Vec<Reg>,
+    /// pattern bindings currently take ownership (register them for scope-end drops)
+    owning_bind: bool,
 }
 
 pub struct Compiler<'a> {
@@ -175,6 +185,17 @@ fn fuel_compact(code: Vec<Op>, spans: Vec<Pos>) -> (Vec<Op>, Vec<Pos>) {
         out[i] = Op::Fuel((end - i) as u32);
     }
     (out, out_spans)
+}
+
+/// Does the pattern bind anything by value (moving out of the scrutinee)?
+fn binds_by_value(p: &Pat) -> bool {
+    match &p.kind {
+        PatKind::Ident { by_ref: ByRef::No, sub, .. } => sub.as_ref().map(|s| binds_by_value(s)).unwrap_or(true),
+        PatKind::Ident { sub: Some(s), .. } => binds_by_value(s),
+        PatKind::Tuple(ps) | PatKind::Slice(ps) | PatKind::Or(ps) | PatKind::TupleStruct(_, ps) => ps.iter().any(binds_by_value),
+        PatKind::Struct(_, fs, _) => fs.iter().any(|f| binds_by_value(&f.1)),
+        _ => false,
+    }
 }
 
 fn has_ref_mut_binding(p: &Pat) -> bool {
@@ -378,6 +399,42 @@ impl<'a> Compiler<'a> {
         Slot::Reg(r)
     }
 
+    /// Does dropping a value of this type have an observable effect (Rc counts)?
+    fn needs_drop(&self, t: &Ty) -> bool {
+        fn go(c: &Compiler, t: &Ty, seen: &mut Vec<u32>) -> bool {
+            match t {
+                Ty::App(Con::Rc, _) | Ty::App(Con::Weak, _) | Ty::App(Con::RefCell, _) | Ty::App(Con::Cell, _) => true,
+                Ty::App(_, a) | Ty::Tuple(a) => a.iter().any(|x| go(c, x, seen)),
+                Ty::Array(e, _) => go(c, e, seen),
+                Ty::Adt(id) => {
+                    if seen.contains(id) {
+                        return false;
+                    }
+                    seen.push(*id);
+                    c.ck.adts[*id as usize].variants.iter().any(|v| v.fields.iter().any(|f| go(c, &f.1, seen)))
+                }
+                _ => false,
+            }
+        }
+        go(self, t, &mut vec![])
+    }
+
+    fn flush_temp_drops(&mut self) {
+        for r in std::mem::take(&mut self.st.temp_drops) {
+            self.emit(Op::Drop(r));
+        }
+    }
+
+    /// Release owning registers of all scopes deeper than `depth` (early exits).
+    fn emit_drops_to(&mut self, depth: usize, keep: Option<Reg>) {
+        let regs: Vec<Reg> = self.st.drops[depth.min(self.st.drops.len())..].iter().flatten().rev().cloned().collect();
+        for r in regs {
+            if Some(r) != keep {
+                self.emit(Op::Drop(r));
+            }
+        }
+    }
+
     fn is_copy(&self, t: &Ty) -> bool {
         match t {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Never | Ty::Str => true,
@@ -428,12 +485,29 @@ impl<'a> Compiler<'a> {
             pi = 1;
         }
         let pats: Vec<Pat> = f.decl.params.iter().map(|p| p.pat.clone()).collect();
+        let mut owned_params = vec![];
+        if pi == 1 {
+            if let Some(&lid) = self.ck.t.binds.get(&(u32::MAX - id)) {
+                let l = &self.ck.t.locals[lid as usize];
+                if l.owned && self.needs_drop(&l.ty) {
+                    owned_params.push(0);
+                }
+            }
+        }
         for (k, p) in pats.iter().enumerate() {
             self.bind_param(p, (pi + k) as u32)?;
+            if let Some(&lid) = self.ck.t.binds.get(&p.id) {
+                let l = &self.ck.t.locals[lid as usize];
+                if l.owned && self.needs_drop(&l.ty) {
+                    owned_params.push((pi + k) as u32);
+                }
+            }
         }
+        self.st.drops = vec![owned_params];
         let body = f.decl.body.clone();
         let dst = self.alloc();
         self.block(&body, dst)?;
+        self.emit_drops_to(0, Some(dst));
         self.emit(Op::Ret(dst));
         self.end_fn(id, saved);
         Ok(())
@@ -462,13 +536,20 @@ impl<'a> Compiler<'a> {
 
     fn block(&mut self, b: &Block, dst: Reg) -> CResult<()> {
         let mark = self.st.next;
+        self.st.drops.push(vec![]);
         for s in &b.stmts {
             self.stmt(s)?;
         }
         match &b.tail {
-            Some(e) => self.expr(e, dst)?,
+            Some(e) => self.expr_move(e, dst)?,
             None => {
                 self.unit(dst);
+            }
+        }
+        let scope = self.st.drops.pop().unwrap_or_default();
+        for r in scope.into_iter().rev() {
+            if r != dst {
+                self.emit(Op::Drop(r));
             }
         }
         if dst < mark {
@@ -486,6 +567,9 @@ impl<'a> Compiler<'a> {
                 let saved = self.st.discard.replace(t);
                 self.expr(e, t)?;
                 self.st.discard = saved;
+                if self.owned_temp(e) || (matches!(e.kind, ExprKind::Struct { .. }) && self.needs_drop(&self.ty(e.id))) {
+                    self.emit(Op::Drop(t));
+                }
                 self.st.next = mark;
                 Ok(())
             }
@@ -501,6 +585,12 @@ impl<'a> Compiler<'a> {
                             }
                         }
                         self.st.locals.insert(lid, Slot::Reg(r));
+                        let lt = self.ck.t.locals[lid as usize].ty.clone();
+                        if self.needs_drop(&lt) {
+                            if let Some(sc) = self.st.drops.last_mut() {
+                                sc.push(r);
+                            }
+                        }
                         return Ok(());
                     }
                 }
@@ -649,6 +739,7 @@ impl<'a> Compiler<'a> {
 
     fn field_index(&self, t: &Ty, name: &str) -> u32 {
         match t {
+            Ty::App(Con::Rc, a) => self.field_index(&a[0], name),
             Ty::Adt(a) => self.ck.adts[*a as usize].variants[0].fields.iter().position(|f| f.0 == name).unwrap_or(0) as u32,
             Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) if name == "end" => 1,
             _ => 0,
@@ -676,8 +767,10 @@ impl<'a> Compiler<'a> {
         if let ExprKind::Path(_) = &e.kind {
             if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
                 let info = &self.ck.t.locals[*lid as usize];
-                if info.owned && !self.is_copy(&info.ty) {
-                    if let Slot::Reg(r) = self.local_slot(*lid) {
+                let owns = info.owned && !self.is_copy(&info.ty);
+                if let Slot::Reg(r) = self.local_slot(*lid) {
+                    // pattern bindings that own Rc/cells (registered for drop) move too
+                    if owns || self.st.drops.iter().any(|sc| sc.contains(&r)) {
                         self.emit(Op::Take(dst, r));
                         return Ok(());
                     }
@@ -749,7 +842,7 @@ impl<'a> Compiler<'a> {
                     }
                 } else {
                     self.expr(x, dst)?;
-                    self.emit(Op::Load(dst, dst));
+                    self.emit(Op::Unref(dst, dst));
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(e, *op, l, r, dst)?,
@@ -763,10 +856,36 @@ impl<'a> Compiler<'a> {
                         | ExprKind::MethodCall { .. }
                         | ExprKind::Macro(_)
                 );
+                let drop_old = self.needs_drop(&self.ty(l.id));
                 if let Some((base, idx)) = self.field_of_local(l) {
                     let t = self.alloc();
                     self.expr_move(r, t)?;
+                    let old = self.alloc();
+                    if drop_old {
+                        self.emit(Op::Field(old, base, idx));
+                    }
                     self.emit(Op::SetField(base, idx, t));
+                    if drop_old {
+                        self.emit(Op::Drop(old));
+                    }
+                    self.unit(dst);
+                    return Ok(());
+                }
+                if drop_old {
+                    let t = self.alloc();
+                    self.expr_move(r, t)?;
+                    match self.place(l)? {
+                        PlaceC::Local(reg) => {
+                            self.emit(Op::Drop(reg));
+                            self.emit(Op::Move(reg, t));
+                        }
+                        PlaceC::Ref(rr) => {
+                            let old = self.alloc();
+                            self.emit(Op::Load(old, rr));
+                            self.emit(Op::StoreRef(rr, t));
+                            self.emit(Op::Drop(old));
+                        }
+                    }
                     self.unit(dst);
                     return Ok(());
                 }
@@ -872,6 +991,9 @@ impl<'a> Compiler<'a> {
                 let idx = self.field_index(&bt, name);
                 let r = self.expr_tmp(x)?;
                 self.emit(Op::Field(dst, r, idx));
+                if self.owned_temp(x) {
+                    self.emit(Op::Drop(r));
+                }
             }
             ExprKind::TupleField(x, i) => {
                 let r = self.expr_tmp(x)?;
@@ -925,8 +1047,17 @@ impl<'a> Compiler<'a> {
             ExprKind::If(c, then, els) => {
                 let mark = self.st.next;
                 let mut fail = vec![];
+                let saved_ct = self.st.cond_temp.take();
+                self.st.drops.push(vec![]);
                 self.cond(c, &mut fail)?;
+                let temp = std::mem::replace(&mut self.st.cond_temp, saved_ct);
                 self.block(then, dst)?;
+                let scope = self.st.drops.pop().unwrap_or_default();
+                for r in scope.into_iter().rev() {
+                    if r != dst {
+                        self.emit(Op::Drop(r));
+                    }
+                }
                 self.st.next = mark;
                 match els {
                     Some(eb) => {
@@ -941,6 +1072,9 @@ impl<'a> Compiler<'a> {
                         let l = self.label();
                         self.patch_all(&fail, l);
                     }
+                }
+                if let Some(t) = temp {
+                    self.emit(Op::Drop(t));
                 }
             }
             ExprKind::Let(..) => {
@@ -964,6 +1098,7 @@ impl<'a> Compiler<'a> {
                 let mark = self.st.next;
                 let start = self.label();
                 self.st.loops.push(LoopCx {
+                    drop_depth: self.st.drops.len(),
                     label: label.clone(),
                     result: None,
                     breaks: vec![],
@@ -971,11 +1106,21 @@ impl<'a> Compiler<'a> {
                     cont_target: Some(start),
                 });
                 let mut fail = vec![];
+                let saved_ct = self.st.cond_temp.take();
+                self.st.drops.push(vec![]);
                 self.cond(c, &mut fail)?;
+                let temp = std::mem::replace(&mut self.st.cond_temp, saved_ct);
                 let t = self.alloc();
                 let saved_d = self.st.discard.replace(t);
                 self.block(body, t)?;
                 self.st.discard = saved_d;
+                let scope = self.st.drops.pop().unwrap_or_default();
+                for r in scope.into_iter().rev() {
+                    self.emit(Op::Drop(r));
+                }
+                if let Some(tt) = temp {
+                    self.emit(Op::Drop(tt));
+                }
                 self.emit(Op::Jmp(start as u32));
                 let exit = self.label();
                 self.patch_all(&fail, exit);
@@ -988,6 +1133,7 @@ impl<'a> Compiler<'a> {
                 let mark = self.st.next;
                 let start = self.label();
                 self.st.loops.push(LoopCx {
+                    drop_depth: self.st.drops.len(),
                     label: label.clone(),
                     result: Some(dst),
                     breaks: vec![],
@@ -1013,11 +1159,14 @@ impl<'a> Compiler<'a> {
                 } else if let Some(res) = self.st.loops[idx].result {
                     self.emit(Op::Unit(res));
                 }
+                let keep = self.st.loops[idx].result;
+                self.emit_drops_to(self.st.loops[idx].drop_depth, keep);
                 let j = self.emit(Op::Jmp(0));
                 self.st.loops[idx].breaks.push(j);
             }
             ExprKind::Continue(label) => {
                 let idx = self.find_loop(label);
+                self.emit_drops_to(self.st.loops[idx].drop_depth, None);
                 let j = self.emit(Op::Jmp(0));
                 match self.st.loops[idx].cont_target {
                     Some(t) => self.patch(j, t),
@@ -1032,6 +1181,7 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::Unit(t));
                     }
                 }
+                self.emit_drops_to(0, Some(t));
                 self.emit(Op::Ret(t));
             }
             ExprKind::Try(x) => {
@@ -1055,6 +1205,7 @@ impl<'a> Compiler<'a> {
                     }
                     self.emit(Op::MakeEnum(ret, 1, er, 1));
                 }
+                self.emit_drops_to(0, Some(ret));
                 self.emit(Op::Ret(ret));
                 let ok = self.label();
                 self.patch(j, ok);
@@ -1562,14 +1713,27 @@ impl<'a> Compiler<'a> {
     /// Condition of `if`/`while`: jumps to `fail` when false / pattern fails.
     fn cond(&mut self, c: &Expr, fail: &mut Vec<usize>) -> CResult<()> {
         if let ExprKind::Let(p, scrut) = &c.kind {
+            let mut owning = false;
             let src = if has_ref_mut_binding(p) {
                 self.place_ref(scrut)?
             } else {
                 let t = self.alloc();
-                self.expr(scrut, t)?;
+                let moves = binds_by_value(p);
+                self.scrutinee_into(scrut, t, moves)?;
+                if self.owned_scrutinee(scrut) {
+                    self.st.cond_temp = Some(t);
+                    owning = moves;
+                }
                 t
             };
-            return self.pat(p, src, fail);
+            let saved_ob = std::mem::replace(&mut self.st.owning_bind, owning);
+            let r = self.pat(p, src, fail);
+            self.st.owning_bind = saved_ob;
+            r?;
+            if owning {
+                self.emit(Op::Unit(src));
+            }
+            return Ok(());
         }
         if let ExprKind::Binary(op, l, rhs) = &c.kind {
             if *op == BinOp::And {
@@ -1672,25 +1836,40 @@ impl<'a> Compiler<'a> {
     fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], dst: Reg) -> CResult<()> {
         let mark = self.st.next;
         let needs_ref = arms.iter().any(|a| has_ref_mut_binding(&a.pat));
+        let owned_scrut = !needs_ref && self.owned_scrutinee(scrut);
         let src = if needs_ref {
             self.place_ref(scrut)?
         } else {
             let t = self.alloc();
-            self.expr(scrut, t)?;
+            self.scrutinee_into(scrut, t, arms.iter().any(|a| binds_by_value(&a.pat)))?;
             t
         };
         let mut ends = vec![];
         for arm in arms {
             let amark = self.st.next;
             let mut fail = vec![];
+            let owning = owned_scrut && binds_by_value(&arm.pat);
+            self.st.drops.push(vec![]);
+            let saved_ob = std::mem::replace(&mut self.st.owning_bind, owning);
             self.pat(&arm.pat, src, &mut fail)?;
+            self.st.owning_bind = saved_ob;
             if let Some(g) = &arm.guard {
                 let gr = self.alloc();
                 self.expr(g, gr)?;
                 let j = self.emit(Op::JmpIfNot(gr, 0));
                 fail.push(j);
             }
+            if owning {
+                // the bindings own the value now
+                self.emit(Op::Unit(src));
+            }
             self.expr(&arm.body, dst)?;
+            let scope = self.st.drops.pop().unwrap_or_default();
+            for r in scope.into_iter().rev() {
+                if r != dst {
+                    self.emit(Op::Drop(r));
+                }
+            }
             let j = self.emit(Op::Jmp(0));
             ends.push(j);
             let next = self.label();
@@ -1700,8 +1879,44 @@ impl<'a> Compiler<'a> {
         self.emit(Op::Unreachable);
         let end = self.label();
         self.patch_all(&ends, end);
+        if owned_scrut {
+            self.emit(Op::Drop(src));
+        }
         self.st.next = mark.max(dst + 1);
         Ok(())
+    }
+
+    /// A call result that owns Rc/cells (not a reference into something else).
+    fn owned_temp(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Call(..) | ExprKind::MethodCall { .. })
+            && !self.ck.t.borrowed.contains(&e.id)
+            && self.needs_drop(&self.ty(e.id))
+    }
+
+    /// Scrutinee that owns Rc/cells: a temporary from a call, or an owned local.
+    fn owned_scrutinee(&self, scrut: &Expr) -> bool {
+        if !self.needs_drop(&self.ty(scrut.id)) {
+            return false;
+        }
+        match &scrut.kind {
+            ExprKind::Call(..) | ExprKind::MethodCall { .. } => self.owned_temp(scrut),
+            ExprKind::Path(_) => match self.ck.t.res.get(&scrut.id) {
+                Some(Res::Local(lid)) => self.ck.t.locals[*lid as usize].owned,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Evaluate a scrutinee; an owned local whose value is moved into bindings is taken.
+    fn scrutinee_into(&mut self, scrut: &Expr, t: Reg, moves: bool) -> CResult<()> {
+        if moves && self.owned_scrutinee(scrut) {
+            if let Some(reg) = self.plain_local(scrut) {
+                self.emit(Op::Take(t, reg));
+                return Ok(());
+            }
+        }
+        self.expr(scrut, t)
     }
 
     fn for_loop(&mut self, p: &Pat, it: &Expr, body: &Block, label: &Option<String>, dst: Reg) -> CResult<()> {
@@ -1718,7 +1933,14 @@ impl<'a> Compiler<'a> {
                     let c = self.alloc();
                     let start = self.label();
                     let exit_j = self.emit(Op::JmpICmpNot(if *incl { CmpOp::Le } else { CmpOp::Lt }, ity, ctr, end, 0));
-                    self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: None });
+                    self.st.loops.push(LoopCx {
+                        drop_depth: self.st.drops.len(),
+                        label: label.clone(),
+                        result: None,
+                        breaks: vec![],
+                        continues: vec![],
+                        cont_target: None,
+                    });
                     let bmark = self.st.next;
                     let mut fail = vec![];
                     self.pat(p, ctr, &mut fail)?;
@@ -1760,7 +1982,14 @@ impl<'a> Compiler<'a> {
         let item = self.alloc();
         let start = self.label();
         let next_j = self.emit(Op::IterNext(item, iter, 0));
-        self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: Some(start) });
+        self.st.loops.push(LoopCx {
+            drop_depth: self.st.drops.len(),
+            label: label.clone(),
+            result: None,
+            breaks: vec![],
+            continues: vec![],
+            cont_target: Some(start),
+        });
         let bmark = self.st.next;
         let mut fail = vec![];
         self.pat(p, item, &mut fail)?;
@@ -1820,12 +2049,21 @@ impl<'a> Compiler<'a> {
             self.st.locals.insert(*lid, if by_ref { Slot::RefCap(r) } else { Slot::Reg(r) });
         }
         let ps: Vec<Pat> = params.iter().map(|p| p.pat.clone()).collect();
+        let mut owned = vec![];
         for (i, p) in ps.iter().enumerate() {
             self.bind_param(p, i as u32)?;
+            if let Some(&lid) = self.ck.t.binds.get(&p.id) {
+                let l = &self.ck.t.locals[lid as usize];
+                if l.owned && self.needs_drop(&l.ty) {
+                    owned.push(i as u32);
+                }
+            }
         }
+        self.st.drops = vec![owned];
         let d = self.alloc();
         let body = (**body).clone();
-        self.expr(&body, d)?;
+        self.expr_move(&body, d)?;
+        self.emit_drops_to(0, Some(d));
         self.emit(Op::Ret(d));
         self.end_fn(fid, saved);
         self.emit(Op::MakeClosure(dst, fid, caps, nc, writeback));
@@ -1918,6 +2156,18 @@ impl<'a> Compiler<'a> {
                     None => return Err(Diag::new("H900", "internal: unbound pattern variable", p.pos)),
                 };
                 let slot = self.local_slot(lid);
+                if self.st.owning_bind {
+                    if let Slot::Reg(r) = slot {
+                        let bt = self.ck.t.locals[lid as usize].ty.clone();
+                        if self.needs_drop(&bt) {
+                            if let Some(sc) = self.st.drops.last_mut() {
+                                if !sc.contains(&r) {
+                                    sc.push(r);
+                                }
+                            }
+                        }
+                    }
+                }
                 match slot {
                     Slot::Reg(r) => {
                         if r != src {
@@ -2082,6 +2332,9 @@ impl<'a> Compiler<'a> {
         let base = self.alloc_n(n.max(1));
         for (i, a) in f.args.iter().enumerate() {
             self.expr(a, base + i as u32)?;
+            if self.owned_temp(a) {
+                self.st.temp_drops.push(base + i as u32);
+            }
         }
         let mut pieces = Vec::new();
         for p in &f.pieces {
@@ -2107,10 +2360,12 @@ impl<'a> Compiler<'a> {
                 let (fi, base) = self.format_args(f, false)?;
                 if prefix.is_empty() {
                     self.emit(Op::Format(dst, fi, base));
+                    self.flush_temp_drops();
                 } else {
                     let d = &mut self.fmts[fi as usize];
                     d.pieces.insert(0, FmtPiece::Lit(prefix.to_string()));
                     self.emit(Op::Format(dst, fi, base));
+                    self.flush_temp_drops();
                 }
             }
             None => {
@@ -2128,6 +2383,7 @@ impl<'a> Compiler<'a> {
                 "format" => {
                     let (fi, base) = self.format_args(fmt.as_ref().unwrap(), false)?;
                     self.emit_at(Op::Format(dst, fi, base), pos);
+                    self.flush_temp_drops();
                 }
                 "println" | "print" | "eprintln" | "eprint" => {
                     let nl = name.ends_with("ln");
@@ -2137,6 +2393,7 @@ impl<'a> Compiler<'a> {
                         Some(f) => {
                             let (fi, base) = self.format_args(f, nl)?;
                             self.emit_at(Op::Format(t, fi, base), pos);
+                            self.flush_temp_drops();
                         }
                         None => {
                             let k = self.konst(Value::str("\n"));
@@ -2168,6 +2425,7 @@ impl<'a> Compiler<'a> {
                     Some(f) => {
                         let (fi, base) = self.format_args(f, *newline)?;
                         self.emit_at(Op::Format(t, fi, base), pos);
+                        self.flush_temp_drops();
                     }
                     None => {
                         let k = self.konst(Value::str("\n"));

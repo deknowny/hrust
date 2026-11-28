@@ -629,7 +629,7 @@ impl<'p> Vm<'p> {
                 match self.sub_next(&inner2)? {
                     Some(v) => {
                         let slot = self.push_temp(std::mem::take(state));
-                        let r = Value::Ref(Rc::new(Place { root: slot, path: vec![] }));
+                        let r = Value::Ref(Rc::new(Place::stack(slot)));
                         let res = self.call_value(&f2, &[r, v]);
                         *state = self.pop_temp(slot);
                         let res = res?;
