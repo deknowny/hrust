@@ -228,7 +228,16 @@ Declarative macros as in Rust, expanded by the parser where they are invoked
   program trait with no matching impl, or a std trait on a program type that
   lacks it; a std type may gain a std impl upstream (`impl<T: Display> Tr for T`
   conflicts with `impl Tr for Vec<i32>`). With overlap rejected, the matching
-  impl is unique. The orphan rule is not checked.
+  impl is unique.
+- **Orphan rule** (rustc's E0117 / E0210, reported as H016 with rustc's
+  messages and positions): an impl of a std trait needs a program type among
+  the self type and the trait's arguments, and no type parameter before the
+  first one; `&T`, `&mut T` and `Box<T>` are looked through (fundamental).
+  E0117 is at the `impl`, E0210 at the uncovered parameter. Inherent impls on
+  std types are H016 too (E0116; E0390 for primitives, tuples, arrays and
+  references). Errors come trait by trait as in rustc; an orphan impl that
+  overlaps a generic std impl (`impl<T> From<T> for T`) is reported first in
+  its trait and gets no overlap error.
 
 ### 3.2 Borrow checker
 
@@ -432,6 +441,7 @@ position). Errors in item declarations stop checking.
 | H013 | capability used without permission (`--allow-*`) |
 | H014 | trait impl does not match the trait (missing or extra items, incompatible signature) |
 | H015 | private item or module used outside its module |
+| H016 | orphan rule: impl of a std trait without a program type, inherent impl on a std type (E0117, E0210, E0116, E0390) |
 | H020 | use of a moved value or of a possibly uninitialized binding (E0382, E0381) |
 | H021 | borrow conflict: `&mut` while borrowed, use while mutably borrowed (E0499, E0502, E0503) |
 | H022 | assignment or move while borrowed (E0506, E0505) |

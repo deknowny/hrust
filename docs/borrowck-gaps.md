@@ -40,8 +40,14 @@ program of `tests/programs`. This file lists where it is known to differ.
   headers, as rustc does. Bounds with generic trait arguments
   (`T: Conv<i32>`) are compared by trait only, and a std-trait bound on a
   type with parameters (`Vec<U>: Display`) is assumed to possibly hold, so
-  hrust may report a conflict rustc does not (stricter). The orphan rule
-  (E0117) is not checked (more lenient).
+  hrust may report a conflict rustc does not (stricter). `Box<T>` nested in
+  a type (`Vec<Box<T>>`) is seen as `T` by the overlap check.
+- **Orphan rule** (E0117, E0210, E0116, E0390): checked as rustc does. The
+  order of several orphan errors of one trait follows rustc's (impls
+  overlapping a generic std impl first) for the std impls hrust models
+  (`From<T> for T` and for `Option`/`Box`/`Rc`/cells, `Display` for `&T`,
+  `Box<T>` and `Rc<T>`, `Default` for std containers, `Iterator` for
+  `&mut I` and ranges); with others the order may differ.
 - **`impl Tr for &X` next to `impl Tr for X`** is accepted as by rustc, but a
   call resolves to the `X` impl whenever `Self` is only known as `&X` at an
   instance or through `Tr::f(&r)`, where rustc picks the `&X` impl (the

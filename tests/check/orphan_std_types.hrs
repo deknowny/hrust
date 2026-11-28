@@ -1,0 +1,32 @@
+// ERROR H016 9:1, H016 12:1, H016 15:1, H016 18:1, H016 22:1, H016 25:1
+// rustc: E0117 9:1, E0117 12:1, E0117 15:1, E0117 18:1, E0117 22:1, E0117 25:1
+use std::fmt;
+use std::ops::Add;
+
+struct Meters(f64);
+
+// a std trait for a std type: neither is the program's
+impl fmt::Display for Vec<i32> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "v") }
+}
+impl fmt::Display for i32 {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "i") }
+}
+impl fmt::Display for (Meters, i32) {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "t") }
+}
+impl Add<i32> for Option<Meters> {
+    type Output = i32;
+    fn add(self, _: i32) -> i32 { 0 }
+}
+impl Default for [Meters; 2] {
+    fn default() -> Self { [Meters(0.0), Meters(0.0)] }
+}
+impl From<u8> for String {
+    fn from(_: u8) -> String { String::new() }
+}
+
+fn main() {
+    let m = Meters(1.0);
+    println!("{}", m.0);
+}

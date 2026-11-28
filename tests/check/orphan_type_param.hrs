@@ -1,0 +1,24 @@
+// ERROR H016 12:6, H016 14:6, H016 10:1, H016 16:9, H016 18:6
+// rustc: E0210 12:6, E0210 14:6, E0117 10:1, E0210 16:9, E0210 18:6
+use std::fmt;
+use std::ops::Mul;
+
+struct Local;
+struct Wrap<T>(T);
+
+// `From` impls are checked together; those overlapping std's `From` impls first
+impl From<u8> for Vec<Local> { fn from(_: u8) -> Self { Vec::new() } }
+// `T` is not covered by a program type
+impl<T> From<T> for Box<Vec<Local>> { fn from(_: T) -> Self { Box::new(Vec::new()) } }
+// `Box<T>` is fundamental: `T` comes before the program type `Local`
+impl<T> From<Local> for Box<T> { fn from(_: Local) -> Self { todo!() } }
+// the uncovered parameter is `U`
+impl<T, U> Mul<U> for Vec<T> { type Output = i32; fn mul(self, _: U) -> i32 { 0 } }
+// a blanket impl of a std trait
+impl<T> fmt::Display for T {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "?") }
+}
+
+fn main() {
+    let _ = Local;
+}

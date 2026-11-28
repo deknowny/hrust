@@ -1,0 +1,22 @@
+// ERROR H016 6:1, H016 9:1, H016 12:1, H016 15:1
+// rustc: E0116 6:1, E0390 9:1, E0116 12:1, E0390 15:1
+struct Point { x: i32 }
+
+// inherent impls are allowed only for the program's own types
+impl Vec<Point> {
+    fn total(&self) -> i32 { self.iter().map(|p| p.x).sum() }
+}
+impl i32 {
+    fn double(self) -> i32 { self * 2 }
+}
+impl Box<Point> {
+    fn x(&self) -> i32 { self.x }
+}
+impl (Point, Point) {
+    fn sum(&self) -> i32 { self.0.x + self.1.x }
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+}

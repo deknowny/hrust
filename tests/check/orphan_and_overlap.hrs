@@ -1,0 +1,19 @@
+// ERROR H011 10:1, H016 7:1, H016 10:1, H016 15:6
+// rustc: E0119 10:1, E0117 7:1, E0117 10:1, E0210 15:6
+use std::fmt;
+
+// both impls break the orphan rule and they overlap: rustc reports the
+// conflict of the trait first, then each orphan impl
+impl fmt::Display for Vec<i32> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "a") }
+}
+impl<T> fmt::Display for Vec<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "b") }
+}
+struct Unit;
+// overlaps std's `impl<T> From<T> for T`: only the orphan error
+impl<T> From<T> for Vec<Unit> {
+    fn from(_: T) -> Self { Vec::new() }
+}
+
+fn main() {}
