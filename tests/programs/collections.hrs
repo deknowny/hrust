@@ -1,0 +1,102 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+fn main() {
+    let mut v: Vec<i32> = Vec::with_capacity(4);
+    v.extend(vec![5, 1, 4]);
+    v.insert(1, 9);
+    println!("{:?} {}", v, v.len());
+    let removed = v.remove(0);
+    println!("{} {:?}", removed, v);
+    v.retain(|&x| x != 4);
+    println!("{:?}", v);
+    v.extend_from_slice(&[7, 7, 8]);
+    v.dedup();
+    println!("{:?}", v);
+    v.sort_by_key(|x| -x);
+    println!("{:?}", v);
+    v.reverse();
+    println!("{:?} {:?}", v, v.binary_search(&7));
+    v.swap(0, 1);
+    println!("{:?} {} {:?} {:?}", v, v.contains(&8), v.first(), v.last());
+    for x in v.iter_mut() {
+        *x *= 10;
+    }
+    println!("{:?}", v);
+    let drained: Vec<i32> = v.drain(1..3).collect();
+    println!("{:?} {:?}", drained, v);
+    v.truncate(1);
+    v.push(3);
+    let popped = v.pop();
+    println!("{:?} {:?}", v, popped);
+    let mut grid = vec![vec![0; 3]; 2];
+    grid[1][2] = 5;
+    grid[0][0] += 1;
+    println!("{:?}", grid);
+    let mut dq: VecDeque<i32> = VecDeque::new();
+    dq.push_back(1);
+    dq.push_back(2);
+    dq.push_front(0);
+    println!("{:?} {:?} {:?}", dq, dq.front(), dq.back());
+    println!("{:?} {:?} {}", dq.pop_front(), dq.pop_back(), dq.len());
+    let mut bt = BTreeMap::new();
+    bt.insert("zeta", 26);
+    bt.insert("alpha", 1);
+    bt.insert("mid", 13);
+    println!("{:?}", bt);
+    for (k, val) in &bt {
+        print!("{}:{} ", k, val);
+    }
+    println!();
+    println!("{:?} {:?}", bt.first_key_value(), bt.get("mid"));
+    if let Some(x) = bt.get_mut("alpha") {
+        *x += 100;
+    }
+    println!("{:?}", bt.values().collect::<Vec<_>>());
+    let set: BTreeSet<char> = "mississippi".chars().collect();
+    println!("{:?}", set);
+    let a: HashSet<i32> = [1, 2, 3, 4].into_iter().collect();
+    let b: HashSet<i32> = [3, 4, 5].into_iter().collect();
+    let mut inter: Vec<_> = a.intersection(&b).cloned().collect();
+    inter.sort();
+    let mut uni: Vec<_> = a.union(&b).cloned().collect();
+    uni.sort();
+    let mut diff: Vec<_> = a.difference(&b).collect();
+    diff.sort();
+    println!("{:?} {:?} {:?}", inter, uni, diff);
+    println!("{} {}", a.contains(&2), a.is_subset(&b));
+    let mut hm: HashMap<String, Vec<u32>> = HashMap::new();
+    hm.entry("x".to_string()).or_default().push(1);
+    hm.entry("x".to_string()).or_default().push(2);
+    hm.entry("y".to_string()).or_insert_with(Vec::new).push(3);
+    let mut keys: Vec<&String> = hm.keys().collect();
+    keys.sort();
+    println!("{:?} {:?} {}", keys, hm["x"], hm.contains_key("z"));
+    if let Some(list) = hm.get_mut("y") {
+        list.push(4);
+    }
+    println!("{:?}", hm.get("y"));
+    println!("{:?} {}", hm.remove("x"), hm.len());
+    let mut scores: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+    for (name, score) in [("ann", 90), ("bo", 75), ("cy", 90)] {
+        scores.entry(score).or_default().push(name);
+    }
+    println!("{:?}", scores);
+    let arr = [3, 1, 2];
+    let mut sorted = arr;
+    sorted.sort();
+    println!("{:?} {:?} {}", arr, sorted, arr.len());
+    let total: i32 = arr.iter().sum();
+    println!("{}", total);
+    let mut m2: BTreeMap<i32, i32> = (0..6).map(|i| (i, i * i)).collect();
+    m2.retain(|k, _| k % 2 == 0);
+    println!("{:?}", m2);
+    for val in m2.values_mut() {
+        *val += 1;
+    }
+    println!("{:?}", m2);
+    let mut counts = [0usize; 5];
+    for d in [1, 3, 3, 4, 1, 1] {
+        counts[d] += 1;
+    }
+    println!("{:?}", counts);
+}

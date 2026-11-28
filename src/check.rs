@@ -2091,11 +2091,20 @@ impl Checker {
                 Ok(Ty::Never)
             }
             ExprKind::Try(x) => {
-                let t = self.check_expr(x, None)?;
                 let rt = match self.closures.last() {
                     Some(c) => c.ret.clone(),
                     None => self.ret_ty.clone(),
                 };
+                let inner_exp = match (expected, self.resolve(&rt)) {
+                    (Some(ex), Ty::App(Con::Option, _)) => Some(Ty::option(ex.clone())),
+                    (Some(ex), Ty::App(Con::Result, _)) => {
+                        let e = self.fresh();
+                        Some(Ty::result(ex.clone(), e))
+                    }
+                    _ => None,
+                };
+                let t = self.check_expr(x, inner_exp.as_ref())?;
+                self.process_pending(false)?;
                 match self.resolve(&t) {
                     Ty::App(Con::Option, a) => {
                         let inner = self.fresh();
@@ -2387,7 +2396,7 @@ impl Checker {
                     self.note_capture(lid, true);
                     let l = &self.t.locals[lid as usize];
                     let is_mut_ref = matches!(self.resolve_keep_ref(&l.ty), Ty::Ref(true, _));
-                    if !l.mutable && !is_mut_ref && !self.uninit_locals.contains(&lid) {
+                    if l.owned && !l.mutable && !is_mut_ref && !self.uninit_locals.contains(&lid) {
                         let msg = if assign {
                             format!("cannot assign twice to immutable variable `{}`", l.name)
                         } else {
@@ -2543,6 +2552,12 @@ impl Checker {
         }
         // builtin method/assoc as a function value
         let canon = self.canon_path(owner).unwrap_or_else(|| owner.join("::"));
+        let simple = canon.rsplit("::").next().unwrap_or(&canon).to_string();
+        if let Some(si) = self.assoc_sigs.iter().position(|s| s.kind == simple && s.name == name) {
+            let (params, ret) = self.instantiate_sig(si, true, &HashMap::new(), None)?;
+            self.t.res.insert(e.id, Res::Native(format!("{}::{}", simple, name), Aux::None));
+            return Ok(Some((ret.clone(), Ty::Fn(params, Box::new(ret)))));
+        }
         if canon == "String" && name == "from" {
             self.t.res.insert(e.id, Res::Native("String::from".into(), Aux::None));
             return Ok(Some((Ty::string(), Ty::Fn(vec![Ty::Str], Box::new(Ty::string())))));
@@ -3119,6 +3134,9 @@ impl Checker {
     #[allow(clippy::too_many_arguments)]
     fn check_method_call(&mut self, e: &Expr, recv: &Expr, name: &str, name_pos: Pos, generics: &[TypeExpr], args: &[Expr], expected: Option<&Ty>) -> CResult<Ty> {
         let rt = self.check_expr(recv, None)?;
+        if has_var(&self.zonk(&rt)) {
+            self.process_pending(false)?;
+        }
         let r = self.resolve(&rt);
         let pos = name_pos;
         if let Ty::Var(_) = r {

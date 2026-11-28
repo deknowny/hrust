@@ -94,6 +94,13 @@ impl<'p> Vm<'p> {
         }
         match v {
             Value::Iter(_) => Ok(v),
+            Value::Enum(RANGE_TAG, ref h) => {
+                let k = match &h.v[0] {
+                    Value::Char(_) => 100,
+                    _ => 1 + IntTy::I64.code(),
+                };
+                self.into_iter(v, k)
+            }
             Value::Vec(h) => {
                 let n = h.v.len();
                 Ok(iter_value(IterObj::Seq { items: h, front: 0, back: n }))

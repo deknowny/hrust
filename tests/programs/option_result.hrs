@@ -1,0 +1,98 @@
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum AppError {
+    Parse(ParseIntError),
+    Negative(i64),
+    Empty,
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            AppError::Parse(e) => write!(f, "parse error: {}", e),
+            AppError::Negative(n) => write!(f, "negative: {}", n),
+            AppError::Empty => write!(f, "empty input"),
+        }
+    }
+}
+
+impl From<ParseIntError> for AppError {
+    fn from(e: ParseIntError) -> Self {
+        AppError::Parse(e)
+    }
+}
+
+fn parse_positive(s: &str) -> Result<i64, AppError> {
+    if s.is_empty() {
+        return Err(AppError::Empty);
+    }
+    let n: i64 = s.trim().parse()?;
+    if n < 0 {
+        Err(AppError::Negative(n))
+    } else {
+        Ok(n)
+    }
+}
+
+fn sum_all(items: &[&str]) -> Result<i64, AppError> {
+    let mut total = 0;
+    for it in items {
+        total += parse_positive(it)?;
+    }
+    Ok(total)
+}
+
+fn first_even(v: &[i32]) -> Option<i32> {
+    let x = v.iter().find(|x| *x % 2 == 0)?;
+    Some(x * 100)
+}
+
+fn main() {
+    for s in ["42", " 7 ", "-3", "abc", ""] {
+        match parse_positive(s) {
+            Ok(n) => println!("ok {}", n),
+            Err(e) => println!("error: {}", e),
+        }
+    }
+    println!("{:?}", sum_all(&["1", "2", "3"]).ok());
+    println!("{}", sum_all(&["1", "x"]).unwrap_err());
+    println!("{:?} {:?}", first_even(&[1, 3, 4]), first_even(&[1]));
+    let a: Option<i32> = Some(3);
+    let b: Option<i32> = None;
+    println!("{:?} {:?}", a.map(|x| x + 1), b.map(|x| x + 1));
+    println!("{} {}", a.unwrap_or(0), b.unwrap_or(-1));
+    println!("{} {}", a.unwrap_or_default(), b.unwrap_or_else(|| 99));
+    println!("{:?} {:?}", a.and_then(|x| if x > 2 { Some(x * 2) } else { None }), a.filter(|x| *x > 5));
+    println!("{:?} {:?}", a.or(Some(7)), b.or(Some(7)));
+    println!("{:?} {:?}", a.ok_or("none"), b.ok_or("none"));
+    println!("{} {}", a.is_some(), b.is_none());
+    println!("{}", a.map_or(0, |x| x * 3));
+    let mut c = Some(5);
+    let taken = c.take();
+    println!("{:?} {:?}", taken, c);
+    let mut d = Some(1);
+    if let Some(x) = d.as_mut() {
+        *x += 10;
+    }
+    println!("{:?}", d);
+    let r: Result<i32, String> = Ok(2);
+    let e: Result<i32, String> = Err("boom".to_string());
+    println!("{:?} {:?}", r.as_ref().map(|x| x * 2), e.as_ref().map_err(|s| s.len()));
+    println!("{} {}", r.is_ok(), e.is_err());
+    println!("{} {}", r.clone().unwrap_or(0), e.clone().unwrap_or(0));
+    println!("{:?} {:?}", r.clone().ok(), e.clone().err());
+    println!("{:?}", e.clone().or_else(|m| if m == "boom" { Ok::<i32, String>(0) } else { Err(m) }));
+    println!("{}", r.and_then(|x| if x > 1 { Ok(x) } else { Err("small".to_string()) }).unwrap());
+    let nested: Option<Option<i32>> = Some(Some(4));
+    println!("{:?}", nested.flatten());
+    let words = vec!["3", "x", "5"];
+    let nums: Vec<i32> = words.iter().filter_map(|w| w.parse().ok()).collect();
+    println!("{:?}", nums);
+    let z = Some(2).zip(Some('q'));
+    println!("{:?}", z);
+    println!("{:?}", "12".parse::<u8>().map_err(|e| e.to_string()));
+    println!("{:?}", "1200".parse::<u8>().map_err(|e| e.to_string()));
+    println!("{:?}", "-1".parse::<u8>());
+}

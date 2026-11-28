@@ -1,0 +1,113 @@
+#[derive(Debug, Clone)]
+enum Expr {
+    Num(f64),
+    Add(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+    Var(String),
+}
+
+fn eval(e: &Expr, x: f64) -> f64 {
+    match e {
+        Expr::Num(n) => *n,
+        Expr::Add(a, b) => eval(a, x) + eval(b, x),
+        Expr::Mul(a, b) => eval(a, x) * eval(b, x),
+        Expr::Neg(a) => -eval(a, x),
+        Expr::Var(_) => x,
+    }
+}
+
+fn show(e: &Expr) -> String {
+    match e {
+        Expr::Num(n) => format!("{}", n),
+        Expr::Add(a, b) => format!("({} + {})", show(a), show(b)),
+        Expr::Mul(a, b) => format!("{} * {}", show(a), show(b)),
+        Expr::Neg(a) => format!("-{}", show(a)),
+        Expr::Var(v) => v.clone(),
+    }
+}
+
+#[derive(Debug)]
+enum List {
+    Cons(i32, Box<List>),
+    Nil,
+}
+
+impl List {
+    fn sum(&self) -> i32 {
+        match self {
+            List::Cons(v, rest) => v + rest.sum(),
+            List::Nil => 0,
+        }
+    }
+}
+
+struct Node {
+    val: i32,
+    children: Vec<Node>,
+}
+
+fn depth(n: &Node) -> usize {
+    1 + n.children.iter().map(depth).max().unwrap_or(0)
+}
+
+fn total(n: &Node) -> i32 {
+    n.val + n.children.iter().map(|c| total(c)).sum::<i32>()
+}
+
+fn ackermann(m: u64, n: u64) -> u64 {
+    if m == 0 {
+        n + 1
+    } else if n == 0 {
+        ackermann(m - 1, 1)
+    } else {
+        ackermann(m - 1, ackermann(m, n - 1))
+    }
+}
+
+fn hanoi(n: u32, from: char, to: char, via: char, moves: &mut Vec<String>) {
+    if n == 0 {
+        return;
+    }
+    hanoi(n - 1, from, via, to, moves);
+    moves.push(format!("{}->{}", from, to));
+    hanoi(n - 1, via, to, from, moves);
+}
+
+fn permutations(items: &[i32]) -> Vec<Vec<i32>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut out = Vec::new();
+    for i in 0..items.len() {
+        let mut rest = items.to_vec();
+        let head = rest.remove(i);
+        for mut p in permutations(&rest) {
+            p.insert(0, head);
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn main() {
+    let e = Expr::Add(Box::new(Expr::Mul(Box::new(Expr::Num(2.0)), Box::new(Expr::Var("x".into())))), Box::new(Expr::Neg(Box::new(Expr::Num(3.5)))));
+    println!("{} = {}", show(&e), eval(&e, 4.0));
+    println!("{:?}", e);
+    let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Cons(3, Box::new(List::Nil))))));
+    println!("{} {:?}", list.sum(), list);
+    let tree = Node { val: 1, children: vec![Node { val: 2, children: vec![] }, Node { val: 3, children: vec![Node { val: 4, children: vec![] }] }] };
+    println!("depth {} total {}", depth(&tree), total(&tree));
+    println!("{}", ackermann(2, 3));
+    let mut moves = Vec::new();
+    hanoi(3, 'A', 'C', 'B', &mut moves);
+    println!("{} {}", moves.len(), moves.join(" "));
+    println!("{:?}", permutations(&[1, 2, 3]));
+    let mut long = List::Nil;
+    for i in 0..10000 {
+        long = List::Cons(i, Box::new(long));
+    }
+    if let List::Cons(head, _) = &long {
+        println!("head {}", head);
+    }
+}

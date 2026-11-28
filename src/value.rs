@@ -19,6 +19,9 @@ thread_local! {
 
 pub const SLOT: usize = 16;
 
+/// Ranges are represented as an enum value with this tag and fields [start, end, inclusive].
+pub const RANGE_TAG: u32 = 0xFFFF_FF00;
+
 pub fn mem_reset(limit: u64) {
     MEM_USED.with(|m| m.set(0));
     MEM_LIMIT.with(|m| m.set(limit.min(i64::MAX as u64) as i64));

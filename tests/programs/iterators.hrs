@@ -1,0 +1,91 @@
+use std::collections::{HashMap, HashSet};
+
+fn main() {
+    let v = vec![3, 1, 4, 1, 5, 9, 2, 6, 5, 3];
+    let doubled: Vec<i32> = v.iter().map(|x| x * 2).collect();
+    println!("{:?}", doubled);
+    let evens: Vec<&i32> = v.iter().filter(|x| **x % 2 == 0).collect();
+    println!("{:?}", evens);
+    for (i, x) in v.iter().enumerate().skip(2).take(3) {
+        print!("{}={} ", i, x);
+    }
+    println!();
+    let pairs: Vec<(i32, char)> = v.iter().cloned().zip("abc".chars()).collect();
+    println!("{:?}", pairs);
+    println!("{:?}", v.iter().rev().step_by(3).collect::<Vec<_>>());
+    println!("{:?}", (1..4).chain(7..9).collect::<Vec<i32>>());
+    println!("{:?}", vec![vec![1, 2], vec![3], vec![]].into_iter().flatten().collect::<Vec<i32>>());
+    println!("{:?}", (1..4).flat_map(|i| (0..i).map(move |j| i * 10 + j)).collect::<Vec<_>>());
+    println!("{:?}", v.iter().take_while(|x| **x < 5).collect::<Vec<_>>());
+    println!("{:?}", v.iter().skip_while(|x| **x < 5).collect::<Vec<_>>());
+    println!("{}", v.iter().fold(0, |acc, x| acc * 2 + x));
+    println!("{} {}", v.iter().any(|&x| x > 8), v.iter().all(|&x| x > 0));
+    println!("{:?} {:?}", v.iter().position(|&x| x == 5), v.iter().find(|&&x| x > 4));
+    println!("{:?} {:?}", v.iter().min(), v.iter().max());
+    println!("{} {}", v.iter().count(), v.iter().sum::<i32>());
+    println!("{}", (1..=5).product::<u64>());
+    println!("{:?}", v.iter().max_by_key(|x| (**x % 5, **x)));
+    println!("{:?}", v.iter().min_by(|a, b| b.cmp(a)));
+    println!("{:?}", v.iter().copied().reduce(|a, b| a.max(b)));
+    println!("{:?}", v.iter().last());
+    println!("{:?}", v.iter().nth(4));
+    let s: String = vec!['h', 'i'].iter().collect();
+    println!("{}", s);
+    let words = vec!["apple", "bob", "cat", "apple", "bob", "apple"];
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for w in &words {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    let mut cv: Vec<_> = counts.into_iter().collect();
+    cv.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    println!("{:?}", cv);
+    let uniq: HashSet<&str> = words.iter().cloned().collect();
+    let mut u: Vec<_> = uniq.into_iter().collect();
+    u.sort();
+    println!("{:?}", u);
+    let lookup: HashMap<i32, String> = (1..=3).map(|i| (i, format!("n{}", i))).collect();
+    let mut keys: Vec<_> = lookup.keys().collect();
+    keys.sort();
+    println!("{:?} {:?}", keys, lookup.get(&2));
+    let mut it = [10, 20, 30].iter().peekable();
+    while let Some(x) = it.next() {
+        if let Some(&&next) = it.peek() {
+            print!("{}->{} ", x, next);
+        } else {
+            println!("{} end", x);
+        }
+    }
+    let (small, big): (Vec<i32>, Vec<i32>) = v.iter().partition(|&&x| x < 4);
+    println!("{:?} {:?}", small, big);
+    let (a, b): (Vec<i32>, Vec<char>) = vec![(1, 'x'), (2, 'y')].into_iter().unzip();
+    println!("{:?} {:?}", a, b);
+    let total: f64 = [1.5, 2.25].iter().sum();
+    println!("{}", total);
+    let running: Vec<i32> = v.iter().scan(0, |acc, &x| { *acc += x; Some(*acc) }).collect();
+    println!("{:?}", running);
+    println!("{:?}", (0..20).filter(|n| n % 3 == 0).map(|n| n * n).filter_map(|n| if n > 10 { Some(n / 9) } else { None }).collect::<Vec<_>>());
+    println!("{:?}", "a1b22c".chars().filter_map(|c| c.to_digit(10)).collect::<Vec<u32>>());
+    let nested: Vec<Vec<i32>> = (1..4).map(|i| (0..i).collect()).collect();
+    println!("{:?}", nested);
+    println!("{:?}", (1..=10).rev().step_by(4).collect::<Vec<_>>());
+    let mut sorted = v.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    println!("{:?}", sorted);
+    let parsed: Result<Vec<i32>, _> = "1 2 3".split(' ').map(|s| s.parse::<i32>()).collect();
+    println!("{:?}", parsed);
+    let bad: Result<Vec<i32>, _> = "1 x 3".split(' ').map(|s| s.parse::<i32>()).collect();
+    println!("{:?}", bad.is_err());
+    let opts: Option<Vec<i32>> = vec![Some(1), Some(2)].into_iter().collect();
+    println!("{:?}", opts);
+    println!("{}", (1..=4).map(|i| i.to_string()).collect::<Vec<_>>().join("+"));
+    let mut counter = 0;
+    (0..5).for_each(|_| counter += 2);
+    println!("{}", counter);
+    println!("{:?}", std::iter::repeat("ab").take(3).collect::<String>());
+    println!("{:?}", v.windows(3).map(|w| w.iter().sum::<i32>()).collect::<Vec<_>>());
+    println!("{:?}", v.chunks(4).map(|c| c.len()).collect::<Vec<_>>());
+    println!("{}", v.iter().map(|x| x.to_string()).collect::<String>());
+    println!("{:?}", (b'a'..=b'e').map(|b| b as char).collect::<String>());
+    println!("{:?}", ('a'..'f').collect::<Vec<char>>());
+}

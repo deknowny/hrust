@@ -1,0 +1,124 @@
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Default)]
+struct Account {
+    owner: String,
+    balance: i64,
+    history: Vec<i64>,
+}
+
+fn deposit(acc: &mut Account, amount: i64) {
+    acc.balance += amount;
+    acc.history.push(amount);
+}
+
+fn bump_all(v: &mut Vec<i32>) {
+    for x in v.iter_mut() {
+        *x += 1;
+    }
+    v.push(0);
+}
+
+fn swap_ends(v: &mut [i32]) {
+    let n = v.len();
+    v.swap(0, n - 1);
+}
+
+fn largest(v: &mut Vec<i32>) -> &mut i32 {
+    let mut idx = 0;
+    for i in 0..v.len() {
+        if v[i] > v[idx] {
+            idx = i;
+        }
+    }
+    &mut v[idx]
+}
+
+fn incr(x: &mut i32) {
+    *x += 1;
+}
+
+fn main() {
+    let mut a = Account { owner: "ann".into(), ..Default::default() };
+    deposit(&mut a, 50);
+    deposit(&mut a, -20);
+    println!("{:?}", a);
+    let r = &mut a;
+    r.balance *= 2;
+    r.owner.push_str("!");
+    println!("{} {}", a.owner, a.balance);
+    let mut v = vec![1, 2, 3];
+    bump_all(&mut v);
+    swap_ends(&mut v);
+    println!("{:?}", v);
+    *largest(&mut v) = 100;
+    println!("{:?}", v);
+    let mut n = 5;
+    incr(&mut n);
+    incr(&mut n);
+    println!("{}", n);
+    let mut x = 1;
+    let mut y = 2;
+    std::mem::swap(&mut x, &mut y);
+    println!("{} {}", x, y);
+    let old = std::mem::replace(&mut x, 10);
+    println!("{} {}", old, x);
+    let mut s = String::from("taken");
+    let t = std::mem::take(&mut s);
+    println!("[{}] [{}]", s, t);
+    let mut accounts: HashMap<&str, Account> = HashMap::new();
+    accounts.insert("a", Account::default());
+    accounts.insert("b", Account::default());
+    if let Some(acc) = accounts.get_mut("a") {
+        deposit(acc, 7);
+    }
+    accounts.entry("b").or_default().balance += 3;
+    let mut names: Vec<_> = accounts.iter().map(|(k, v)| format!("{}={}", k, v.balance)).collect();
+    names.sort();
+    println!("{:?}", names);
+    let mut people = vec![Account { owner: "x".into(), balance: 1, history: vec![] }, Account { owner: "y".into(), balance: 2, history: vec![] }];
+    for p in &mut people {
+        p.balance *= 10;
+        p.history.push(p.balance);
+    }
+    people[1].owner.push('2');
+    let total: i64 = people.iter().map(|p| p.balance).sum();
+    println!("{} {:?}", total, people[1]);
+    let mut matrix = vec![vec![1, 2], vec![3, 4]];
+    for row in matrix.iter_mut() {
+        for cell in row.iter_mut() {
+            *cell *= *cell;
+        }
+    }
+    println!("{:?}", matrix);
+    let mut opt = Some(3);
+    if let Some(ref mut inner) = opt {
+        *inner += 1;
+    }
+    match opt {
+        Some(ref mut z) => *z *= 2,
+        None => {}
+    }
+    println!("{:?}", opt);
+    let mut pair = (1, vec![1]);
+    {
+        let (ref mut num, ref mut list) = pair;
+        *num += 1;
+        list.push(2);
+    }
+    println!("{:?}", pair);
+    let mut counter = 0;
+    let mut add = |k: i32| counter += k;
+    add(2);
+    add(3);
+    println!("{}", counter);
+    let mut words = vec!["b".to_string(), "a".to_string()];
+    words.sort();
+    if let Some(first) = words.first_mut() {
+        first.push('!');
+    }
+    if let Some(last) = words.last_mut() {
+        *last = last.to_uppercase();
+    }
+    println!("{:?}", words);
+}

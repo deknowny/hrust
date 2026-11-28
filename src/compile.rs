@@ -907,7 +907,7 @@ impl<'a> Compiler<'a> {
                 }
                 let k = self.konst(Value::Bool(*incl));
                 self.emit(Op::Const(b + 2, k));
-                self.emit(Op::MakeTuple(dst, b, 3));
+                self.emit(Op::MakeEnum(dst, crate::value::RANGE_TAG, b, 3));
             }
             ExprKind::Macro(m) => self.macro_call(e, m, dst)?,
         }
