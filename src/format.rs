@@ -253,6 +253,17 @@ impl<'p> Vm<'p> {
                 pad(if *k == 0 { "cannot parse float from empty string" } else { "invalid float literal" }, spec, false)
             }
             (_, Ty::App(Con::FmtError, _)) => pad("an error occurred when formatting an argument", spec, false),
+            (_, Ty::App(Con::IoError, _)) => {
+                let s = match v.fields().map(|f| f[0].clone()) {
+                    Some(Value::Str(s)) => s.s.clone(),
+                    _ => String::new(),
+                };
+                pad(&s, spec, false)
+            }
+            (Value::Variant(k), Ty::App(Con::VarError, _)) => {
+                pad(if *k == 0 { "environment variable not found" } else { "environment variable was not valid unicode" }, spec, false)
+            }
+            (_, Ty::App(Con::SystemTimeError, _)) => pad("second time provided was later than self", spec, false),
             (Value::Iter(rc), _) => {
                 let b = rc.borrow();
                 let mut s = String::new();
@@ -310,6 +321,24 @@ impl<'p> Vm<'p> {
             Ty::App(Con::SendError, _) => return Ok("SendError { .. }".to_string()),
             Ty::App(Con::PoisonError, _) => return Ok("PoisonError { .. }".to_string()),
             Ty::App(Con::JoinError, _) => return Ok("Any { .. }".to_string()),
+            Ty::App(Con::IoError, _) => {
+                if let Some(f) = v.fields() {
+                    if let Value::Str(s) = &f[1] {
+                        return Ok(s.s.clone());
+                    }
+                }
+            }
+            Ty::App(Con::VarError, _) => return Ok(if v == Value::Variant(0) { "NotPresent" } else { "NotUnicode(..)" }.to_string()),
+            Ty::App(Con::Instant, _) | Ty::App(Con::SystemTime, _) => {
+                return Ok(format!(
+                    "{}({:?})",
+                    if matches!(t, Ty::App(Con::Instant, _)) { "Instant" } else { "SystemTime" },
+                    std::time::Duration::from_nanos(match v {
+                        Value::Int(n) => n as u64,
+                        _ => 0,
+                    })
+                ))
+            }
             Ty::App(c @ (Con::RefCell | Con::Cell), a) => {
                 let inner = match &v {
                     Value::Cell(h) => h.v.borrow().clone(),

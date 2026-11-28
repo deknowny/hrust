@@ -487,6 +487,16 @@ receiver fn into_iter(self) -> Iter<T>
 joinhandle fn join(self) -> Result<T, JoinError>
 joinhandle fn is_finished(&self) -> bool
 scope fn spawn<R>(&self, f: impl FnOnce() -> R) -> JoinHandle<R>
+instant fn elapsed(&self) -> Duration
+instant fn duration_since(&self, e: Instant) -> Duration
+systemtime fn duration_since(&self, e: SystemTime) -> Result<Duration, SystemTimeError>
+systemtime fn elapsed(&self) -> Result<Duration, SystemTimeError>
+stdin fn read_line(&self, buf: &mut String) -> Result<usize, IoError>
+stdin fn lines(self) -> Iter<Result<String, IoError>>
+stdin fn lock(&self) -> Stdin
+stdin fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError>
+stdout fn flush(&mut self) -> Result<(), IoError>
+stdout fn lock(&self) -> Stdout
 duration fn as_secs(&self) -> u64
 duration fn as_millis(&self) -> u64
 duration fn as_micros(&self) -> u64

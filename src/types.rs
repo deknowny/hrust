@@ -140,6 +140,13 @@ pub enum Con {
     TryRecvError,
     SendError,
     JoinError,
+    IoError,
+    Instant,
+    SystemTime,
+    SystemTimeError,
+    VarError,
+    Stdin,
+    Stdout,
 }
 
 impl Con {
@@ -182,6 +189,13 @@ impl Con {
             Con::TryRecvError => "TryRecvError",
             Con::SendError => "SendError",
             Con::JoinError => "Box<dyn Any + Send>",
+            Con::IoError => "io::Error",
+            Con::Instant => "Instant",
+            Con::SystemTime => "SystemTime",
+            Con::SystemTimeError => "SystemTimeError",
+            Con::VarError => "VarError",
+            Con::Stdin => "Stdin",
+            Con::Stdout => "Stdout",
         }
     }
 }

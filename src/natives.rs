@@ -203,6 +203,24 @@ pub fn chan_recv(vm: &mut Vm, c: &Rc<HCell>) -> VResult<Option<Value>> {
     Ok(v)
 }
 
+fn io_err(e: &std::io::Error) -> Value {
+    Value::tuple(vec![Value::str(e.to_string()), Value::str(format!("{:?}", e))])
+}
+
+fn io_res(r: std::io::Result<Value>) -> Value {
+    match r {
+        Ok(v) => Value::ok(v),
+        Err(e) => Value::err(io_err(&e)),
+    }
+}
+
+/// Path argument checked against `--allow-fs` (a violation is an error the
+/// program cannot catch, like Deno's permission errors).
+fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<std::path::PathBuf> {
+    let p = sv(&vm.arg(a, i)?)?;
+    vm.perms.check_path(&p.s).map_err(|m| Trap { kind: TrapKind::Denied(m), pos: None })
+}
+
 fn fiber_id(vm: &Vm, a: Args, i: usize) -> VResult<u32> {
     Ok(int(&vm.arg(a, i)?)? as u32)
 }
@@ -860,6 +878,154 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             }
         }),
         "Weak::new" => n(|_, _, _| Ok(Value::Weak(None))),
+        // ---------------------------------------------------------- fs / env / io / time / process
+        "fs::read_to_string" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            vm.charge(64)?;
+            Ok(io_res(std::fs::read_to_string(&p).map(Value::str)))
+        }),
+        "fs::read" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::read(&p).map(|b| Value::vec(b.into_iter().map(|x| Value::Int(x as i64)).collect()))))
+        }),
+        "fs::write" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            let bytes: Vec<u8> = match vm.arg(a, 1)? {
+                Value::Str(s) => s.s.as_bytes().to_vec(),
+                Value::Vec(v) => v.v.iter().map(|x| int(x).unwrap_or(0) as u8).collect(),
+                v => return Err(type_err("contents", &v)),
+            };
+            Ok(io_res(std::fs::write(&p, bytes).map(|_| Value::Unit)))
+        }),
+        "fs::create_dir" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::create_dir(&p).map(|_| Value::Unit)))
+        }),
+        "fs::create_dir_all" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::create_dir_all(&p).map(|_| Value::Unit)))
+        }),
+        "fs::remove_file" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::remove_file(&p).map(|_| Value::Unit)))
+        }),
+        "fs::remove_dir" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::remove_dir(&p).map(|_| Value::Unit)))
+        }),
+        "fs::remove_dir_all" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(std::fs::remove_dir_all(&p).map(|_| Value::Unit)))
+        }),
+        "fs::rename" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            let q = fs_path(vm, a, 1)?;
+            Ok(io_res(std::fs::rename(&p, &q).map(|_| Value::Unit)))
+        }),
+        "fs::copy" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            let q = fs_path(vm, a, 1)?;
+            Ok(io_res(std::fs::copy(&p, &q).map(|n| Value::Int(n as i64))))
+        }),
+        "fs::exists" => n(|vm, a, _| {
+            let p = fs_path(vm, a, 0)?;
+            Ok(io_res(p.try_exists().map(Value::Bool)))
+        }),
+        "env::var" => n(|vm, a, _| {
+            let k = sv(&vm.arg(a, 0)?)?;
+            Ok(match std::env::var(&k.s) {
+                Ok(v) => Value::ok(Value::str(v)),
+                Err(std::env::VarError::NotPresent) => Value::err(Value::Variant(0)),
+                Err(std::env::VarError::NotUnicode(_)) => Value::err(Value::Variant(1)),
+            })
+        }),
+        "env::vars" => n(|_, _, _| {
+            let mut vars: Vec<(String, String)> = std::env::vars().collect();
+            vars.sort();
+            Ok(seq(vars.into_iter().map(|(k, v)| Value::tuple(vec![Value::str(k), Value::str(v)])).collect()))
+        }),
+        "env::args" => n(|vm, _, _| Ok(seq(vm.perms.args.iter().map(|s| Value::str(s.clone())).collect()))),
+        "identity_unit" => n(|_, _, _| Ok(Value::Unit)),
+        "process::exit" => n(|vm, a, _| {
+            let c = int(&vm.arg(a, 0)?)? as i32;
+            Err(Trap { kind: TrapKind::Exit(c), pos: None })
+        }),
+        "Instant::now" => {
+            n(|vm, _, _| Ok(Value::Int(if vm.perms.time { vm.started.elapsed().as_nanos() as i64 } else { vm.clock as i64 })))
+        }
+        "instant.elapsed" => n(|vm, a, _| {
+            let t = int(&vm.arg(a, 0)?)?;
+            let now = if vm.perms.time { vm.started.elapsed().as_nanos() as i64 } else { vm.clock as i64 };
+            Ok(Value::Int(now.saturating_sub(t).max(0)))
+        }),
+        "instant.duration_since" => n(|vm, a, _| {
+            let t = int(&vm.arg(a, 0)?)?;
+            let e = int(&vm.arg(a, 1)?)?;
+            Ok(Value::Int(t.saturating_sub(e).max(0)))
+        }),
+        "SystemTime::now" => n(|_, _, _| {
+            let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            Ok(Value::Int(d.as_nanos() as i64))
+        }),
+        "systemtime.duration_since" => n(|vm, a, _| {
+            let t = int(&vm.arg(a, 0)?)?;
+            let e = int(&vm.arg(a, 1)?)?;
+            Ok(if t >= e { Value::ok(Value::Int(t - e)) } else { Value::err(Value::Int(e - t)) })
+        }),
+        "systemtime.elapsed" => n(|vm, a, _| {
+            let t = int(&vm.arg(a, 0)?)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as i64;
+            Ok(Value::ok(Value::Int((now - t).max(0))))
+        }),
+        "stdin.read_line" => n(|vm, a, _| {
+            let r = vm.raw(a, 1);
+            vm.flush();
+            let mut line = String::new();
+            let res = std::io::stdin().read_line(&mut line);
+            match res {
+                Ok(nr) => {
+                    str_mut(vm, &r, |s| {
+                        s.push_str(&line);
+                        Ok(())
+                    })?;
+                    Ok(Value::ok(Value::Int(nr as i64)))
+                }
+                Err(e) => Ok(Value::err(io_err(&e))),
+            }
+        }),
+        "stdin.read_to_string" => n(|vm, a, _| {
+            use std::io::Read;
+            let r = vm.raw(a, 1);
+            let mut all = String::new();
+            let res = std::io::stdin().read_to_string(&mut all);
+            match res {
+                Ok(nr) => {
+                    str_mut(vm, &r, |s| {
+                        s.push_str(&all);
+                        Ok(())
+                    })?;
+                    Ok(Value::ok(Value::Int(nr as i64)))
+                }
+                Err(e) => Ok(Value::err(io_err(&e))),
+            }
+        }),
+        "stdin.lines" => n(|vm, _, _| {
+            use std::io::BufRead;
+            vm.flush();
+            let mut items = vec![];
+            for l in std::io::stdin().lock().lines() {
+                items.push(match l {
+                    Ok(s) => Value::ok(Value::str(s)),
+                    Err(e) => Value::err(io_err(&e)),
+                });
+            }
+            Ok(seq(items))
+        }),
+        "stdin.lock" | "stdout.lock" => n(|_, _, _| Ok(Value::Unit)),
+        "stdout.flush" => n(|vm, _, _| {
+            vm.flush();
+            Ok(Value::ok(Value::Unit))
+        }),
         "Arc::new" => lookup("Rc::new"),
         "Arc::clone" => lookup("Rc::clone"),
         "Arc::strong_count" => lookup("Rc::strong_count"),

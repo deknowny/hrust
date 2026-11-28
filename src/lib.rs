@@ -13,6 +13,7 @@ pub mod iter;
 pub mod lexer;
 pub mod natives;
 pub mod parser;
+pub mod perms;
 pub mod types;
 pub mod value;
 pub mod vm;
@@ -24,9 +25,22 @@ use vm::{Limits, Sink, TrapKind, Vm};
 
 /// Parse and type-check a program.
 pub fn check_source(src: &str) -> Result<check::Checked, Diag> {
+    check_source_with(src, &perms::Permissions::default())
+}
+
+/// Parse and type-check a program with the given permissions (`--allow-*`).
+pub fn check_source_with(src: &str, perms: &perms::Permissions) -> Result<check::Checked, Diag> {
     let toks = lexer::lex(src)?;
     let (prog, _) = parser::parse_program(toks)?;
-    check::Checker::new().check_program(&prog)
+    let mut ck = check::Checker::new();
+    ck.perms = perms.clone();
+    ck.check_program(&prog)
+}
+
+/// Parse, check and compile with the given permissions.
+pub fn compile_source_with(src: &str, file: &str, perms: &perms::Permissions) -> Result<Program, Diag> {
+    let ck = check_source_with(src, perms)?;
+    compile::Compiler::new(&ck).compile(file)
 }
 
 /// Parse, check and compile to bytecode.
@@ -45,6 +59,7 @@ pub struct Outcome {
 pub const EXIT_PANIC: i32 = 101;
 pub const EXIT_FUEL: i32 = 102;
 pub const EXIT_MEMORY: i32 = 103;
+pub const EXIT_DENIED: i32 = 104;
 
 /// Execute a compiled program. With `capture`, stdout/stderr are collected
 /// into the outcome; otherwise they go to the process streams.
@@ -88,6 +103,13 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
                 TrapKind::StackOverflow => {
                     tail = format!("error: stack overflow (call depth limit {}) at {}\n", vm::MAX_FRAMES, at);
                     code = EXIT_PANIC;
+                }
+                TrapKind::Exit(c) => {
+                    code = c;
+                }
+                TrapKind::Denied(msg) => {
+                    tail = format!("error: permission denied: {} (at {})\n", msg, at);
+                    code = EXIT_DENIED;
                 }
                 TrapKind::Deadlock => {
                     tail = format!("error: deadlock: every thread is blocked (at {})\n", at);

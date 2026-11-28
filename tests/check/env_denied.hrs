@@ -1,0 +1,5 @@
+// ERROR H013 3:13
+fn main() {
+    let v = std::env::var("HOME");
+    println!("{:?}", v.is_ok());
+}

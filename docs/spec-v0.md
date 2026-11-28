@@ -240,13 +240,19 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 ## 7. CLI
 
 ```
-hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]   # check + compile + execute
+hrust run [FLAGS] FILE.hrs [ARGS...]               # check + compile + execute
 hrust check FILE.hrs                          # check only, exit 0/1
 hrust repl                                    # interactive
 ```
 
-Exit codes: program's own (0 / 101 panic), 1 check error, 2 usage/IO error,
-102 fuel exhausted, 103 memory limit.
+Flags go before the file, program arguments after it (`std::env::args`):
+`--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH,...]`,
+`--allow-net[=HOST,...]`, `--allow-env`, `--allow-time`, `--allow-threads`,
+`--allow-all`.
+
+Exit codes: program's own (0 / 101 panic / `std::process::exit`), 1 check
+error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit, 104 permission
+denied (a path outside `--allow-fs`).
 
 ## 8. Check errors
 

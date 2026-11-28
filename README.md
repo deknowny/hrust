@@ -43,12 +43,13 @@ No dependencies besides the Rust standard library; the `hrust` binary needs no t
 ## Usage
 
 ```sh
-hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]   # check, compile to bytecode, run
-hrust check FILE.hrs                                # type-check only: errors with line:col
+hrust run [FLAGS] FILE.hrs [ARGS...]   # check, compile to bytecode, run
+hrust check [FLAGS] FILE.hrs           # type-check only: errors with line:col
 hrust repl                                          # interactive session
 ```
 
-Exit codes: the program's own (0, or 101 on panic like Rust), 1 check error, 102 fuel exhausted, 103 memory limit.
+Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
+Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 permission denied.
 
 ## What v0 supports
 
@@ -127,12 +128,12 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 ### Permissions
 
-- [ ] `--allow-fs[=PATH]`: `std::fs` limited to PATH
+- [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path_outside_allow_fs_is_denied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [ ] `--allow-net[=HOST]`: networking limited to HOST
-- [ ] `--allow-env`: `std::env`
-- [ ] `--allow-time`: real clock (`Instant`, `SystemTime`); without it a deterministic virtual clock
+- [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
+- [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it `Instant` runs on the deterministic virtual clock and `SystemTime` is rejected
 - [ ] `--allow-threads`: OS threads; without it threads run as deterministic fibers
-- [ ] `--fuel=unlimited`, `--mem-limit`
+- [x] `--fuel=unlimited`, `--mem-limit`
 - [ ] the same permissions from an embedding host config
 - [ ] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both
 

@@ -315,6 +315,8 @@ pub struct Checker {
     node_pos: HashMap<NodeId, Pos>,
     deferred_uses: Vec<UseDecl>,
     deferring_uses: bool,
+    /// capabilities granted to the program (`--allow-*`)
+    pub perms: crate::perms::Permissions,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -419,6 +421,36 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("thread::Scope", "Scope"),
     ("time", "mod:time"),
     ("time::Duration", "Duration"),
+    ("time::Instant", "Instant"),
+    ("time::SystemTime", "SystemTime"),
+    ("time::UNIX_EPOCH", "time::UNIX_EPOCH"),
+    ("fs", "mod:fs"),
+    ("fs::read_to_string", "fs::read_to_string"),
+    ("fs::write", "fs::write"),
+    ("fs::read", "fs::read"),
+    ("fs::create_dir", "fs::create_dir"),
+    ("fs::create_dir_all", "fs::create_dir_all"),
+    ("fs::remove_file", "fs::remove_file"),
+    ("fs::remove_dir", "fs::remove_dir"),
+    ("fs::remove_dir_all", "fs::remove_dir_all"),
+    ("fs::rename", "fs::rename"),
+    ("fs::copy", "fs::copy"),
+    ("fs::exists", "fs::exists"),
+    ("env", "mod:env"),
+    ("env::var", "env::var"),
+    ("env::vars", "env::vars"),
+    ("env::args", "env::args"),
+    ("io", "mod:io"),
+    ("io::Result", "io::Result"),
+    ("io::Error", "io::Error"),
+    ("io::stdin", "io::stdin"),
+    ("io::stdout", "io::stdout"),
+    ("io::Read", "trait:io::Read"),
+    ("io::Write", "trait:io::Write"),
+    ("io::BufRead", "trait:io::BufRead"),
+    ("io::prelude", "mod:io::prelude"),
+    ("process", "mod:process"),
+    ("process::exit", "process::exit"),
 ];
 
 const PRELUDE: &[&str] = &[
@@ -504,6 +536,7 @@ impl Checker {
             node_pos: HashMap::new(),
             deferred_uses: vec![],
             deferring_uses: false,
+            perms: crate::perms::Permissions::default(),
         };
         c.sigs = parse_sigs(builtins::METHODS);
         c.assoc_sigs = parse_sigs(builtins::ASSOC);
@@ -565,6 +598,22 @@ impl Checker {
                 },
                 _ => return t,
             }
+        }
+    }
+
+    /// Check that a capability was granted (`--allow-*`), else H013.
+    fn require(&self, cap: &str, what: &str, pos: Pos) -> CResult<()> {
+        let ok = match cap {
+            "fs" => self.perms.fs.is_some(),
+            "env" => self.perms.env,
+            "time" => self.perms.time,
+            "net" => self.perms.net.is_some(),
+            _ => false,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(Diag::new("H013", format!("`{}` requires --allow-{}", what, cap), pos))
         }
     }
 
@@ -1564,8 +1613,15 @@ impl Checker {
                         let a = self.generic_args(last, 1, Some(env))?;
                         return Ok(Ty::App(c, a));
                     }
-                    "Duration" | "AtomicOrdering" | "PoisonError" | "RecvError" | "TryRecvError" | "JoinError" | "Scope" => {
+                    "Duration" | "AtomicOrdering" | "PoisonError" | "RecvError" | "TryRecvError" | "JoinError" | "Scope" | "Instant"
+                    | "SystemTime" | "SystemTimeError" | "IoError" | "Stdin" | "Stdout" => {
                         let c = match n {
+                            "Instant" => Con::Instant,
+                            "SystemTime" => Con::SystemTime,
+                            "SystemTimeError" => Con::SystemTimeError,
+                            "IoError" => Con::IoError,
+                            "Stdin" => Con::Stdin,
+                            "Stdout" => Con::Stdout,
                             "Duration" => Con::Duration,
                             "AtomicOrdering" => Con::AtomicOrdering,
                             "PoisonError" => Con::PoisonError,
@@ -1697,6 +1753,13 @@ impl Checker {
             "Receiver" | "sync::mpsc::Receiver" => Ty::App(Con::Receiver, self.generic_args(last, 1, env)?),
             "JoinHandle" | "thread::JoinHandle" => Ty::App(Con::JoinHandle, self.generic_args(last, 1, env)?),
             "Duration" | "time::Duration" => Ty::App(Con::Duration, vec![]),
+            "Instant" | "time::Instant" => Ty::App(Con::Instant, vec![]),
+            "SystemTime" | "time::SystemTime" => Ty::App(Con::SystemTime, vec![]),
+            "io::Error" => Ty::App(Con::IoError, vec![]),
+            "io::Result" => {
+                let a = self.generic_args(last, 1, env)?;
+                Ty::result(a[0].clone(), Ty::App(Con::IoError, vec![]))
+            }
             "AtomicOrdering" => Ty::App(Con::AtomicOrdering, vec![]),
             "AtomicUsize" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::Usize)]),
             "AtomicIsize" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::Isize)]),
@@ -3349,6 +3412,15 @@ impl Checker {
                 _ => {}
             }
         }
+        // std::time::UNIX_EPOCH / SystemTime::UNIX_EPOCH
+        if names.last() == Some(&"UNIX_EPOCH") {
+            let c = self.canon_path(&names).unwrap_or_default();
+            let owner = self.canon_path(&names[..names.len() - 1]).unwrap_or_default();
+            if c == "time::UNIX_EPOCH" || owner == "SystemTime" {
+                self.t.res.insert(e.id, Res::NumConst(ConstVal::Int(0, IntTy::U64)));
+                return Ok(Ty::App(Con::SystemTime, vec![]));
+            }
+        }
         // Type::assoc_fn as a value
         if names.len() >= 2 {
             if let Some((t, fty)) = self.assoc_fn_value(e, p)? {
@@ -3765,6 +3837,64 @@ impl Checker {
                 self.native_call(callee, "iter.from_fn", Aux::None);
                 return Ok(Some(Ty::iter(el)));
             }
+            f if f.starts_with("fs::") => {
+                self.require("fs", &format!("std::{}", f), callee.pos)?;
+                let io = |t: Ty| Ty::result(t, Ty::App(Con::IoError, vec![]));
+                let path = || Ty::Str;
+                let (params, ret) = match f {
+                    "fs::read_to_string" => (vec![path()], io(Ty::string())),
+                    "fs::read" => (vec![path()], io(Ty::vec(Ty::Int(IntTy::U8)))),
+                    "fs::write" => {
+                        let c = self.fresh();
+                        (vec![path(), c], io(Ty::unit()))
+                    }
+                    "fs::rename" => (vec![path(), path()], io(Ty::unit())),
+                    "fs::copy" => (vec![path(), path()], io(Ty::Int(IntTy::U64))),
+                    "fs::exists" => (vec![path()], io(Ty::Bool)),
+                    _ => (vec![path()], io(Ty::unit())),
+                };
+                self.check_args(args, &params, pos, &format!("`{}`", f))?;
+                self.native_call(callee, f, Aux::None);
+                return Ok(Some(ret));
+            }
+            "env::var" => {
+                self.require("env", "std::env::var", callee.pos)?;
+                self.check_args(args, &[Ty::Str], pos, "`env::var`")?;
+                self.native_call(callee, "env::var", Aux::None);
+                return Ok(Some(Ty::result(Ty::string(), Ty::App(Con::VarError, vec![]))));
+            }
+            "env::vars" => {
+                self.require("env", "std::env::vars", callee.pos)?;
+                self.check_args(args, &[], pos, "`env::vars`")?;
+                self.native_call(callee, "env::vars", Aux::None);
+                return Ok(Some(Ty::iter(Ty::Tuple(vec![Ty::string(), Ty::string()]))));
+            }
+            "env::args" => {
+                self.check_args(args, &[], pos, "`env::args`")?;
+                self.native_call(callee, "env::args", Aux::None);
+                return Ok(Some(Ty::iter(Ty::string())));
+            }
+            "io::stdin" | "io::stdout" => {
+                self.check_args(args, &[], pos, "this function")?;
+                self.native_call(callee, "identity_unit", Aux::None);
+                return Ok(Some(Ty::App(if full == "io::stdin" { Con::Stdin } else { Con::Stdout }, vec![])));
+            }
+            "process::exit" => {
+                self.check_args(args, &[Ty::Int(IntTy::I32)], pos, "`process::exit`")?;
+                self.native_call(callee, "process::exit", Aux::None);
+                return Ok(Some(Ty::Never));
+            }
+            "Instant::now" | "time::Instant::now" => {
+                self.check_args(args, &[], pos, "`Instant::now`")?;
+                self.native_call(callee, "Instant::now", Aux::None);
+                return Ok(Some(Ty::App(Con::Instant, vec![])));
+            }
+            "SystemTime::now" | "time::SystemTime::now" => {
+                self.require("time", "std::time::SystemTime::now", callee.pos)?;
+                self.check_args(args, &[], pos, "`SystemTime::now`")?;
+                self.native_call(callee, "SystemTime::now", Aux::None);
+                return Ok(Some(Ty::App(Con::SystemTime, vec![])));
+            }
             "thread::spawn" => {
                 if args.len() != 1 {
                     return Err(Diag::new("H004", "function takes 1 argument", pos));
@@ -4098,6 +4228,10 @@ impl Checker {
             Ty::App(Con::JoinHandle, a) => vec![("joinhandle", one(&a[0])), ("any", m)],
             Ty::App(Con::Scope, _) => vec![("scope", m)],
             Ty::App(Con::Duration, _) => vec![("duration", m.clone()), ("any", m)],
+            Ty::App(Con::Instant, _) => vec![("instant", m.clone()), ("any", m)],
+            Ty::App(Con::SystemTime, _) => vec![("systemtime", m.clone()), ("any", m)],
+            Ty::App(Con::Stdin, _) => vec![("stdin", m)],
+            Ty::App(Con::Stdout, _) => vec![("stdout", m)],
             Ty::App(Con::RefCell, a) => vec![("refcell", one(&a[0])), ("any", m)],
             Ty::App(Con::Cell, a) => vec![("cell", one(&a[0])), ("any", m)],
             _ => {
@@ -5441,6 +5575,7 @@ impl Checker {
                     Ty::Adt(a) => self.adts[*a as usize].display.is_some(),
                     Ty::App(Con::Rc, a) => return self.has_trait(&a[0], tr),
                     Ty::App(Con::RecvError | Con::TryRecvError | Con::SendError | Con::PoisonError, _) => true,
+                    Ty::App(Con::IoError | Con::VarError | Con::SystemTimeError, _) => true,
                     Ty::Inst(..) => self.satisfies(t, &TraitRef::Std("DisplayImpl".into())),
                     Ty::Var(_) => true,
                     _ => false,
