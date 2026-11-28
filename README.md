@@ -74,13 +74,81 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 - **Memory limit**: allocations are accounted in bytes; `--mem-limit 64M` (default 256M) stops runaway growth with `error: memory limit exceeded`. Call depth is limited too.
 - Deterministic: no clock, randomness, environment, files or network. `HashMap` iterates in insertion order (Rust leaves the order unspecified; portable programs must not depend on it).
 
-## Status and roadmap
+## Roadmap
 
-v0 — the language core above, differential-tested against `rustc` on Linux and macOS.
+Everything below is in scope for v0. A box is ticked in the same PR that does the work, with a link to the commit or test.
 
-- v0: run / check / repl, sandbox limits, the subset above
-- v1: modules, user traits, embedding API for host applications, more of std
-- v2: generics, borrow checking at compile time
+### Core (done)
+
+- [x] Lexer, parser, type checker, register-bytecode compiler, VM, CLI `run` / `check` / `repl` — [8bf1a61](https://github.com/deknowny/hrust/commit/8bf1a61)
+- [x] Differential tests against `rustc --edition 2021 -O` on Linux and macOS — [tests/diff.rs](https://github.com/deknowny/hrust/blob/main/tests/diff.rs), [fdf8b8d](https://github.com/deknowny/hrust/commit/fdf8b8d)
+- [x] Panics with Rust's messages and `line:col` — [tests/programs/panic_*.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs), [1a73cba](https://github.com/deknowny/hrust/commit/1a73cba)
+- [x] Match exhaustiveness and refutable `let` checks — [bdfdbdd](https://github.com/deknowny/hrust/commit/bdfdbdd)
+- [x] Sandbox limits: fuel, memory, call depth — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs), [fdf8b8d](https://github.com/deknowny/hrust/commit/fdf8b8d)
+
+### Language
+
+- [ ] Traits: `impl Trait for T`, default methods, `dyn Trait`
+- [ ] Generics: generic `fn` / `struct` / `enum` / `impl` with trait bounds
+- [ ] Borrow checker (NLL) at `check` time
+- [ ] Modules: `mod`, `use`, `pub`, several files
+- [ ] `macro_rules!`
+- [ ] Lifetimes in signatures (accepted and checked by the borrow checker)
+
+### Runtime
+
+- [ ] `Rc`, `RefCell`, `Cell`, `Weak`
+- [ ] Threads as deterministic fibers: `thread::spawn`, `thread::scope`, `Arc`, `Mutex`, `RwLock`, `mpsc`
+- [ ] I/O as capabilities, off by default, enabled by flag or config: `fs`, `env`, `time`, `random`
+- [ ] Snapshot and resume: `--snapshot-at`, `--snapshot-on-signal`, `hrust resume`
+- [ ] Async on fibers, tokio-style API: `#[tokio::main]`, `spawn`, `sleep`, `mpsc`, `oneshot`, `join!`, `select!`, `timeout`
+
+### Performance
+
+Median wall time in ms (Linux CI runner, process start included; full tables and method in [docs/perf.md](docs/perf.md)). Target: at least 3× faster than CPython on every task.
+
+| task | hrust (first) | hrust (now) | CPython | Lua 5.4 | target | done |
+|---|---:|---:|---:|---:|---:|:-:|
+| fib(30), calls | 201 | 81 | 68 | 42 | ≤ 23 | [ ] |
+| loop 10M, `%` + `wrapping_add` | 1251 | 335 | 985 | 162 | ≤ 330 | [x] |
+| strings, `format!` | 74 | 60 | 50 | 42 | ≤ 17 | [ ] |
+| HashMap | 129 | 83 | 62 | 11 | ≤ 21 | [ ] |
+| sort | 591 | 178 | 203 | 450 | ≤ 68 | [ ] |
+| struct methods | 284 | 127 | 41 | 23 | ≤ 14 | [ ] |
+| closures, iterators | 403 | 309 | 132 | 31 | ≤ 44 | [ ] |
+
+- [x] Benchmarks vs rustc, CPython, Lua, QuickJS, Node.js in CI — [benches/](https://github.com/deknowny/hrust/blob/main/benches), [9a78744](https://github.com/deknowny/hrust/commit/9a78744)
+- [x] Fused compare-and-branch, immediate operands, wrapping ops — [e4156ec](https://github.com/deknowny/hrust/commit/e4156ec), [acafd0d](https://github.com/deknowny/hrust/commit/acafd0d)
+- [x] Hot dispatch loop owns the value stack; in-place instruction matching — [6b438f9](https://github.com/deknowny/hrust/commit/6b438f9), [0985626](https://github.com/deknowny/hrust/commit/0985626)
+- [x] Fuel checked only at function entry and loop headers — [6f8f129](https://github.com/deknowny/hrust/commit/6f8f129)
+- [ ] Cheaper calls and returns
+- [ ] Unboxed number registers
+- [ ] Closures called from natives without re-entering the dispatch loop
+- [ ] `iter_mut` and `&mut` places without allocation
+- [ ] docs/perf.md with profile hot spots
+
+### Tooling
+
+- [x] `repl` — [src/main.rs](https://github.com/deknowny/hrust/blob/main/src/main.rs)
+- [x] `check` with rustc-like errors and `line:col` — [tests/check.rs](https://github.com/deknowny/hrust/blob/main/tests/check.rs)
+- [ ] `hrust fmt`
+- [ ] rust-analyzer support (`hrust ide` generates `rust-project.json`)
+- [ ] `hrust eject`: export to a normal Cargo project
+
+### Embedding
+
+- [ ] Embedding API (`Vm::new().grant(..).run(..)`)
+- [ ] `#[hrust::export]` for host functions and types
+- [ ] Host modules (`use host::...`)
+
+### Packages and batteries
+
+- [ ] `json` (serde_json-style)
+- [ ] `regex`
+- [ ] `time`
+- [ ] `hash` (sha2, crc)
+- [ ] `csv`
+- [ ] Packages from git with a hash lock
 
 ## License
 
