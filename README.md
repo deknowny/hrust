@@ -45,11 +45,15 @@ The core library (`hrust`) has no dependencies besides the Rust standard library
 ```sh
 hrust run [FLAGS] FILE.hrs [ARGS...]   # check, compile to bytecode, run
 hrust check [FLAGS] FILE.hrs           # type-check only: every error with line:col, as rustc
+hrust build [FLAGS] FILE.hrs [-o OUT]  # the same check, then rustc (through cargo) -> native binary ./FILE
+hrust build --run [FLAGS] FILE.hrs [ARGS...]   # build and run it (--mem-limit via `ulimit -v`)
+hrust build --eject[=DIR] FILE.hrs     # write the generated Cargo crate only
 hrust resume [FLAGS] SNAPSHOT.hsnap               # continue a program from a snapshot
 hrust repl                                          # interactive session
 ```
 
-Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--allow-all`.
+Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--epoch SECS`, `--allow-all`.
+`hrust build` needs `cargo` and `rustc`; the crate is kept in `$HRUST_BUILD_DIR` (default: the temp directory) between builds.
 Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
 
 Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`v.iter().map(f).sum()` with a closure in a variable) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Chains fused by the compiler (P5: a range, `map`/`filter` with closure literals, then `sum`/`count`/`fold`/`for_each`) are plain loops and can be snapshotted.
@@ -105,7 +109,7 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
 
 - `hrust run` and `hrust build` both type-check with the same `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (and before rustc in `build`).
-- At run time the path and host are checked on every call — by the VM in `run`, by the `fs`/`net` battery wrappers of the generated crate in `build`.
+- At run time the path, host and program are checked on every call — by the VM in `run`; in `build` by the generated crate, whose `std` is a facade over the real std (`batteries/hrust_std.rs`): `std::fs`, `std::net`, `std::process`, `env::args`, the clock and `thread::sleep` go through the leaf primitives of `batteries/hrust_rt.rs`, which use the VM's own permission code (`src/perms.rs`) with the flags given to `hrust build`. The `.hrs` source itself is compiled unchanged.
 
 ## Sandbox
 
@@ -147,7 +151,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Modes
 
 - [x] run: sandbox with fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
-- [ ] build: generated crate (`main.rs` + pure-Rust stubs of the batteries) → rustc → native binary; `--eject` writes the crate only; differential test "run == build" on all tests/programs (after traits and generics)
+- [x] build: generated crate (the program's files unchanged + a std facade + the batteries' own `.hrs` sources + `hrust_rt` leaf primitives) → rustc → native binary; `--run`, `--eject` writes the crate only; differential test "run == build" (stdout, stderr, exit code) on every program of tests/programs, examples, tests/batteries and the permission matrix tests/modes — [hrust-cli/src/build.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/src/build.rs), [hrust-cli/tests/modes.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/tests/modes.rs)
 
 ### Permissions
 
@@ -159,9 +163,9 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [ ] `--allow-threads`: OS threads (in `build`); in v0 the flag is an error — threads always run as deterministic fibers in `run`
 - [ ] `random`: seeded deterministic generator; real entropy behind a flag
 - [x] `--fuel=unlimited`, `--mem-limit` in `run`
-- [ ] `--mem-limit` in `build` (`ulimit -v` in `hrust build --run`, Linux)
+- [x] `--mem-limit` in `build` (`ulimit -v` in `hrust build --run`, Linux) — [hrust-cli/src/build.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/src/build.rs)
 - [ ] the same permissions from an embedding host config
-- [ ] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both
+- [x] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both — [tests/modes/](https://github.com/deknowny/hrust/tree/main/tests/modes) (`h013_*`, `fs_denied`, `net_denied`, `run_denied`, run == build)
 
 ### Performance
 

@@ -115,6 +115,34 @@ impl Permissions {
         Err(format!("hrust: host \"{}:{}\" is outside --allow-net=\"{}\"", host, port, list.join(",")))
     }
 
+    /// The permissions as command-line flags, one value per flag, so that
+    /// [`Permissions::parse_flag`] on each gives them back (`hrust build`
+    /// passes them to the generated crate this way). `args` are not included.
+    pub fn to_flags(&self) -> Vec<String> {
+        fn list<T: std::fmt::Display>(out: &mut Vec<String>, flag: &str, l: &Option<Vec<T>>) {
+            match l {
+                None => {}
+                Some(v) if v.is_empty() => out.push(flag.to_string()),
+                Some(v) => out.extend(v.iter().map(|x| format!("{}={}", flag, x))),
+            }
+        }
+        let mut out = Vec::new();
+        let fs: Option<Vec<String>> = self.fs.as_ref().map(|v| v.iter().map(|p| p.display().to_string()).collect());
+        list(&mut out, "--allow-fs", &fs);
+        list(&mut out, "--allow-net", &self.net);
+        list(&mut out, "--allow-run", &self.run);
+        if self.env {
+            out.push("--allow-env".to_string());
+        }
+        if self.time {
+            out.push("--allow-time".to_string());
+        }
+        if self.epoch != 0 {
+            out.push(format!("--epoch={}", self.epoch));
+        }
+        out
+    }
+
     /// Parse one command-line flag; returns false if it is not a permission flag.
     pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
         let (name, value) = match flag.split_once('=') {

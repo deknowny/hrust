@@ -1,0 +1,6 @@
+// hrust-args: --allow-fs
+// Naming std::process without --allow-run is H013 in both modes.
+fn main() {
+    let ok = std::process::Command::new("true").status().is_ok();
+    println!("{}", ok);
+}

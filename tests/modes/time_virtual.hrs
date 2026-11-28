@@ -1,0 +1,17 @@
+// hrust-args: --epoch=1700000000
+// Without --allow-time both modes run on the virtual clock: it starts at
+// --epoch and moves only with thread::sleep.
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn main() {
+    let start = Instant::now();
+    let t0 = SystemTime::now();
+    println!("{:?}", t0.duration_since(UNIX_EPOCH).unwrap());
+    thread::sleep(Duration::from_millis(1500));
+    println!("{:?} {:?}", start.elapsed(), Instant::now().duration_since(start));
+    thread::sleep(Duration::from_secs(3600));
+    println!("{:?}", t0.elapsed().unwrap());
+    println!("{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs());
+    println!("{}", UNIX_EPOCH.duration_since(t0).is_err());
+}

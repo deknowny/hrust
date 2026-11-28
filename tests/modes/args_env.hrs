@@ -1,0 +1,11 @@
+// hrust-args: --allow-env
+// env::args() starts with the script path in both modes; --allow-env opens env::var.
+use std::env;
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    println!("{:?} {}", args, env::args().len());
+    println!("{:?}", env::var("HRUST_MODES_SURELY_UNSET"));
+    let n = env::vars().filter(|(k, _)| k == "HRUST_MODES_SURELY_UNSET").count();
+    println!("{}", n);
+}

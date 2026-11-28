@@ -1,0 +1,257 @@
+//! The std of a native build. `hrust build` generates a crate whose
+//! dependency named `std` is this crate (`std = { package = "hrust_std" }`), so
+//! the program — the same `.hrs` source, unchanged — and the batteries see
+//! std through it: everything is std's own (`pub use ::std::*`), except the
+//! parts the VM gates or overlays, which go through the leaf primitives of
+//! `hrust_rt` with the same permission checks as `hrust run`:
+//!
+//! - `fs`: every function the VM provides checks its paths (`--allow-fs`);
+//! - `env`: `args()` starts with the script path, `vars()` is sorted (as in the VM);
+//! - `time`: `Instant` / `SystemTime` on the virtual clock without `--allow-time`;
+//! - `thread::sleep`: moves the virtual clock without `--allow-time`;
+//! - `process` and `net`: the `std_process` / `std_net` batteries (`--allow-run`,
+//!   `--allow-net`), `process::exit` is std's.
+//!
+//! Naming a gated module without its flag is rejected by `check` (H013) before
+//! rustc runs, so these wrappers only check paths, hosts and programs.
+
+pub use ::std::*;
+
+#[path = "std_process.hrs"]
+mod process_battery;
+
+#[path = "std_net.hrs"]
+mod net_battery;
+
+pub mod process {
+    pub use crate::process_battery::*;
+    pub use ::std::process::exit;
+}
+
+pub mod net {
+    pub use crate::net_battery::*;
+}
+
+pub mod fs {
+    pub use ::std::fs::*;
+    use ::std::io;
+    use ::std::path::{Path, PathBuf};
+
+    fn checked<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
+        hrust_rt::check_path(&p.as_ref().to_string_lossy())
+    }
+
+    pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String> {
+        ::std::fs::read_to_string(checked(path)?)
+    }
+
+    pub fn read<P: AsRef<Path>>(path: P) -> io::Result<Vec<u8>> {
+        ::std::fs::read(checked(path)?)
+    }
+
+    pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result<()> {
+        ::std::fs::write(checked(path)?, contents)
+    }
+
+    pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
+        ::std::fs::create_dir(checked(path)?)
+    }
+
+    pub fn create_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
+        ::std::fs::create_dir_all(checked(path)?)
+    }
+
+    pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
+        ::std::fs::remove_file(checked(path)?)
+    }
+
+    pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
+        ::std::fs::remove_dir(checked(path)?)
+    }
+
+    pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
+        ::std::fs::remove_dir_all(checked(path)?)
+    }
+
+    pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
+        let from = checked(from)?;
+        ::std::fs::rename(from, checked(to)?)
+    }
+
+    pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+        let from = checked(from)?;
+        ::std::fs::copy(from, checked(to)?)
+    }
+
+    pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool> {
+        checked(path)?.try_exists()
+    }
+}
+
+pub mod env {
+    pub use ::std::env::*;
+
+    /// The script path, then the program's arguments (as in `hrust run`).
+    pub fn args() -> ::std::vec::IntoIter<String> {
+        hrust_rt::args().into_iter()
+    }
+
+    /// The environment, sorted by name (as in `hrust run`).
+    pub fn vars() -> ::std::vec::IntoIter<(String, String)> {
+        let mut v: Vec<(String, String)> = ::std::env::vars().collect();
+        v.sort();
+        v.into_iter()
+    }
+}
+
+pub mod thread {
+    pub use ::std::thread::*;
+
+    /// Without `--allow-time` the virtual clock moves and nothing waits, as in
+    /// `hrust run`; with it, a real sleep.
+    pub fn sleep(dur: ::std::time::Duration) {
+        if hrust_rt::time_real() {
+            ::std::thread::sleep(dur)
+        } else {
+            hrust_rt::sleep_virtual(dur.as_nanos().min(u64::MAX as u128) as u64)
+        }
+    }
+}
+
+pub mod time {
+    //! `Instant` and `SystemTime` with std's API over std's types, read from
+    //! the virtual clock without `--allow-time` (`Instant` starts at the
+    //! program's start, `SystemTime` at `--epoch`) and from the real one with it.
+    use ::std::fmt;
+    use ::std::ops::{Add, AddAssign, Sub, SubAssign};
+    use ::std::sync::OnceLock;
+    pub use ::std::time::{Duration, SystemTimeError, TryFromFloatSecsError};
+
+    fn start() -> ::std::time::Instant {
+        static S: OnceLock<::std::time::Instant> = OnceLock::new();
+        *S.get_or_init(::std::time::Instant::now)
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Instant(::std::time::Instant);
+
+    impl Instant {
+        pub fn now() -> Instant {
+            if hrust_rt::time_real() {
+                Instant(::std::time::Instant::now())
+            } else {
+                Instant(start() + Duration::from_nanos(hrust_rt::clock()))
+            }
+        }
+        pub fn elapsed(&self) -> Duration {
+            Instant::now().0.saturating_duration_since(self.0)
+        }
+        pub fn duration_since(&self, earlier: Instant) -> Duration {
+            self.0.saturating_duration_since(earlier.0)
+        }
+        pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> {
+            self.0.checked_duration_since(earlier.0)
+        }
+        pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
+            self.0.saturating_duration_since(earlier.0)
+        }
+        pub fn checked_add(&self, d: Duration) -> Option<Instant> {
+            self.0.checked_add(d).map(Instant)
+        }
+        pub fn checked_sub(&self, d: Duration) -> Option<Instant> {
+            self.0.checked_sub(d).map(Instant)
+        }
+    }
+
+    impl Add<Duration> for Instant {
+        type Output = Instant;
+        fn add(self, d: Duration) -> Instant {
+            Instant(self.0 + d)
+        }
+    }
+    impl Sub<Duration> for Instant {
+        type Output = Instant;
+        fn sub(self, d: Duration) -> Instant {
+            Instant(self.0 - d)
+        }
+    }
+    impl Sub<Instant> for Instant {
+        type Output = Duration;
+        fn sub(self, o: Instant) -> Duration {
+            self.0.saturating_duration_since(o.0)
+        }
+    }
+    impl AddAssign<Duration> for Instant {
+        fn add_assign(&mut self, d: Duration) {
+            self.0 += d;
+        }
+    }
+    impl SubAssign<Duration> for Instant {
+        fn sub_assign(&mut self, d: Duration) {
+            self.0 -= d;
+        }
+    }
+    impl fmt::Debug for Instant {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            fmt::Debug::fmt(&self.0, f)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct SystemTime(::std::time::SystemTime);
+
+    pub const UNIX_EPOCH: SystemTime = SystemTime(::std::time::UNIX_EPOCH);
+
+    impl SystemTime {
+        pub const UNIX_EPOCH: SystemTime = UNIX_EPOCH;
+
+        pub fn now() -> SystemTime {
+            if hrust_rt::time_real() {
+                SystemTime(::std::time::SystemTime::now())
+            } else {
+                let since = Duration::from_secs(hrust_rt::epoch()) + Duration::from_nanos(hrust_rt::clock());
+                SystemTime(::std::time::UNIX_EPOCH + since)
+            }
+        }
+        pub fn duration_since(&self, earlier: SystemTime) -> Result<Duration, SystemTimeError> {
+            self.0.duration_since(earlier.0)
+        }
+        pub fn elapsed(&self) -> Result<Duration, SystemTimeError> {
+            SystemTime::now().0.duration_since(self.0)
+        }
+        pub fn checked_add(&self, d: Duration) -> Option<SystemTime> {
+            self.0.checked_add(d).map(SystemTime)
+        }
+        pub fn checked_sub(&self, d: Duration) -> Option<SystemTime> {
+            self.0.checked_sub(d).map(SystemTime)
+        }
+    }
+
+    impl Add<Duration> for SystemTime {
+        type Output = SystemTime;
+        fn add(self, d: Duration) -> SystemTime {
+            SystemTime(self.0 + d)
+        }
+    }
+    impl Sub<Duration> for SystemTime {
+        type Output = SystemTime;
+        fn sub(self, d: Duration) -> SystemTime {
+            SystemTime(self.0 - d)
+        }
+    }
+    impl AddAssign<Duration> for SystemTime {
+        fn add_assign(&mut self, d: Duration) {
+            self.0 += d;
+        }
+    }
+    impl SubAssign<Duration> for SystemTime {
+        fn sub_assign(&mut self, d: Duration) {
+            self.0 -= d;
+        }
+    }
+    impl fmt::Debug for SystemTime {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            fmt::Debug::fmt(&self.0, f)
+        }
+    }
+}

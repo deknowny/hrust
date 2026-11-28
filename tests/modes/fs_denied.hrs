@@ -1,0 +1,26 @@
+// hrust-args: --allow-fs=target/hrust-modes-fs
+// A path outside --allow-fs is an io::Error PermissionDenied in both modes.
+use std::fs;
+use std::io;
+
+fn main() -> io::Result<()> {
+    let dir = "target/hrust-modes-fs";
+    fs::create_dir_all(dir)?;
+    fs::write(format!("{}/a.txt", dir), "inside")?;
+    println!("{}", fs::read_to_string(format!("{}/a.txt", dir))?);
+    for p in ["Cargo.toml", "target/hrust-modes-fs/../x.txt", "/etc/hosts"] {
+        match fs::read_to_string(p) {
+            Ok(_) => println!("{}: read", p),
+            Err(e) => println!("{}: {:?}", p, e),
+        }
+    }
+    match fs::copy(format!("{}/a.txt", dir), "target/b.txt") {
+        Ok(n) => println!("copied {}", n),
+        Err(e) => println!("copy: {:?}", e),
+    }
+    fs::remove_dir_all(dir)?;
+    let r = fs::write("outside.txt", "x");
+    println!("{:?}", r.is_err());
+    r.unwrap();
+    Ok(())
+}

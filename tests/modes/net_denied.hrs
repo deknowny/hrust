@@ -1,0 +1,16 @@
+// hrust-args: --allow-net=example.invalid:81
+// A host outside --allow-net is an io::Error PermissionDenied in both modes.
+use std::net::TcpStream;
+
+fn main() {
+    for addr in ["127.0.0.1:9", "example.invalid:80", "EXAMPLE.invalid:80"] {
+        match TcpStream::connect(addr) {
+            Ok(_) => println!("{}: connected", addr),
+            Err(e) => println!("{}: {:?}", addr, e),
+        }
+    }
+    match ureq::get("http://127.0.0.1:9/x").call() {
+        Ok(r) => println!("status {}", r.status()),
+        Err(e) => println!("ureq: {}", e),
+    }
+}
