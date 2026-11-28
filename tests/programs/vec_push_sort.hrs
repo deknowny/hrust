@@ -1,0 +1,51 @@
+// `v.push(x)` on owned local Vecs (fused) and through references, `sort`
+// of integers (signed, and u64 above i64::MAX), `sort_by_key`.
+
+fn fill(v: &mut Vec<i32>, n: i32) {
+    for i in 0..n {
+        v.push(i * i);
+    }
+}
+
+fn main() {
+    let mut v: Vec<u64> = Vec::new();
+    let mut x = 7u64;
+    for _ in 0..1000 {
+        x = x * 48271 % 2147483647;
+        v.push(x >> 8);
+    }
+    v.push(v.len() as u64);
+    let mut a = v.clone();
+    a.sort();
+    let mut b = v.clone();
+    b.sort_by_key(|k| k % 100);
+    a.dedup();
+    println!("{} {} {} {} {}", a.len(), a[0], a[a.len() - 1], b[0] % 100, b[999]);
+
+    let mut big: Vec<u64> = vec![u64::MAX, 1, 1 << 63, 0, (1 << 63) - 1];
+    big.sort();
+    let mut neg = vec![3i64, -5, i64::MIN, i64::MAX, 0, -1];
+    neg.sort_unstable();
+    let mut small = vec![200u8, 3, 255, 0];
+    small.sort();
+    let mut us: Vec<usize> = vec![usize::MAX, 2, 1];
+    us.sort();
+    println!("{:?} {:?} {:?} {:?}", big, neg, small, us);
+
+    let mut w = vec![];
+    fill(&mut w, 5);
+    let r = &mut w;
+    r.push(-1);
+    let mut words: Vec<String> = Vec::new();
+    for s in ["pear", "fig", "apple"] {
+        words.push(s.to_string());
+    }
+    words.push(format!("{}", words.len()));
+    words.sort();
+    let mut pairs = vec![(2, 'b'), (1, 'z'), (2, 'a')];
+    pairs.push((0, 'q'));
+    pairs.sort();
+    let mut by = vec![10, 21, 30, 41, 50];
+    by.sort_by_key(|x| x % 2);
+    println!("{:?} {:?} {:?} {:?}", w, words, pairs, by);
+}

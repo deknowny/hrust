@@ -2178,6 +2178,21 @@ impl<'a> Compiler<'a> {
                 return Ok(());
             }
         }
+        // `v.push(x)` on an owned local Vec: move the Vec into the argument
+        // register around the call (the argument is evaluated first, as in Rust)
+        if let (Res::Method { target: MethodTarget::Native(key, _), .. }, [arg]) = (&res, args) {
+            if key == "vec.push" {
+                if let Some(vreg) = self.owned_vec_local(recv) {
+                    let base = self.alloc_n(2);
+                    self.expr_move(arg, base + 1)?;
+                    self.emit(Op::Take(base, vreg));
+                    let id = self.nat("owned.vec_push", name_pos)?;
+                    self.emit_at(Op::Native(id, base, 2, dst, 0), name_pos);
+                    self.emit(Op::Take(vreg, base));
+                    return Ok(());
+                }
+            }
+        }
         let n = args.len() as u32 + 1;
         let base = self.alloc_n(n);
         match res {
@@ -2267,6 +2282,22 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
         }
         Ok(())
+    }
+
+    /// Register of an owned local `Vec` (not a reference to one).
+    fn owned_vec_local(&mut self, e: &Expr) -> Option<Reg> {
+        let lid = self.local_of(e)?;
+        if self.alias.contains(&lid) || !self.ck.t.locals[lid as usize].owned {
+            return None;
+        }
+        let t = self.ck.t.raw_locals.get(lid as usize).cloned()?;
+        if !matches!(self.rt(&t), Ty::App(Con::Vec, _)) {
+            return None;
+        }
+        match self.st.locals.get(&lid) {
+            Some(Slot::Reg(r)) => Some(*r),
+            _ => None,
+        }
     }
 
     /// `*m.entry(k).or_insert(d) op= x` with `m` an owned local `HashMap` of
