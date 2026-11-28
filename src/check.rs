@@ -231,6 +231,8 @@ pub struct Tables {
 }
 
 pub struct Checked {
+    /// type errors in function bodies; those bodies are left out (`has_body = false`)
+    pub errors: Vec<Diag>,
     /// per user type: some field holds a reference (`struct P<'a> { s: &'a str }`)
     pub adt_refs: Vec<bool>,
     pub files: Vec<String>,
@@ -315,6 +317,10 @@ pub struct Checker {
     pat_ref: Option<bool>,
     /// the next `check_args` checks reference levels (parameters declared by the program)
     strict_args: bool,
+    /// nodes typed in the current body (dropped if the body has an error)
+    cur_nodes: Vec<NodeId>,
+    /// type errors of function bodies (checking continues with the next body)
+    body_errors: Vec<Diag>,
     fns: Vec<FnDef>,
     consts: Vec<ConstDef>,
     adt_by_name: HashMap<String, AdtId>,
@@ -549,6 +555,8 @@ impl Checker {
             assoc_env: vec![],
             pat_ref: None,
             strict_args: false,
+            cur_nodes: vec![],
+            body_errors: vec![],
             fns: vec![],
             consts: vec![],
             adt_by_name: HashMap::new(),
@@ -1114,10 +1122,32 @@ impl Checker {
             self.unify(&c.ty, &t, c.expr.pos)?;
             self.end_body()?;
         }
-        // fn bodies
+        // fn bodies: an error ends its body; the other bodies are still checked
+        let mut errors = Vec::new();
         for i in 0..self.fns.len() {
-            self.check_fn(i as FnId)?;
+            self.cur_nodes.clear();
+            if let Err(d) = self.check_fn(i as FnId) {
+                errors.push(d);
+                // forget the failed body: it is neither finalized nor borrow-checked
+                for id in std::mem::take(&mut self.cur_nodes) {
+                    self.t.ty.remove(&id);
+                    self.t.res.remove(&id);
+                    self.t.inst.remove(&id);
+                    self.t.coerce.remove(&id);
+                    self.t.closures.remove(&id);
+                    self.node_pos.remove(&id);
+                }
+                self.fns[i].has_body = false;
+                self.pending.clear();
+                self.closures.clear();
+                self.loops.clear();
+                self.generic_env.clear();
+                self.assoc_env.clear();
+                self.pat_ref = None;
+                self.strict_args = false;
+            }
         }
+        self.body_errors = errors;
         self.enter_mod("");
         let main = match self.fn_by_name.get("main") {
             Some(m) => *m,
@@ -1207,6 +1237,7 @@ impl Checker {
             }
         }
         Ok(Checked {
+            errors: std::mem::take(&mut self.body_errors),
             adt_refs,
             files: prog.files.clone(),
             sources: prog.sources.clone(),
@@ -2053,6 +2084,7 @@ impl Checker {
     }
 
     fn set_ty(&mut self, id: NodeId, t: &Ty, pos: Pos) {
+        self.cur_nodes.push(id);
         self.t.ty.insert(id, t.clone());
         self.node_pos.insert(id, pos);
     }

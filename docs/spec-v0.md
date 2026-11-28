@@ -351,7 +351,17 @@ for a snapshot.
 ```
 error[H003]: mismatched types: expected `i32`, found `String`
  --> prog.hrs:12:17
+
+error[H020]: use of moved value: `s`
+ --> prog.hrs:20:9
+
+error: aborting due to 2 previous errors
 ```
+
+All errors are reported, as rustc does: an error inside a function body ends
+checking of that body only, the other bodies are still type-checked, and the
+bodies that type-check are borrow-checked (one error per moved value and per
+position). Errors in item declarations stop checking.
 
 | code | meaning |
 |------|---------|
@@ -386,7 +396,8 @@ error[H003]: mismatched types: expected `i32`, found `String`
   and message must match.
 - `examples/*.hrs` — short examples, differential-tested the same way.
 - `tests/limits.rs` (+ `tests/limits/*.hrs`) — fuel, memory, call depth.
-- `tests/check/*.hrs` — expected `check` errors (`// ERROR H003 12:17`).
+- `tests/check/*.hrs` — expected `check` errors, all of them in order
+  (`// ERROR H003 12:17` or `// ERROR H003 2:5, H020 10:20`).
 - `tests/borrowck/*.hrs` — borrow-checker corpus: `// rustc: ok` or
-  `// rustc: E0xxx LINE`, checked against `rustc --emit=metadata`; hrust must
-  give the same verdict on the same line.
+  `// rustc: E0xxx LINE, E0yyy LINE`, checked against `rustc --emit=metadata`;
+  hrust must report the same number of errors on the same lines.

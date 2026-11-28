@@ -1,0 +1,11 @@
+// rustc: E0382 5, E0502 9
+fn main() {
+    let s = String::from("a");
+    let t = s;
+    println!("{}", s);
+    println!("{}", s);
+    let mut v = vec![1];
+    let r = &v;
+    v.push(2);
+    println!("{:?} {}", r, t);
+}

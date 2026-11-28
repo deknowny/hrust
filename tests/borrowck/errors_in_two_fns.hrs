@@ -1,0 +1,15 @@
+// rustc: E0382 6, E0515 10
+fn take(v: Vec<i32>) {}
+fn first() {
+    let v = vec![1];
+    take(v);
+    println!("{:?}", v);
+}
+fn second() -> &'static str {
+    let s = String::from("x");
+    &s
+}
+fn main() {
+    first();
+    println!("{}", second());
+}

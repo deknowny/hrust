@@ -1,6 +1,6 @@
 //! Borrow-checker corpus: each `tests/borrowck/*.hrs` starts with
-//! `// rustc: ok` or `// rustc: E0xxx LINE` (rustc's verdict and the line of
-//! its first error). The test checks that header against
+//! `// rustc: ok` or `// rustc: E0xxx LINE, E0yyy LINE, ...` (rustc's verdict:
+//! every error with the line it points at). The test checks that header against
 //! `rustc --edition 2021 --emit=metadata` (the corpus stays true to rustc) and
 //! compares `hrust check`: programs rustc accepts must be accepted, and
 //! programs rustc rejects must be rejected on rustc's line.
@@ -11,7 +11,8 @@ use std::process::Command;
 #[derive(Debug, PartialEq)]
 enum Verdict {
     Ok,
-    Err(String, u32),
+    /// (error code, line) of every error
+    Err(Vec<(String, u32)>),
 }
 
 fn header(src: &str) -> Option<Verdict> {
@@ -20,10 +21,14 @@ fn header(src: &str) -> Option<Verdict> {
     if rest.trim() == "ok" {
         return Some(Verdict::Ok);
     }
-    let mut it = rest.split_whitespace();
-    let code = it.next()?.to_string();
-    let line = it.next()?.parse().ok()?;
-    Some(Verdict::Err(code, line))
+    let mut errs = Vec::new();
+    for part in rest.split(',') {
+        let mut it = part.split_whitespace();
+        let code = it.next()?.to_string();
+        let line = it.next()?.parse().ok()?;
+        errs.push((code, line));
+    }
+    Some(Verdict::Err(errs))
 }
 
 /// rustc's verdict: the first `error[Exxxx]` and the line its `-->` points at.
@@ -42,6 +47,7 @@ fn rustc_verdict(src: &Path, out_dir: &Path) -> Result<Verdict, String> {
         return Ok(Verdict::Ok);
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut errs = Vec::new();
     let mut lines = stderr.lines();
     while let Some(l) = lines.next() {
         if let Some(rest) = l.strip_prefix("error[") {
@@ -51,12 +57,16 @@ fn rustc_verdict(src: &Path, out_dir: &Path) -> Result<Verdict, String> {
                     let mut parts = loc.rsplitn(3, ':');
                     let _col = parts.next();
                     let line = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                    return Ok(Verdict::Err(code, line));
+                    errs.push((code, line));
+                    break;
                 }
             }
         }
     }
-    Err(format!("rustc failed without an error code:\n{}", stderr))
+    if errs.is_empty() {
+        return Err(format!("rustc failed without an error code:\n{}", stderr));
+    }
+    Ok(Verdict::Err(errs))
 }
 
 fn files() -> Vec<PathBuf> {
@@ -98,12 +108,18 @@ fn borrowck_corpus() {
         match (&expected, got) {
             (Verdict::Ok, Ok(_)) => agree += 1,
             (Verdict::Ok, Err(d)) => failures.push(format!("{}: rustc accepts, hrust rejects at {}: [{}] {}", name, d.pos, d.code, d.msg)),
-            (Verdict::Err(code, line), Ok(_)) => pending.push(format!("{}: rustc {} at line {}, hrust accepts", name, code, line)),
-            (Verdict::Err(code, line), Err(d)) => {
-                if d.pos.line == *line {
+            (Verdict::Err(errs), Ok(_)) => pending.push(format!("{}: rustc {:?}, hrust accepts", name, errs)),
+            (Verdict::Err(errs), Err(d)) => {
+                // same number of errors on the same lines
+                let mut want: Vec<u32> = errs.iter().map(|e| e.1).collect();
+                let mut got: Vec<u32> = d.all().iter().map(|x| x.pos.line).collect();
+                want.sort();
+                got.sort();
+                if want == got {
                     agree += 1;
                 } else {
-                    failures.push(format!("{}: rustc {} at line {}, hrust [{}] at {}: {}", name, code, line, d.code, d.pos, d.msg));
+                    let shown: Vec<String> = d.all().iter().map(|x| format!("[{}] {}: {}", x.code, x.pos, x.msg)).collect();
+                    failures.push(format!("{}: rustc {:?}, hrust {}", name, errs, shown.join("; ")));
                 }
             }
         }

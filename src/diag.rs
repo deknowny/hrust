@@ -23,15 +23,46 @@ pub struct Diag {
     pub pos: Pos,
     /// file name when the error is in a module file (else the caller's file)
     pub file: Option<String>,
+    /// further errors reported together with this one (in order)
+    pub more: Vec<Diag>,
 }
 
 impl Diag {
     pub fn new(code: &'static str, msg: impl Into<String>, pos: Pos) -> Diag {
-        Diag { code, msg: msg.into(), pos, file: None }
+        Diag { code, msg: msg.into(), pos, file: None, more: vec![] }
     }
 
-    pub fn render(&self, file: &str) -> String {
+    /// One diagnostic carrying several errors (the first is the primary one).
+    pub fn many(mut errs: Vec<Diag>) -> Option<Diag> {
+        if errs.is_empty() {
+            return None;
+        }
+        let mut first = errs.remove(0);
+        first.more.extend(errs);
+        Some(first)
+    }
+
+    /// All errors, in order.
+    pub fn all(&self) -> Vec<&Diag> {
+        let mut v = vec![self];
+        v.extend(self.more.iter());
+        v
+    }
+
+    fn render_one(&self, file: &str) -> String {
         let file = self.file.as_deref().unwrap_or(file);
         format!("error[{}]: {}\n --> {}:{}:{}\n", self.code, self.msg, file, self.pos.line, self.pos.col)
+    }
+
+    /// Every error, then `error: aborting due to N previous error(s)` as rustc does.
+    pub fn render(&self, file: &str) -> String {
+        let mut out = String::new();
+        for d in self.all() {
+            out.push_str(&d.render_one(file));
+            out.push('\n');
+        }
+        let n = 1 + self.more.len();
+        out.push_str(&format!("error: aborting due to {} previous error{}\n", n, if n == 1 { "" } else { "s" }));
+        out
     }
 }
