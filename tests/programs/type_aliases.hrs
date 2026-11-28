@@ -1,0 +1,184 @@
+// Type aliases (expanded where used), manual `impl Debug`, `u8` ASCII methods,
+// `&CONST` promoted to 'static, impl selection by the index type.
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::{Index, IndexMut};
+
+#[derive(Debug)]
+pub struct MyErr(String);
+
+impl fmt::Display for MyErr {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "E:{}", self.0)
+    }
+}
+
+type Result<T> = std::result::Result<T, MyErr>;
+pub type Map<K, V> = BTreeMap<K, V>;
+type Grid = Vec<Vec<u8>>;
+type Counts = Map<String, usize>;
+
+mod inner {
+    use std::collections::HashSet;
+    pub type Names = Vec<String>;
+    pub type Seen = HashSet<u32>;
+    pub fn names() -> Names {
+        vec!["x".to_string(), "y".to_string()]
+    }
+}
+
+fn parse(s: &str) -> Result<i32> {
+    s.parse::<i32>().map_err(|e| MyErr(e.to_string()))
+}
+
+enum Tree {
+    Leaf(i32),
+    Node(Vec<Tree>),
+}
+
+impl fmt::Debug for Tree {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Tree::Leaf(n) => write!(f, "L{}", n),
+            Tree::Node(xs) => {
+                f.write_str("N")?;
+                write!(f, "{:?}", xs)
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Holder {
+    t: Tree,
+    o: Option<Tree>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Cell {
+    Empty,
+    Num(i64),
+    List(Vec<Cell>),
+}
+
+const EMPTY: Cell = Cell::Empty;
+
+impl Index<usize> for Cell {
+    type Output = Cell;
+    fn index(&self, i: usize) -> &Cell {
+        match self {
+            Cell::List(v) => v.get(i).unwrap_or(&EMPTY),
+            _ => &EMPTY,
+        }
+    }
+}
+
+impl Index<&str> for Cell {
+    type Output = Cell;
+    fn index(&self, k: &str) -> &Cell {
+        if k != "first" {
+            return &EMPTY;
+        }
+        match self {
+            Cell::List(v) => v.first().unwrap_or(&EMPTY),
+            _ => &EMPTY,
+        }
+    }
+}
+
+impl IndexMut<usize> for Cell {
+    fn index_mut(&mut self, i: usize) -> &mut Cell {
+        match self {
+            Cell::List(v) => &mut v[i],
+            _ => panic!("not a list"),
+        }
+    }
+}
+
+impl IndexMut<&str> for Cell {
+    fn index_mut(&mut self, k: &str) -> &mut Cell {
+        if let Cell::Empty = self {
+            *self = Cell::List(vec![Cell::Empty]);
+        }
+        match self {
+            Cell::List(v) if k == "first" => &mut v[0],
+            _ => panic!("no key {}", k),
+        }
+    }
+}
+
+trait Pick {
+    fn pick(&self, c: &Cell) -> i64;
+}
+
+impl Pick for usize {
+    fn pick(&self, c: &Cell) -> i64 {
+        match &c[*self] {
+            Cell::Num(n) => *n,
+            _ => -1,
+        }
+    }
+}
+
+fn pick<P: Pick>(c: &Cell, p: P) -> i64 {
+    p.pick(c)
+}
+
+struct Writer {
+    depth: usize,
+}
+
+impl Writer {
+    // `out` cannot be stored in `self` (elided lifetimes): it stays usable after the call
+    fn emit(&mut self, out: &mut String, s: &str) {
+        self.depth += 1;
+        out.push_str(s);
+    }
+}
+
+fn main() {
+    let mut m: Map<String, i32> = Map::new();
+    m.insert("a".to_string(), 1);
+    println!("{:?} {:?}", m.get("a"), m);
+    let g: Grid = vec![vec![1, 2], vec![]];
+    println!("{:?}", g);
+    let mut c = Counts::new();
+    *c.entry("w".to_string()).or_insert(0) += 2;
+    println!("{:?}", c);
+    println!("{:?}", parse("12"));
+    match parse("x") {
+        Ok(_) => {}
+        Err(e) => println!("{}", e),
+    }
+    let n: inner::Names = inner::names();
+    let mut seen = inner::Seen::new();
+    seen.insert(3);
+    println!("{:?} {}", n, seen.contains(&3));
+
+    let h = Holder { t: Tree::Node(vec![Tree::Leaf(1), Tree::Node(vec![])]), o: Some(Tree::Leaf(7)) };
+    println!("{:?}", h);
+    println!("{:?}", vec![Tree::Leaf(5)]);
+
+    for b in "aZ9 _\n~".bytes() {
+        print!("{}{}{}{} ", b.is_ascii_alphabetic() as u8, b.is_ascii_digit() as u8, b.is_ascii_whitespace() as u8, b.to_ascii_uppercase() as char);
+    }
+    println!();
+    println!("{}", b'q'.eq_ignore_ascii_case(&b'Q'));
+
+    let mut cell = Cell::List(vec![Cell::Num(4), Cell::Num(5)]);
+    println!("{:?} {:?} {:?} {:?}", cell[1], cell["first"], cell[9], Cell::Num(1)[0]);
+    cell[0] = Cell::Num(40);
+    cell["first"] = Cell::List(vec![]);
+    println!("{:?}", cell);
+    let mut e = Cell::Empty;
+    e["first"] = Cell::Num(1);
+    println!("{:?} {}", e, pick(&Cell::List(vec![Cell::Num(8)]), 0));
+
+    let mut w = Writer { depth: 0 };
+    let mut out = String::new();
+    for s in ["a", "b", "c"] {
+        w.emit(&mut out, s);
+        out.push('|');
+    }
+    println!("{} {}", out, w.depth);
+}

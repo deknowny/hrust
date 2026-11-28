@@ -63,10 +63,12 @@ Items
   `Eq`, `PartialOrd`, `Ord`, `Hash`, `Default`, `ToString`,
   `Iterator<Item = T>`, `Fn*`; `Sized`, `Send`, `Sync`, `?Sized` and lifetime
   bounds are accepted and need no check.
-- Std trait impls: `fmt::Display`, `Default`, `From<T>` (used by `?`, `T::from`,
+- Std trait impls: `fmt::Display`, `fmt::Debug` (non-generic types; used by
+  `{:?}` and by derived `Debug` of types holding them; `{:#?}` gets the same
+  text), `Default`, `From<T>` (used by `?`, `T::from`,
   `.into()`; non-generic target types), `Iterator` (`type Item`, `fn next`; the
   type then works with `for`, every adapter and consumer, and as
-  `impl Iterator`). `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`,
+  `impl Iterator`). `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`,
   `Ord`, `Hash` come from `#[derive]` only.
 - Operator traits (`std::ops`): `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`,
   `BitOr`, `BitXor`, `Shl`, `Shr` (with any right-hand type: `impl Mul<f64> for V`,
@@ -80,7 +82,12 @@ Items
 - Qualified paths `<T as Trait>::f` and `<T>::f` (resolved on `T`).
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
   other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
-- `const NAME: T = expr;` (global and in impls).
+- `const NAME: T = expr;` (global and in impls); `&CONST` is promoted to a
+  `'static` borrow, as in rustc.
+- Type aliases `type Name<T> = Path<..>;` (to a path type: `Result<T, E>`,
+  `BTreeMap<K, V>`, `Vec<Vec<u8>>`, user types), in any module and through
+  `use`; expanded where used, also in expressions (`Map::new()`). Aliases of
+  tuple, reference or function types are rejected (H010).
 - Modules: `mod name { .. }` and `mod name;` (loads `name.hrs` or `name/mod.hrs`
   next to the declaring file; a module file's own submodules live in the
   directory `name/`, as in Rust 2018), paths `crate::`, `self::`, `super::`,
@@ -119,10 +126,10 @@ Types: `i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 bool char str String (
 tuples, `[T; N]`, `[T]`, `&T`, `&mut T`, `Vec<T>`, `Option<T>`, `Result<T, E>`,
 `HashMap<K, V>`, `HashSet<T>`, `BTreeMap<K, V>`, `BTreeSet<T>`, `VecDeque<T>`,
 `Box<T>`, `std::cmp::Ordering`, `ParseIntError`, `ParseFloatError`, user
-structs/enums, closure types above. `i128`/`u128` are rejected (H010).
+structs/enums, closure types above, battery types (§6.1). `i128`/`u128` are rejected (H010).
 
 Not in v0 (rejected by `check`): const generics, default type parameters,
-associated consts in traits, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`,
+associated consts in traits, manual `impl Clone/PartialEq/PartialOrd/Ord`,
 formatting a `dyn Trait` value, `unsafe`,
 `static`, async, procedural macros, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
@@ -387,6 +394,32 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   the virtual clock (`SystemTime` starts at `--epoch`, default 0). In v0
   `--allow-threads` is an error. In `build` this guards against mistakes, not against a malicious
   author; isolation is what `run` is for.
+
+### 6.1 Batteries
+
+Library crates shipped inside hrust and written in the hrust subset itself
+(`batteries/*.hrs`). Each mirrors a subset of a real crate's API, under the
+real crate's name, so the same program compiled by rustc against the real
+crate prints the same; `tests/batteries.rs` checks that for every program in
+`tests/batteries/` (built with cargo against the real crates), and that each
+battery source compiles with rustc as a library. A program that names a
+battery (`serde_json::from_str`, `use serde_json::Value`) gets it loaded as an
+extern crate: a root module reachable by its name from every module. Errors
+and panics inside a battery name the file `<batteries>/NAME.hrs`.
+
+- `serde_json`: `Value` (`Null`, `Bool`, `Number`, `String`, `Array`,
+  `Object(Map<String, Value>)`), `Number` (`as_i64/u64/f64`, `is_*`,
+  `from_f64`), `Map<K, V>` (= `BTreeMap`: sorted keys, as serde_json without
+  `preserve_order`), `Error` (`line`, `column`, `classify`, `is_eof`, ...,
+  serde_json's messages and positions), `from_str::<Value>`, `to_string`,
+  `to_string_pretty`, `to_value` (for `Value`, numbers, `bool`, `str`/`String`,
+  `Vec`, `Option`, `BTreeMap<String, T>`); `v["key"]`, `v[i]` (`Null` when
+  missing), `v["key"] = x` (creates objects from `Null`), `get`, `get_mut`,
+  `pointer`, `take`, `as_*` / `is_*`, `From` conversions, `Display` (compact),
+  `Debug` (as serde_json's compact form). Numbers are parsed and printed as
+  serde_json does (u64 / i64 / f64; `-0` is `-0.0`; floats in shortest form,
+  `1e+16`). Not in v0: `json!`, derive `Serialize`/`Deserialize`, typed
+  `from_str::<T>` other than `Value`, `{:#}` / `{:#?}` pretty forms.
 
 ## 7. CLI
 

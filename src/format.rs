@@ -355,20 +355,25 @@ impl<'p> Vm<'p> {
             (_, Ty::Adt(a)) => {
                 let prog: &'p crate::bytecode::Program = self.prog;
                 let fid = prog.adts[*a as usize].display.ok_or_else(|| Trap::internal("missing Display impl"))?;
-                let slot = self.push_temp(Value::str(String::new()));
-                let r = Value::Ref(Rc::new(Place::stack(slot, self.current)));
-                let res = self.call_func(fid, &[v.clone(), r]);
-                let out = self.pop_temp(slot);
-                let res = res?;
-                if let Value::Enum(1, _) = res {
-                    return Err(Trap::panic("a Display implementation returned an error unexpectedly: Error"));
-                }
-                match out {
-                    Value::Str(s) => s.s.clone(),
-                    _ => String::new(),
-                }
+                self.call_fmt_impl(fid, &v, "Display")?
             }
             _ => return Err(Trap::internal(format!("cannot display {}", v.kind()))),
+        })
+    }
+
+    /// Call a user `fmt` (Display or Debug impl) writing into a fresh string.
+    fn call_fmt_impl(&mut self, fid: u32, v: &Value, what: &str) -> VResult<String> {
+        let slot = self.push_temp(Value::str(String::new()));
+        let r = Value::Ref(Rc::new(Place::stack(slot, self.current)));
+        let res = self.call_func(fid, &[v.clone(), r]);
+        let out = self.pop_temp(slot);
+        let res = res?;
+        if let Value::Enum(1, _) = res {
+            return Err(Trap::panic(format!("a {} implementation returned an error unexpectedly: Error", what)));
+        }
+        Ok(match out {
+            Value::Str(s) => s.s.clone(),
+            _ => String::new(),
         })
     }
 
@@ -538,6 +543,10 @@ impl<'p> Vm<'p> {
                 let lo = if fs[0] == Value::Unit { String::new() } else { self.debug(&fs[0], &a[0], spec)? };
                 let hi = if fs[1] == Value::Unit { String::new() } else { self.debug(&fs[1], &a[0], spec)? };
                 format!("{}{}{}", lo, if fs[2] == Value::Bool(true) { "..=" } else { ".." }, hi)
+            }
+            (Ty::Adt(a), _) if self.prog.adts[*a as usize].debug.is_some() => {
+                let fid = self.prog.adts[*a as usize].debug.unwrap_or(0);
+                self.call_fmt_impl(fid, &v, "Debug")?
             }
             (Ty::Adt(a), _) => {
                 let prog: &'p crate::bytecode::Program = self.prog;

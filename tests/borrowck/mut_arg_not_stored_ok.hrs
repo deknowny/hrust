@@ -1,0 +1,22 @@
+// rustc: ok
+// elided lifetimes are distinct: `out` cannot be stored in `self`
+struct P<'a> {
+    s: &'a str,
+    i: usize,
+}
+impl<'a> P<'a> {
+    fn step(&mut self, out: &mut String) {
+        out.push_str(&self.s[self.i..self.i + 1]);
+        self.i += 1;
+    }
+}
+fn main() {
+    let text = String::from("abc");
+    let mut p = P { s: &text, i: 0 };
+    let mut out = String::new();
+    while p.i < 3 {
+        p.step(&mut out);
+        out.push('.');
+    }
+    println!("{}", out);
+}

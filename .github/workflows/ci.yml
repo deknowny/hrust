@@ -41,6 +41,8 @@ jobs:
         run: cargo test --test diff -- --nocapture
       - name: borrow-checker corpus (rustc --emit=metadata vs hrust check)
         run: cargo test --test borrowck -- --nocapture
+      - name: batteries (real crates built by cargo vs hrust batteries)
+        run: cargo test --release --test batteries -- --nocapture
 
   bench:
     name: bench (${{ matrix.os }})

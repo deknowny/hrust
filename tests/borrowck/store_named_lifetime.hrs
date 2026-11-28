@@ -1,0 +1,12 @@
+// rustc: E0597 9
+fn keep<'a>(v: &mut Vec<&'a str>, s: &'a str) {
+    v.push(s);
+}
+fn main() {
+    let mut v = Vec::new();
+    {
+        let s = String::from("x");
+        keep(&mut v, &s);
+    }
+    println!("{:?}", v);
+}

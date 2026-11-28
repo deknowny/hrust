@@ -277,7 +277,7 @@ impl Checker<'_> {
                 for l in st.holds[RET as usize].iter() {
                     let loan = &self.loans[l];
                     let root = &b.locals[loan.place.local as usize];
-                    if loan.place.through_deref() || (self.closure && root.arg) {
+                    if loan.place.through_deref() || (self.closure && root.arg) || root.promoted {
                         continue;
                     }
                     let what =
