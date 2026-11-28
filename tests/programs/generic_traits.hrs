@@ -1,0 +1,106 @@
+// Generic traits: `trait Repo<T>`, impls for different trait arguments,
+// default methods using the trait parameter, bounds `R: Repo<T>`, dyn.
+use std::collections::HashMap;
+
+trait Convert<T> {
+    fn convert(&self) -> T;
+    fn convert_twice(&self) -> (T, T) {
+        (self.convert(), self.convert())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Celsius(f64);
+
+impl Convert<f64> for Celsius {
+    fn convert(&self) -> f64 {
+        self.0 * 9.0 / 5.0 + 32.0
+    }
+}
+
+impl Convert<String> for Celsius {
+    fn convert(&self) -> String {
+        format!("{:.1}C", self.0)
+    }
+}
+
+trait Repo<T> {
+    fn put(&mut self, id: u32, item: T);
+    fn get(&self, id: u32) -> Option<&T>;
+    fn count(&self) -> usize;
+    fn has(&self, id: u32) -> bool {
+        self.get(id).is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct User {
+    name: String,
+}
+
+struct MemRepo<T> {
+    items: HashMap<u32, T>,
+}
+
+impl<T> Repo<T> for MemRepo<T> {
+    fn put(&mut self, id: u32, item: T) {
+        self.items.insert(id, item);
+    }
+    fn get(&self, id: u32) -> Option<&T> {
+        self.items.get(&id)
+    }
+    fn count(&self) -> usize {
+        self.items.len()
+    }
+}
+
+fn load_users<R: Repo<User>>(repo: &mut R) {
+    repo.put(1, User { name: "ann".into() });
+    repo.put(2, User { name: "bob".into() });
+}
+
+fn describe<R>(repo: &R, id: u32) -> String
+where
+    R: Repo<User>,
+{
+    match repo.get(id) {
+        Some(u) => format!("#{} = {}", id, u.name),
+        None => format!("#{} missing (has={})", id, repo.has(id)),
+    }
+}
+
+trait Visitor<T> {
+    fn visit(&mut self, x: &T);
+}
+
+struct Summer {
+    total: i64,
+}
+
+impl Visitor<i64> for Summer {
+    fn visit(&mut self, x: &i64) {
+        self.total += *x;
+    }
+}
+
+fn walk<T, V: Visitor<T>>(items: &[T], v: &mut V) {
+    for it in items {
+        v.visit(it);
+    }
+}
+
+fn main() {
+    let c = Celsius(21.5);
+    let f: f64 = c.convert();
+    let s: String = c.convert();
+    println!("{:.2} {}", f, s);
+    let (a, b): (f64, f64) = c.convert_twice();
+    println!("{:.1} {:.1}", a, b);
+    let mut repo = MemRepo { items: HashMap::new() };
+    load_users(&mut repo);
+    println!("{} {}", describe(&repo, 1), describe(&repo, 7));
+    println!("{} {}", repo.count(), repo.has(2));
+    let mut v = Summer { total: 0 };
+    walk(&[5, 10, 20], &mut v);
+    println!("{}", v.total);
+}

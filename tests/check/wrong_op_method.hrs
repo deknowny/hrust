@@ -1,0 +1,10 @@
+// ERROR H014 6:8
+use std::ops::Add;
+struct P(i32);
+impl Add for P {
+    type Output = P;
+    fn plus(self, o: P) -> P {
+        P(self.0 + o.0)
+    }
+}
+fn main() {}

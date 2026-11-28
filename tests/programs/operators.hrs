@@ -1,0 +1,166 @@
+// Operator traits on user types: Add/Sub/Mul (also with other right-hand
+// types), Neg, Not, AddAssign/SubAssign/MulAssign, Index/IndexMut, generic
+// operator impls, and qualified paths `<T as Trait>::f`.
+use std::fmt;
+use std::ops::{Add, AddAssign, Index, IndexMut, Mul, MulAssign, Neg, Not, Sub, SubAssign};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V2 {
+    x: f64,
+    y: f64,
+}
+
+impl Add for V2 {
+    type Output = V2;
+    fn add(self, o: V2) -> V2 {
+        V2 { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+impl Sub for V2 {
+    type Output = Self;
+    fn sub(self, o: Self) -> Self::Output {
+        V2 { x: self.x - o.x, y: self.y - o.y }
+    }
+}
+
+impl Mul<f64> for V2 {
+    type Output = V2;
+    fn mul(self, k: f64) -> V2 {
+        V2 { x: self.x * k, y: self.y * k }
+    }
+}
+
+impl Mul<V2> for f64 {
+    type Output = V2;
+    fn mul(self, v: V2) -> V2 {
+        v * self
+    }
+}
+
+impl Mul for V2 {
+    type Output = f64;
+    fn mul(self, o: V2) -> f64 {
+        self.x * o.x + self.y * o.y
+    }
+}
+
+impl Neg for V2 {
+    type Output = V2;
+    fn neg(self) -> V2 {
+        V2 { x: -self.x, y: -self.y }
+    }
+}
+
+impl AddAssign for V2 {
+    fn add_assign(&mut self, o: V2) {
+        self.x += o.x;
+        self.y += o.y;
+    }
+}
+
+impl SubAssign<f64> for V2 {
+    fn sub_assign(&mut self, k: f64) {
+        self.x -= k;
+        self.y -= k;
+    }
+}
+
+impl MulAssign<f64> for V2 {
+    fn mul_assign(&mut self, k: f64) {
+        *self = *self * k;
+    }
+}
+
+impl fmt::Display for V2 {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "({:.1}, {:.1})", self.x, self.y)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flags(u8);
+
+impl Not for Flags {
+    type Output = Flags;
+    fn not(self) -> Flags {
+        Flags(!self.0)
+    }
+}
+
+struct Grid {
+    w: usize,
+    cells: Vec<i32>,
+}
+
+impl Index<(usize, usize)> for Grid {
+    type Output = i32;
+    fn index(&self, p: (usize, usize)) -> &i32 {
+        &self.cells[p.1 * self.w + p.0]
+    }
+}
+
+impl IndexMut<(usize, usize)> for Grid {
+    fn index_mut(&mut self, p: (usize, usize)) -> &mut i32 {
+        &mut self.cells[p.1 * self.w + p.0]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Money<T> {
+    cents: T,
+}
+
+impl<T: Add<Output = T>> Add for Money<T> {
+    type Output = Money<T>;
+    fn add(self, o: Money<T>) -> Money<T> {
+        Money { cents: self.cents + o.cents }
+    }
+}
+
+fn sum_all<T: Add<Output = T> + Copy>(xs: &[T], zero: T) -> T {
+    let mut acc = zero;
+    for &x in xs {
+        acc = acc + x;
+    }
+    acc
+}
+
+trait Area {
+    fn area(&self) -> f64;
+    fn unit() -> Self;
+}
+
+impl Area for V2 {
+    fn area(&self) -> f64 {
+        self.x * self.y
+    }
+    fn unit() -> V2 {
+        V2 { x: 1.0, y: 1.0 }
+    }
+}
+
+fn main() {
+    let a = V2 { x: 1.0, y: 2.0 };
+    let b = V2 { x: 3.0, y: -1.0 };
+    println!("{} {} {}", a + b, a - b, -a);
+    println!("{} {} {}", a * 2.0, 0.5 * b, a * b);
+    let mut c = a;
+    c += b;
+    c -= 1.0;
+    c *= 3.0;
+    println!("{} {:?}", c, c == V2 { x: 9.0, y: 0.0 });
+    println!("{:?}", !Flags(0b1010_0000));
+    let mut g = Grid { w: 3, cells: vec![0; 9] };
+    g[(1, 1)] = 5;
+    g[(2, 0)] += 7;
+    let r = &mut g[(0, 2)];
+    *r = -1;
+    println!("{} {} {} {:?}", g[(1, 1)], g[(2, 0)], g[(0, 2)], g.cells);
+    let m = Money { cents: 150 } + Money { cents: 275 };
+    println!("{:?}", m);
+    println!("{} {:.1}", sum_all(&[1, 2, 3, 4], 0), sum_all(&[0.5, 0.25], 0.0));
+    let u = <V2 as Area>::unit();
+    println!("{} {}", <V2 as Area>::area(&u), <V2>::area(&V2 { x: 2.0, y: 4.0 }));
+    println!("{}", <i32 as Default>::default());
+}

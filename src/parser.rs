@@ -792,6 +792,9 @@ impl Parser {
             self.bump();
             return self.fn_type_rest(pos);
         }
+        if self.is_punct("<") {
+            return Ok(TypeExpr::Path(self.qualified_path()?));
+        }
         self.ty_path_or_fn()
     }
 
@@ -817,6 +820,25 @@ impl Parser {
         }
         let path = self.path(false)?;
         Ok(TypeExpr::Path(path))
+    }
+
+    /// `<T as Trait>::name` / `<T>::name`: resolved as `T::name` (the trait only
+    /// disambiguates in rustc; method lookup on `T` finds the same item here).
+    fn qualified_path(&mut self) -> PResult<Path> {
+        let pos = self.expect_punct("<")?;
+        let t = self.ty()?;
+        if self.eat_kw("as") {
+            self.ty_path_or_fn()?;
+        }
+        self.expect_gt()?;
+        self.expect_punct("::")?;
+        let rest = self.path(true)?;
+        let mut segs = match t {
+            TypeExpr::Path(p) => p.segs,
+            other => return Err(Diag::new("H010", "qualified paths are supported for named types in v0", other.pos())),
+        };
+        segs.extend(rest.segs);
+        Ok(Path { segs, pos })
     }
 
     /// Path; in expression context generics need `::<`.
@@ -1291,6 +1313,10 @@ impl Parser {
 
     fn primary(&mut self) -> PResult<Expr> {
         let pos = self.pos();
+        if self.is_punct("<") {
+            let path = self.qualified_path()?;
+            return Ok(self.mk(pos, ExprKind::Path(path)));
+        }
         match self.peek().clone() {
             Tok::Int(v, s) => {
                 self.bump();

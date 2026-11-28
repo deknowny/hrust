@@ -68,6 +68,16 @@ Items
   type then works with `for`, every adapter and consumer, and as
   `impl Iterator`). `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`,
   `Ord`, `Hash` come from `#[derive]` only.
+- Operator traits (`std::ops`): `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`,
+  `BitOr`, `BitXor`, `Shl`, `Shr` (with any right-hand type: `impl Mul<f64> for V`,
+  `impl Mul<V> for f64`), `Neg`, `Not`, `AddAssign` & co., `Index` / `IndexMut`
+  (`grid[(x, y)] = v`); `type Output`; bounds `T: Add<Output = T>` (built-in
+  arithmetic or the impl, per instance).
+- Generic traits `trait Repo<T>`: several impls of one trait with different
+  arguments for one type (chosen by the expected result type), bounds
+  `R: Repo<User>` (inferring the type's parameters from the impl), default
+  methods using the trait's parameters.
+- Qualified paths `<T as Trait>::f` and `<T>::f` (resolved on `T`).
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
   other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
 - `const NAME: T = expr;` (global and in impls).
@@ -110,10 +120,9 @@ tuples, `[T; N]`, `[T]`, `&T`, `&mut T`, `Vec<T>`, `Option<T>`, `Result<T, E>`,
 `Box<T>`, `std::cmp::Ordering`, `ParseIntError`, `ParseFloatError`, user
 structs/enums, closure types above. `i128`/`u128` are rejected (H010).
 
-Not in v0 (rejected by `check`): generic traits (`trait Foo<T>`), const
-generics, default type parameters, associated consts in traits, qualified paths
-`<T as Trait>::f`, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`, operator
-traits (`Add`, ...), formatting a `dyn Trait` value, `unsafe`,
+Not in v0 (rejected by `check`): const generics, default type parameters,
+associated consts in traits, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`,
+formatting a `dyn Trait` value, `unsafe`,
 `static`, async, `macro_rules!`, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
 

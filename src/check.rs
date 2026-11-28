@@ -47,6 +47,8 @@ pub struct TraitDef {
     pub name: String,
     pub pos: Pos,
     pub self_param: ParamId,
+    /// generic parameters of the trait (`trait Repo<T>`), after `Self`
+    pub generics: Vec<ParamId>,
     pub supers: Vec<TraitRef>,
     pub methods: Vec<TraitMethod>,
     pub assoc_types: Vec<String>,
@@ -55,6 +57,8 @@ pub struct TraitDef {
 #[derive(Clone, Debug)]
 pub struct ImplDef {
     pub trait_: Option<TraitRef>,
+    /// generic arguments of the implemented trait (`impl Repo<User> for Db`)
+    pub trait_args: Vec<Ty>,
     pub generics: Vec<ParamId>,
     pub self_ty: Ty,
     pub methods: HashMap<String, FnId>,
@@ -303,6 +307,8 @@ enum Pending {
     Bound(Ty, TraitRef, Pos),
     /// iterator type, required item type
     IterItem(Ty, Ty, Pos),
+    /// `T: Trait<A, B>`: unify the arguments of the impl found for `T` with `A, B`
+    TraitArgs(Ty, TraitId, Vec<Ty>, Pos),
 }
 
 pub struct Checker {
@@ -321,6 +327,8 @@ pub struct Checker {
     cur_nodes: Vec<NodeId>,
     /// type errors of function bodies (checking continues with the next body)
     body_errors: Vec<Diag>,
+    /// expected result of the method call being resolved (picks among impls of a generic trait)
+    method_expected: Option<Ty>,
     fns: Vec<FnDef>,
     consts: Vec<ConstDef>,
     adt_by_name: HashMap<String, AdtId>,
@@ -400,6 +408,26 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("vec::Vec", "Vec"),
     ("convert::From", "From"),
     ("convert::Into", "Into"),
+    ("ops", "mod:ops"),
+    ("ops::Add", "Add"),
+    ("ops::Sub", "Sub"),
+    ("ops::Mul", "Mul"),
+    ("ops::Div", "Div"),
+    ("ops::Rem", "Rem"),
+    ("ops::BitAnd", "BitAnd"),
+    ("ops::BitOr", "BitOr"),
+    ("ops::BitXor", "BitXor"),
+    ("ops::Shl", "Shl"),
+    ("ops::Shr", "Shr"),
+    ("ops::Neg", "Neg"),
+    ("ops::Not", "Not"),
+    ("ops::AddAssign", "AddAssign"),
+    ("ops::SubAssign", "SubAssign"),
+    ("ops::MulAssign", "MulAssign"),
+    ("ops::DivAssign", "DivAssign"),
+    ("ops::RemAssign", "RemAssign"),
+    ("ops::Index", "Index"),
+    ("ops::IndexMut", "IndexMut"),
     ("iter", "mod:iter"),
     ("iter::repeat", "repeat"),
     ("iter::once", "once"),
@@ -557,6 +585,7 @@ impl Checker {
             strict_args: false,
             cur_nodes: vec![],
             body_errors: vec![],
+            method_expected: None,
             fns: vec![],
             consts: vec![],
             adt_by_name: HashMap::new(),
@@ -962,7 +991,13 @@ impl Checker {
         let names = p.names();
         if names.len() == 1 {
             if let Some(&t) = self.trait_by_name.get(names[0]) {
-                return Ok(Some((TraitRef::User(t), vec![])));
+                // trait arguments are kept as `#<trait>#<k>` bindings
+                let mut assoc = Vec::new();
+                for (k, g) in p.segs[0].generics.iter().enumerate() {
+                    let ty = self.ty_of(g)?;
+                    assoc.push((format!("#{}#{}", t, k), ty));
+                }
+                return Ok(Some((TraitRef::User(t), assoc)));
             }
         }
         let canon = self.canon_path(&names).unwrap_or_else(|| names.join("::"));
@@ -970,6 +1005,14 @@ impl Checker {
             "Sized" | "Send" | "Sync" | "Unpin" => return Ok(None),
             "Display" | "Debug" | "Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash" | "Default" => canon.clone(),
             "ToString" => "Display".to_string(),
+            c if op_method(c).is_some() => {
+                let mut assoc = Vec::new();
+                for (n, t) in &p.segs.last().unwrap().assoc {
+                    let ty = self.ty_of(t)?;
+                    assoc.push((n.clone(), ty));
+                }
+                return Ok(Some((TraitRef::Std(c.to_string()), assoc)));
+            }
             "Iterator" => {
                 let mut assoc = Vec::new();
                 for (n, t) in &p.segs.last().unwrap().assoc {
@@ -1005,10 +1048,8 @@ impl Checker {
                     if self.adt_by_name.contains_key(&t.name) || self.trait_by_name.contains_key(&t.name) {
                         return Err(Diag::new("H011", format!("the name `{}` is defined multiple times", t.name), t.pos));
                     }
-                    if !t.generics.is_empty() {
-                        return Err(Diag::new("H010", "generic traits are not supported in v0", t.pos));
-                    }
                     let sp = self.new_param("Self");
+                    let tgens: Vec<ParamId> = t.generics.iter().map(|g| self.new_param(&g.name)).collect();
                     let tid = self.traits.len() as u32;
                     self.trait_by_name.insert(t.name.clone(), tid);
                     self.trait_by_name.insert(self.abs(&t.name), tid);
@@ -1017,6 +1058,7 @@ impl Checker {
                         name: t.name.clone(),
                         pos: t.pos,
                         self_param: sp,
+                        generics: tgens,
                         supers: vec![],
                         methods: vec![],
                         assoc_types: t.assoc_types.iter().map(|x| x.0.clone()).collect(),
@@ -1472,15 +1514,36 @@ impl Checker {
         }
         self.params[sp as usize].bounds.push(TraitRef::User(tid));
         self.traits[tid as usize].supers = supers;
+        let tgens = self.traits[tid as usize].generics.clone();
+        // `Self: Trait<T, ..>` inside the trait
+        for (k, g) in tgens.iter().enumerate() {
+            self.params[sp as usize].assoc.push((format!("#{}#{}", tid, k), Ty::Param(*g)));
+        }
+        let saved_env = self.generic_env.clone();
+        for g in &tgens {
+            self.generic_env.insert(self.params[*g as usize].name.clone(), Ty::Param(*g));
+        }
+        for (g, gp) in tgens.iter().zip(t.generics.iter()) {
+            for b in &gp.bounds {
+                if let Some((tr, assoc)) = self.bound_of(b)? {
+                    self.params[*g as usize].bounds.push(tr);
+                    self.params[*g as usize].assoc.extend(assoc);
+                }
+            }
+        }
+        let mut outer = vec![sp];
+        outer.extend(tgens.iter().cloned());
         let mut seen = HashSet::new();
         for (m, has_body) in &t.methods {
             if !seen.insert(m.name.clone()) {
+                self.generic_env = saved_env;
                 return Err(Diag::new("H011", format!("duplicate definitions with name `{}`", m.name), m.pos));
             }
-            let id = self.declare_fn(m, None, Some(Ty::Param(sp)), &[sp], *has_body)?;
+            let id = self.declare_fn(m, None, Some(Ty::Param(sp)), &outer, *has_body)?;
             self.fns[id as usize].name = format!("{}::{}", t.name, m.name);
             self.traits[tid as usize].methods.push(TraitMethod { name: m.name.clone(), fn_id: id, has_default: *has_body });
         }
+        self.generic_env = saved_env;
         Ok(())
     }
 
@@ -1496,6 +1559,18 @@ impl Checker {
             Some(t) => Some(self.trait_canon(t)?),
             None => None,
         };
+        let mut trait_args = Vec::new();
+        if let (Some(TraitRef::User(tid)), Some(tp)) = (&trait_name, &im.trait_) {
+            let want = self.traits[*tid as usize].generics.len();
+            let given = &tp.segs.last().unwrap().generics;
+            if given.len() != want {
+                return Err(Diag::new("H004", format!("trait takes {} generic arguments but {} were supplied", want, given.len()), tp.pos));
+            }
+            for g in given {
+                let t = self.ty_of(g)?;
+                trait_args.push(t);
+            }
+        }
         let adt_inherent = match (adt, &trait_name) {
             (Some(a), None) => a,
             (None, None) => {
@@ -1543,7 +1618,7 @@ impl Checker {
                     let ok = matches!(
                         (t.as_str(), f.name.as_str()),
                         ("Display", "fmt") | ("Default", "default") | ("From", "from") | ("Iterator", "next")
-                    );
+                    ) || op_method(t) == Some(f.name.as_str());
                     if !ok || (t == "From" && self.fns[id as usize].params.len() != 1) {
                         return Err(Diag::new("H014", format!("method `{}` is not a member of trait `{}`", f.name, t), f.pos));
                     }
@@ -1601,13 +1676,13 @@ impl Checker {
             _ => {}
         }
         if let Some(tr) = &trait_name {
-            if self.impls.iter().any(|x| x.trait_.as_ref() == Some(tr) && x.self_ty == self_ty)
-                && !matches!(tr, TraitRef::Std(s) if s == "From")
+            if self.impls.iter().any(|x| x.trait_.as_ref() == Some(tr) && x.self_ty == self_ty && x.trait_args == trait_args)
+                && !matches!(tr, TraitRef::Std(s) if s == "From" || op_method(s).is_some())
             {
                 return Err(Diag::new("H011", format!("conflicting implementations of trait for type `{}`", self.show(&self_ty)), im.pos));
             }
         }
-        self.impls.push(ImplDef { trait_: trait_name, generics: gs, self_ty, methods, assoc, pos: im.pos });
+        self.impls.push(ImplDef { trait_: trait_name, trait_args, generics: gs, self_ty, methods, assoc, pos: im.pos });
         self.self_ty = None;
         self.assoc_env.clear();
         self.generic_env = saved_env;
@@ -1624,6 +1699,7 @@ impl Checker {
         let canon = self.canon_path(&names);
         match canon.as_deref() {
             Some("Display") | Some("Default") | Some("From") | Some("Iterator") => Ok(TraitRef::Std(canon.unwrap())),
+            Some(c) if op_method(c).is_some() => Ok(TraitRef::Std(c.to_string())),
             Some("Debug") => Err(Diag::new("H010", "manual `impl Debug` is not supported in v0; use #[derive(Debug)]", p.pos)),
             Some(c @ ("Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash")) => {
                 Err(Diag::new("H010", format!("manual `impl {}` is not supported in v0; use #[derive({})]", c, c), p.pos))
@@ -2773,6 +2849,11 @@ impl Checker {
                     }
                     let t = self.check_expr(x, expected)?;
                     let rt = self.resolve(&t);
+                    if matches!(rt, Ty::Adt(_) | Ty::Inst(..)) {
+                        if let Some(r) = self.op_impl(e, "Neg", &t, None)? {
+                            return Ok(r);
+                        }
+                    }
                     match rt {
                         Ty::Int(i) if !i.signed() => {
                             Err(Diag::new("H006", format!("cannot apply unary operator `-` to type `{}`", i.name()), e.pos))
@@ -2783,6 +2864,11 @@ impl Checker {
                 }
                 UnOp::Not => {
                     let t = self.check_expr(x, expected)?;
+                    if matches!(self.resolve(&t), Ty::Adt(_) | Ty::Inst(..)) {
+                        if let Some(r) = self.op_impl(e, "Not", &t, None)? {
+                            return Ok(r);
+                        }
+                    }
                     match self.resolve(&t) {
                         Ty::Bool | Ty::Int(_) | Ty::Var(_) => Ok(strip_top(&t)),
                         _ => Err(Diag::new("H006", format!("cannot apply unary operator `!` to type `{}`", self.show(&t)), e.pos)),
@@ -2816,6 +2902,19 @@ impl Checker {
             ExprKind::AssignOp(op, l, r) => {
                 let lt = self.check_expr(l, None)?;
                 let lr = self.resolve(&lt);
+                if matches!(lr, Ty::Adt(_) | Ty::Inst(..)) {
+                    let rt = self.check_expr(r, None)?;
+                    let tr = bin_trait(*op, true).unwrap_or("AddAssign");
+                    if self.op_impl(e, tr, &lt, Some(&rt))?.is_none() {
+                        return Err(Diag::new(
+                            "H006",
+                            format!("binary assignment operation cannot be applied to type `{}` (no `impl {}`)", self.show(&lt), tr),
+                            e.pos,
+                        ));
+                    }
+                    self.check_place_mut_assign(l)?;
+                    return Ok(Ty::unit());
+                }
                 if *op == BinOp::Add && matches!(lr, Ty::App(Con::String, _)) {
                     let rt = self.check_expr(r, None)?;
                     self.unify(&Ty::Str, &rt, r.pos)?;
@@ -2897,6 +2996,20 @@ impl Checker {
                 let bt = self.check_expr(base, None)?;
                 let rb = self.strip_rc(&bt);
                 let is_range = matches!(idx.kind, ExprKind::Range(..));
+                if matches!(rb, Ty::Adt(_) | Ty::Inst(..)) {
+                    let it = self.check_expr(idx, None)?;
+                    if let Some(r) = self.op_impl(e, "Index", &bt, Some(&it))? {
+                        return Ok(match self.resolve_keep_ref(&r) {
+                            Ty::Ref(_, x) => *x,
+                            other => other,
+                        });
+                    }
+                    return Err(Diag::new(
+                        "H006",
+                        format!("cannot index into a value of type `{}` (no `impl Index`)", self.show(&bt)),
+                        e.pos,
+                    ));
+                }
                 match rb {
                     Ty::App(Con::Vec, a) | Ty::App(Con::Slice, a) | Ty::App(Con::Deque, a) => {
                         self.check_index_arg(idx, is_range)?;
@@ -3437,6 +3550,53 @@ impl Checker {
             _ => {
                 let lt = self.check_expr(l, expected)?;
                 let lr = self.resolve(&lt);
+                if let Some(tr) = bin_trait(op, false) {
+                    let user_l = matches!(self.strip_rc(&lt), Ty::Adt(_) | Ty::Inst(..) | Ty::Param(_));
+                    if user_l {
+                        if let Ty::Param(pid) = self.resolve(&lt) {
+                            // `T: Add<Output = T>`: resolved per instance by the compiler
+                            if self.bounds_imply(&self.params[pid as usize].bounds, tr) {
+                                let rt = self.check_expr(r, Some(&lt))?;
+                                self.unify(&lt, &rt, r.pos)?;
+                                let out = self.params[pid as usize].assoc.iter().find(|x| x.0 == "Output").map(|x| x.1.clone());
+                                return Ok(out.unwrap_or(Ty::Param(pid)));
+                            }
+                        }
+                        let rt = self.check_expr(r, None)?;
+                        if let Some(t) = self.op_impl(e, tr, &lt, Some(&rt))? {
+                            return Ok(t);
+                        }
+                        return Err(Diag::new(
+                            "H006",
+                            format!("cannot apply binary operator to `{}` and `{}` (no `impl {}`)", self.show(&lt), self.show(&rt), tr),
+                            e.pos,
+                        ));
+                    }
+                    // `2.0 * v`: a built-in left operand with a user right operand
+                    let simple_r =
+                        matches!(r.kind, ExprKind::Path(_) | ExprKind::Call(..) | ExprKind::Struct { .. } | ExprKind::MethodCall { .. });
+                    let numeric =
+                        matches!(lr, Ty::Int(_) | Ty::Float(_)) || matches!(self.var_kind(&lr), Some(VarKind::Int) | Some(VarKind::Float));
+                    if simple_r && numeric {
+                        let rt = self.check_expr(r, None)?;
+                        if matches!(self.resolve(&rt), Ty::Adt(_) | Ty::Inst(..)) {
+                            if let Some(t) = self.op_impl(e, tr, &lt, Some(&rt))? {
+                                return Ok(t);
+                            }
+                        }
+                        self.unify(&lt, &rt, r.pos)?;
+                        let k = self.resolve(&lt);
+                        let ok = match op {
+                            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => matches!(k, Ty::Int(_) | Ty::Bool | Ty::Var(_)),
+                            BinOp::Shl | BinOp::Shr => matches!(k, Ty::Int(_) | Ty::Var(_)),
+                            _ => matches!(k, Ty::Int(_) | Ty::Float(_) | Ty::Var(_)),
+                        };
+                        if !ok {
+                            return Err(Diag::new("H006", format!("cannot apply binary operator to type `{}`", self.show(&lt)), e.pos));
+                        }
+                        return Ok(strip_top(&lt));
+                    }
+                }
                 if op == BinOp::Add && matches!(lr, Ty::App(Con::String, _)) {
                     let rt = self.check_expr(r, None)?;
                     if !matches!(self.resolve_keep_ref(&rt), Ty::Ref(..)) && !matches!(self.resolve(&rt), Ty::Str) {
@@ -4557,7 +4717,10 @@ impl Checker {
         let general_var = matches!(r, Ty::Var(_)) && self.var_kind(&r) == Some(VarKind::General);
         if !general_var && !self.builtin_specific(&r, name) {
             let r_user = if name == "clone" { r.clone() } else { self.strip_rc(&r) };
-            if let Some((target, sk, ps, ret)) = self.resolve_user_method(&r_user, name, e.id, pos, generics)? {
+            self.method_expected = expected.cloned();
+            let found = self.resolve_user_method(&r_user, name, e.id, pos, generics)?;
+            self.method_expected = None;
+            if let Some((target, sk, ps, ret)) = found {
                 let sk = match sk {
                     Some(k) => k,
                     None => {
@@ -5159,6 +5322,19 @@ impl Checker {
             for b in self.params[*g as usize].bounds.clone() {
                 self.pending.push(Pending::Bound(m[g].clone(), b, pos));
             }
+            for b in self.params[*g as usize].bounds.clone() {
+                if let TraitRef::User(tid) = b {
+                    let n = self.traits[tid as usize].generics.len();
+                    let args: Vec<Ty> = (0..n)
+                        .filter_map(|k| {
+                            self.params[*g as usize].assoc.iter().find(|x| x.0 == format!("#{}#{}", tid, k)).map(|x| subst(&x.1, &m))
+                        })
+                        .collect();
+                    if n > 0 && args.len() == n {
+                        self.pending.push(Pending::TraitArgs(m[g].clone(), tid, args, pos));
+                    }
+                }
+            }
             if let Some((_, it)) = self.params[*g as usize].assoc.clone().into_iter().find(|x| x.0 == "Item") {
                 let it = subst(&it, &m);
                 self.pending.push(Pending::IterItem(m[g].clone(), it, pos));
@@ -5194,7 +5370,14 @@ impl Checker {
                 for tid in self.trait_closure(&bounds) {
                     let tr = self.traits[tid as usize].clone();
                     if let Some(m) = tr.methods.iter().find(|m| m.name == name) {
-                        let (ps, ret, _) = self.inst_fn(m.fn_id, node, pos, &[(tr.self_param, r.clone())], turbofish)?;
+                        let mut fixed = vec![(tr.self_param, r.clone())];
+                        for (k, g) in tr.generics.iter().enumerate() {
+                            let key = format!("#{}#{}", tid, k);
+                            if let Some((_, t)) = self.params[*p as usize].assoc.iter().find(|x| x.0 == key) {
+                                fixed.push((*g, t.clone()));
+                            }
+                        }
+                        let (ps, ret, _) = self.inst_fn(m.fn_id, node, pos, &fixed, turbofish)?;
                         let sk = self.fns[m.fn_id as usize].self_kind;
                         return Ok(Some((MethodTarget::Trait(tid, name.to_string()), sk, ps, ret)));
                     }
@@ -5233,48 +5416,75 @@ impl Checker {
                 return Ok(Some((MethodTarget::User(f), self.fns[f as usize].self_kind, ps, ret)));
             }
         }
-        // trait impls (and default methods)
-        for ii in 0..self.impls.len() {
-            let (tr, fid, is_default) = {
-                let im = &self.impls[ii];
-                let tr = match &im.trait_ {
-                    Some(t) => t.clone(),
-                    None => continue,
-                };
-                match im.methods.get(name) {
-                    Some(&f) => (tr, f, false),
-                    None => match &tr {
-                        TraitRef::User(tid) => match self.traits[*tid as usize].methods.iter().find(|m| m.name == name && m.has_default) {
-                            Some(m) => (tr.clone(), m.fn_id, true),
-                            None => continue,
+        // trait impls (and default methods); with several impls of a generic trait
+        // for the type, the first pass picks one whose result fits the expected type
+        let expected = self.method_expected.take();
+        for pass in 0..2 {
+            for ii in 0..self.impls.len() {
+                let (tr, fid, is_default) = {
+                    let im = &self.impls[ii];
+                    let tr = match &im.trait_ {
+                        Some(t) => t.clone(),
+                        None => continue,
+                    };
+                    match im.methods.get(name) {
+                        Some(&f) => (tr, f, false),
+                        None => match &tr {
+                            TraitRef::User(tid) => {
+                                match self.traits[*tid as usize].methods.iter().find(|m| m.name == name && m.has_default) {
+                                    Some(m) => (tr.clone(), m.fn_id, true),
+                                    None => continue,
+                                }
+                            }
+                            _ => continue,
                         },
-                        _ => continue,
-                    },
-                }
-            };
-            let im = self.impls[ii].clone();
-            let mi: HashMap<ParamId, Ty> = im.generics.iter().map(|g| (*g, self.fresh())).collect();
-            let st = subst(&im.self_ty, &mi);
-            if !self.can_unify(&st, &r) || (matches!(self.resolve(&st), Ty::Var(_)) && !self.impl_bounds_hold(&im, &mi, &r)) {
-                continue;
-            }
-            self.unify(&st, &r, pos)?;
-            let (ps, ret, _) = if is_default {
-                let sp = match &tr {
-                    TraitRef::User(tid) => self.traits[*tid as usize].self_param,
-                    _ => unreachable!(),
+                    }
                 };
-                self.inst_fn(fid, node, pos, &[(sp, strip_top(&r))], turbofish)?
-            } else {
-                let fixed: Vec<(ParamId, Ty)> = mi.iter().map(|(k, v)| (*k, v.clone())).collect();
-                for g in &im.generics {
-                    for b in self.params[*g as usize].bounds.clone() {
-                        self.pending.push(Pending::Bound(mi[g].clone(), b, pos));
+                let im = self.impls[ii].clone();
+                let mi: HashMap<ParamId, Ty> = im.generics.iter().map(|g| (*g, self.fresh())).collect();
+                let st = subst(&im.self_ty, &mi);
+                if !self.can_unify(&st, &r) || (matches!(self.resolve(&st), Ty::Var(_)) && !self.impl_bounds_hold(&im, &mi, &r)) {
+                    continue;
+                }
+                if let (0, Some(ex)) = (pass, &expected) {
+                    let mut m = mi.clone();
+                    if let TraitRef::User(tid) = &tr {
+                        let td = &self.traits[*tid as usize];
+                        m.insert(td.self_param, strip_top(&r));
+                        for (g, a) in td.generics.iter().zip(im.trait_args.iter()) {
+                            m.insert(*g, subst(a, &mi));
+                        }
+                    }
+                    let ret_c = subst(&self.fns[fid as usize].ret, &m);
+                    if !self.can_unify(&ret_c, ex) {
+                        continue;
                     }
                 }
-                self.inst_fn(fid, node, pos, &fixed, turbofish)?
-            };
-            return Ok(Some((MethodTarget::User(fid), self.fns[fid as usize].self_kind, ps, ret)));
+                self.unify(&st, &r, pos)?;
+                let (ps, ret, _) = if is_default {
+                    let (sp, tgens) = match &tr {
+                        TraitRef::User(tid) => (self.traits[*tid as usize].self_param, self.traits[*tid as usize].generics.clone()),
+                        _ => unreachable!(),
+                    };
+                    let mut fixed = vec![(sp, strip_top(&r))];
+                    for (g, a) in tgens.iter().zip(im.trait_args.iter()) {
+                        fixed.push((*g, subst(a, &mi)));
+                    }
+                    self.inst_fn(fid, node, pos, &fixed, turbofish)?
+                } else {
+                    let fixed: Vec<(ParamId, Ty)> = mi.iter().map(|(k, v)| (*k, v.clone())).collect();
+                    for g in &im.generics {
+                        for b in self.params[*g as usize].bounds.clone() {
+                            self.pending.push(Pending::Bound(mi[g].clone(), b, pos));
+                        }
+                    }
+                    self.inst_fn(fid, node, pos, &fixed, turbofish)?
+                };
+                return Ok(Some((MethodTarget::User(fid), self.fns[fid as usize].self_kind, ps, ret)));
+            }
+            if expected.is_none() {
+                break;
+            }
         }
         Ok(None)
     }
@@ -5403,6 +5613,50 @@ impl Checker {
             Ty::Param(p) => self.bounds_imply(&self.params[*p as usize].bounds, "Copy"),
             _ => false,
         }
+    }
+
+    /// Operator overloading: find `impl Tr<Rhs> for Lhs` (method `op_method(tr)`)
+    /// for the operand types, record it on node `e` and return the method's result.
+    fn op_impl(&mut self, e: &Expr, tr: &str, lt: &Ty, rt: Option<&Ty>) -> CResult<Option<Ty>> {
+        let method = match op_method(tr) {
+            Some(m) => m,
+            None => return Ok(None),
+        };
+        let l = self.resolve(lt);
+        if matches!(l, Ty::Var(_)) && self.var_kind(&l) == Some(VarKind::General) {
+            return Ok(None);
+        }
+        for ii in 0..self.impls.len() {
+            if self.impls[ii].trait_ != Some(TraitRef::Std(tr.to_string())) {
+                continue;
+            }
+            let f = match self.impls[ii].methods.get(method) {
+                Some(&f) => f,
+                None => continue,
+            };
+            let im = self.impls[ii].clone();
+            let mi: HashMap<ParamId, Ty> = im.generics.iter().map(|g| (*g, self.fresh())).collect();
+            let st = subst(&im.self_ty, &mi);
+            if !self.can_unify(&st, &l) {
+                continue;
+            }
+            let ps: Vec<Ty> = self.fns[f as usize].params.iter().map(|t| subst(t, &mi)).collect();
+            if let (Some(rt), Some(p1)) = (rt, ps.get(1)) {
+                if !self.can_unify(p1, rt) {
+                    continue;
+                }
+            }
+            self.unify(&st, &l, e.pos)?;
+            let fixed: Vec<(ParamId, Ty)> = mi.into_iter().collect();
+            let (ps, ret, _) = self.inst_fn(f, e.id, e.pos, &fixed, &[])?;
+            if let (Some(rt), Some(p1)) = (rt, ps.get(1)) {
+                self.unify(p1, rt, e.pos)?;
+            }
+            let sk = self.fns[f as usize].self_kind.unwrap_or(SelfKind::Value);
+            self.t.res.insert(e.id, Res::Method { target: MethodTarget::User(f), self_kind: sk, recv_iter: false });
+            return Ok(Some(ret));
+        }
+        Ok(None)
     }
 
     fn check_arity(&self, args: &[Expr], n: usize, pos: Pos) -> CResult<()> {
@@ -5563,7 +5817,8 @@ impl Checker {
                     | Pending::Default(_, _, p)
                     | Pending::From(_, _, _, p)
                     | Pending::Bound(_, _, p)
-                    | Pending::IterItem(_, _, p) => *p,
+                    | Pending::IterItem(_, _, p)
+                    | Pending::TraitArgs(_, _, _, p) => *p,
                 };
                 return Err(Diag::new("H005", "type annotations needed", pos));
             }
@@ -5574,6 +5829,33 @@ impl Checker {
     /// Try to discharge an obligation; Ok(true) = done.
     fn try_pending(&mut self, p: &Pending, last: bool) -> CResult<bool> {
         match p {
+            Pending::TraitArgs(t, tid, args, pos) => {
+                let r = self.resolve(t);
+                if let Ty::Var(_) = r {
+                    return Ok(last);
+                }
+                if let Ty::Param(_) | Ty::Dyn(_) = r {
+                    return Ok(true);
+                }
+                for ii in 0..self.impls.len() {
+                    if self.impls[ii].trait_ != Some(TraitRef::User(*tid)) {
+                        continue;
+                    }
+                    let im = self.impls[ii].clone();
+                    let mi: HashMap<ParamId, Ty> = im.generics.iter().map(|g| (*g, self.fresh())).collect();
+                    let st = subst(&im.self_ty, &mi);
+                    let targs: Vec<Ty> = im.trait_args.iter().map(|a| subst(a, &mi)).collect();
+                    if !self.can_unify(&st, &r) || !targs.iter().zip(args.iter()).all(|(a, b)| self.can_unify(a, b)) {
+                        continue;
+                    }
+                    self.unify(&st, &r, *pos)?;
+                    for (a, b) in targs.iter().zip(args.iter()) {
+                        self.unify(a, b, *pos)?;
+                    }
+                    return Ok(true);
+                }
+                Ok(true)
+            }
             Pending::IterItem(t, item, pos) => {
                 let r = self.resolve(t);
                 let got = match &r {
@@ -5943,6 +6225,58 @@ pub fn contains_ref(t: &Ty) -> bool {
         Ty::Array(e, _) => contains_ref(e),
         _ => false,
     }
+}
+
+/// Method of an operator trait (`Add` -> `add`).
+pub fn op_method(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "Add" => "add",
+        "Sub" => "sub",
+        "Mul" => "mul",
+        "Div" => "div",
+        "Rem" => "rem",
+        "BitAnd" => "bitand",
+        "BitOr" => "bitor",
+        "BitXor" => "bitxor",
+        "Shl" => "shl",
+        "Shr" => "shr",
+        "Neg" => "neg",
+        "Not" => "not",
+        "AddAssign" => "add_assign",
+        "SubAssign" => "sub_assign",
+        "MulAssign" => "mul_assign",
+        "DivAssign" => "div_assign",
+        "RemAssign" => "rem_assign",
+        "Index" => "index",
+        "IndexMut" => "index_mut",
+        _ => return None,
+    })
+}
+
+/// Operator trait of a binary operator (`+` -> `Add`).
+pub fn bin_trait_name(op: BinOp) -> Option<&'static str> {
+    bin_trait(op, false)
+}
+
+fn bin_trait(op: BinOp, assign: bool) -> Option<&'static str> {
+    Some(match (op, assign) {
+        (BinOp::Add, false) => "Add",
+        (BinOp::Sub, false) => "Sub",
+        (BinOp::Mul, false) => "Mul",
+        (BinOp::Div, false) => "Div",
+        (BinOp::Rem, false) => "Rem",
+        (BinOp::BitAnd, false) => "BitAnd",
+        (BinOp::BitOr, false) => "BitOr",
+        (BinOp::BitXor, false) => "BitXor",
+        (BinOp::Shl, false) => "Shl",
+        (BinOp::Shr, false) => "Shr",
+        (BinOp::Add, true) => "AddAssign",
+        (BinOp::Sub, true) => "SubAssign",
+        (BinOp::Mul, true) => "MulAssign",
+        (BinOp::Div, true) => "DivAssign",
+        (BinOp::Rem, true) => "RemAssign",
+        _ => return None,
+    })
 }
 
 /// A signature type that borrows: contains `&`, an iterator or a map entry.
