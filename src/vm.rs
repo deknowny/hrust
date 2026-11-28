@@ -1199,6 +1199,18 @@ impl<'p> Vm<'p> {
                     }
                 }};
             }
+            // store into a register; a scalar old value needs no drop glue call
+            macro_rules! set {
+                ($i:expr, $v:expr) => {{
+                    let v = $v;
+                    let slot = &mut st[$i];
+                    if slot.is_scalar() {
+                        std::mem::forget(std::mem::replace(slot, v));
+                    } else {
+                        *slot = v;
+                    }
+                }};
+            }
             macro_rules! jmp_if {
                 ($c:expr, $t:expr) => {
                     if $c {
@@ -1234,16 +1246,16 @@ impl<'p> Vm<'p> {
                             tr!(Err(Trap { kind: TrapKind::Snapshot, pos: None }));
                         }
                     }
-                    Op::Const(d, k) => st[r!(d)] = prog.consts[k as usize].clone(),
+                    Op::Const(d, k) => set!(r!(d), prog.consts[k as usize].clone()),
                     Op::Int(d, v) => put!(r!(d), Int, v),
-                    Op::Unit(d) => st[r!(d)] = Value::Unit,
+                    Op::Unit(d) => set!(r!(d), Value::Unit),
                     Op::Move(d, s) => match st[r!(s)] {
                         Value::Int(i) => put!(r!(d), Int, i),
                         Value::Float(f) => put!(r!(d), Float, f),
                         Value::Bool(b) => put!(r!(d), Bool, b),
                         ref other => {
                             let v = other.clone();
-                            st[r!(d)] = v;
+                            set!(r!(d), v);
                         }
                     },
                     Op::IBin(o, t, d, a, b) => {
@@ -1626,7 +1638,7 @@ impl<'p> Vm<'p> {
                         self.frames[fi].pc = pc as u32;
                         let f = prog.natives[id as usize].1;
                         let v = with_self!(f(self, Args { base: r!(a), n: n as usize }, aux));
-                        st[r!(d)] = v;
+                        set!(r!(d), v);
                     }
                     Op::Ret(s) => {
                         let v = std::mem::take(&mut st[r!(s)]);
@@ -1667,7 +1679,10 @@ impl<'p> Vm<'p> {
                             match &func.heap_regs {
                                 Some(regs) => {
                                     for &r in regs {
-                                        st[fr_base as usize + r as usize] = Value::Unit;
+                                        let slot = &mut st[fr_base as usize + r as usize];
+                                        if !slot.is_scalar() {
+                                            *slot = Value::Unit;
+                                        }
                                     }
                                 }
                                 None => {
@@ -1682,7 +1697,13 @@ impl<'p> Vm<'p> {
                             }
                             match (&mut st[fr_ret as usize], &v) {
                                 (Value::Int(x), Value::Int(y)) => *x = *y,
-                                (slot, _) => *slot = v,
+                                (slot, _) => {
+                                    if slot.is_scalar() {
+                                        std::mem::forget(std::mem::replace(slot, v));
+                                    } else {
+                                        *slot = v;
+                                    }
+                                }
                             }
                         }
                         if self.frames.len() <= stop {
@@ -1722,7 +1743,7 @@ impl<'p> Vm<'p> {
                             Some(v) => v,
                             None => tr!(Err(Trap::internal(format!("bad field access {}", i)))),
                         };
-                        st[r!(d)] = v;
+                        set!(r!(d), v);
                     }
                     Op::IsTag(d, s, tag) => {
                         let t = match &st[r!(s)] {
@@ -1762,7 +1783,7 @@ impl<'p> Vm<'p> {
                             _ => None,
                         };
                         match e {
-                            Some(e) => st[r!(d)] = e,
+                            Some(e) => set!(r!(d), e),
                             None => tr!(Err(Trap::internal("bad element take"))),
                         }
                     }

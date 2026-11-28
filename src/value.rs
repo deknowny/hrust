@@ -415,6 +415,11 @@ pub enum Value {
 }
 
 impl Value {
+    /// Holds no heap object (dropping it does nothing).
+    #[inline(always)]
+    pub fn is_scalar(&self) -> bool {
+        matches!(self, Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Char(_) | Value::Variant(_) | Value::Func(_))
+    }
     pub fn str(s: impl Into<String>) -> Value {
         Value::Str(Rc::new(HStr::new(s.into())))
     }
