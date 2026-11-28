@@ -1127,13 +1127,13 @@ impl<'p> Vm<'p> {
             };
         }
         'outer: loop {
-            let fi = self.frames.len() - 1;
-            let (func_id, base, mut pc) = {
+            let mut fi = self.frames.len() - 1;
+            let (func_id, mut base, mut pc) = {
                 let f = &self.frames[fi];
                 (f.func, f.base as usize, f.pc as usize)
             };
-            let func = &prog.funcs[func_id as usize];
-            let code = &func.code[..];
+            let mut func = &prog.funcs[func_id as usize];
+            let mut code = &func.code[..];
             macro_rules! r {
                 ($x:expr) => {
                     base + $x as usize
@@ -1537,7 +1537,12 @@ impl<'p> Vm<'p> {
                             st.resize(need, Value::Unit);
                         }
                         self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, extra: Extra::None });
-                        continue 'outer;
+                        // enter the callee directly (what `continue 'outer` would reload)
+                        fi += 1;
+                        base = nb;
+                        pc = 0;
+                        func = callee;
+                        code = &callee.code[..];
                     }
                     Op::CallSwap(f, a, _n, d, src) => {
                         self.frames[fi].pc = pc as u32;
@@ -1566,7 +1571,11 @@ impl<'p> Vm<'p> {
                             }
                         };
                         self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, extra });
-                        continue 'outer;
+                        fi += 1;
+                        base = nb;
+                        pc = 0;
+                        func = callee;
+                        code = &callee.code[..];
                     }
                     Op::CallValue(fr, a, _n, d) => {
                         self.frames[fi].pc = pc as u32;
@@ -1621,23 +1630,23 @@ impl<'p> Vm<'p> {
                     }
                     Op::Ret(s) => {
                         let v = std::mem::take(&mut st[r!(s)]);
-                        let fr = self.frames.pop().unwrap();
-                        match &fr.extra {
+                        let Frame { func: fr_func, base: fr_base, ret: fr_ret, extra, .. } = self.frames.pop().unwrap();
+                        // consumed by value: no drop glue call for the common `Extra::None`
+                        match extra {
                             Extra::None => {}
                             Extra::WriteBack(c) => {
-                                let np = prog.funcs[fr.func as usize].nparams as usize;
+                                let np = prog.funcs[fr_func as usize].nparams as usize;
                                 let mut env = c.env.borrow_mut();
                                 for (i, slot) in env.iter_mut().enumerate() {
-                                    *slot = std::mem::take(&mut st[fr.base as usize + np + i]);
+                                    *slot = std::mem::take(&mut st[fr_base as usize + np + i]);
                                 }
                             }
                             Extra::SwapSlot(abs) => {
-                                let recv = std::mem::take(&mut st[fr.base as usize]);
-                                st[*abs as usize] = recv;
+                                let recv = std::mem::take(&mut st[fr_base as usize]);
+                                st[abs as usize] = recv;
                             }
                             Extra::SwapPlace(p) => {
-                                let recv = std::mem::take(&mut st[fr.base as usize]);
-                                let p = p.clone();
+                                let recv = std::mem::take(&mut st[fr_base as usize]);
                                 give!();
                                 let res = self.with_place(&p, |slot| {
                                     *slot = recv;
@@ -1650,20 +1659,20 @@ impl<'p> Vm<'p> {
                                 takeback!();
                             }
                         }
-                        if fr.ret == NATIVE_RET {
+                        if fr_ret == NATIVE_RET {
                             self.native_ret = v;
-                            st.truncate(fr.base as usize);
+                            st.truncate(fr_base as usize);
                         } else {
                             // registers of the finished frame are dead: release heap values
                             match &func.heap_regs {
                                 Some(regs) => {
                                     for &r in regs {
-                                        st[fr.base as usize + r as usize] = Value::Unit;
+                                        st[fr_base as usize + r as usize] = Value::Unit;
                                     }
                                 }
                                 None => {
-                                    let fend = (fr.base as usize + func.nregs as usize).min(st.len());
-                                    for slot in &mut st[fr.base as usize..fend] {
+                                    let fend = (fr_base as usize + func.nregs as usize).min(st.len());
+                                    for slot in &mut st[fr_base as usize..fend] {
                                         if !matches!(slot, Value::Unit | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_))
                                         {
                                             *slot = Value::Unit;
@@ -1671,7 +1680,10 @@ impl<'p> Vm<'p> {
                                     }
                                 }
                             }
-                            st[fr.ret as usize] = v;
+                            match (&mut st[fr_ret as usize], &v) {
+                                (Value::Int(x), Value::Int(y)) => *x = *y,
+                                (slot, _) => *slot = v,
+                            }
                         }
                         if self.frames.len() <= stop {
                             give!();
@@ -1721,6 +1733,35 @@ impl<'p> Vm<'p> {
                         match slot {
                             Some(x) => *x = v,
                             None => with_self!(self.set_field(r!(b), i, v)),
+                        }
+                    }
+                    Op::TakeElem(d, v, i) => {
+                        let idx = match st[r!(i)] {
+                            Value::Int(x) => x as usize,
+                            _ => usize::MAX,
+                        };
+                        let e = match &mut st[r!(v)] {
+                            Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx).map(std::mem::take),
+                            _ => None,
+                        };
+                        match e {
+                            Some(e) => st[r!(d)] = e,
+                            None => tr!(Err(Trap::internal("bad element take"))),
+                        }
+                    }
+                    Op::PutElem(v, i, s) => {
+                        let e = std::mem::take(&mut st[r!(s)]);
+                        let idx = match st[r!(i)] {
+                            Value::Int(x) => x as usize,
+                            _ => usize::MAX,
+                        };
+                        let slot = match &mut st[r!(v)] {
+                            Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx),
+                            _ => None,
+                        };
+                        match slot {
+                            Some(x) => *x = e,
+                            None => tr!(Err(Trap::internal("bad element put"))),
                         }
                     }
                     Op::IterNext(d, it, target) => {
@@ -1957,35 +1998,6 @@ impl<'p> Vm<'p> {
                     v => tr!(Err(type_err("reference", v))),
                 };
                 self.stack[r!(d)] = v;
-            }
-            Op::TakeElem(d, v, i) => {
-                let idx = match self.stack[r!(i)] {
-                    Value::Int(x) => x as usize,
-                    _ => usize::MAX,
-                };
-                let e = match &mut self.stack[r!(v)] {
-                    Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx).map(std::mem::take),
-                    _ => None,
-                };
-                match e {
-                    Some(e) => self.stack[r!(d)] = e,
-                    None => return Err(Trap::internal("bad element take")),
-                }
-            }
-            Op::PutElem(v, i, s) => {
-                let e = std::mem::take(&mut self.stack[r!(s)]);
-                let idx = match self.stack[r!(i)] {
-                    Value::Int(x) => x as usize,
-                    _ => usize::MAX,
-                };
-                let slot = match &mut self.stack[r!(v)] {
-                    Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx),
-                    _ => None,
-                };
-                match slot {
-                    Some(x) => *x = e,
-                    None => return Err(Trap::internal("bad element put")),
-                }
             }
             Op::RefIndex(d, s, i) => {
                 let idx = tr!(self.int_at(r!(i))) as u64 as usize;
