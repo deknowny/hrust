@@ -35,21 +35,34 @@ The same file compiled with `rustc` prints exactly the same — CI checks this f
 ## Install
 
 ```sh
-cargo install --git https://github.com/deknowny/hrust
+cargo install --git https://github.com/deknowny/hrust hrust-cli
 ```
 
-No dependencies besides the Rust standard library; the `hrust` binary needs no toolchain at run time.
+The core library (`hrust`) has no dependencies besides the Rust standard library. The CLI (`hrust-cli`, binary `hrust`) uses `signal-hook` for Ctrl-C → snapshot; build it with `--no-default-features` to drop that. The binary needs no toolchain at run time.
 
 ## Usage
 
 ```sh
 hrust run [FLAGS] FILE.hrs [ARGS...]   # check, compile to bytecode, run
 hrust check [FLAGS] FILE.hrs           # type-check only: errors with line:col
+hrust resume [FLAGS] SNAPSHOT.hsnap               # continue a program from a snapshot
 hrust repl                                          # interactive session
 ```
 
 Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
-Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit.
+Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
+
+```console
+$ hrust run --snapshot-on-signal long.hrs
+at 0 sum=0
+^Chrust: snapshot saved to long.hsnap after 690545819 steps; continue with `hrust resume long.hsnap`
+$ hrust resume long.hsnap
+at 50000000 sum=4979410707925499968
+...
+done sum=9818759198929703296
+```
+
+Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 stopped for a snapshot.
 
 ## What v0 supports
 
@@ -119,7 +132,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [x] `Rc`, `RefCell`, `Cell`, `Weak` — [rc_basics](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_basics.hrs), [rc_weak_tree](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_weak_tree.hrs), [rc_refcell_list](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_refcell_list.hrs), [refcell_cell](https://github.com/deknowny/hrust/blob/main/tests/programs/refcell_cell.hrs)
 - [x] Threads as deterministic fibers: `thread::spawn`, `thread::scope`, `thread::sleep` (virtual clock), `Arc`, `Mutex`, `RwLock`, atomics, `mpsc`, deadlock detection — [threads_join](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_join.hrs), [threads_channels](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_channels.hrs), [threads_sync](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_sync.hrs), [threads_scope](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_scope.hrs), [threads_panic](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_panic.hrs), [deadlock test](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [ ] I/O as capabilities, off by default, enabled by flag or config: `fs`, `env`, `time`, `random`
-- [ ] Snapshot and resume: `--snapshot-at`, `--snapshot-on-signal`, `hrust resume`
+- [x] Snapshot and resume: `--snapshot-at`, `--snapshot-on-signal`, `--snapshot-on-file`, `hrust resume`; `.hsnap` format in the [spec](https://github.com/deknowny/hrust/blob/main/docs/spec-v0.md#41-snapshots) — [snapshot tests](https://github.com/deknowny/hrust/blob/main/tests/snapshot.rs) (every test program, split at several points, equals the full run)
 - [ ] Async on fibers, tokio-style API: `#[tokio::main]`, `spawn`, `sleep`, `mpsc`, `oneshot`, `join!`, `select!`, `timeout`
 
 ### Modes

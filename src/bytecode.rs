@@ -150,6 +150,8 @@ pub struct Program {
     pub file: String,
     /// all source files: `files[0] == file`, then module files (`Pos::file`)
     pub files: Vec<String>,
+    /// source text of each file (snapshots carry the program with them)
+    pub sources: Vec<String>,
 }
 
 impl Op {

@@ -26,6 +26,9 @@ pub enum TrapKind {
     Deadlock,
     /// `std::process::exit(code)`
     Exit(i32),
+    /// a snapshot was requested and the VM stopped at a safe point (the
+    /// checkpoint instruction is re-executed on resume)
+    Snapshot,
 }
 
 #[derive(Clone, Debug)]
@@ -59,27 +62,27 @@ pub enum Sink {
 }
 
 #[derive(Clone, Debug)]
-struct Frame {
-    func: u32,
-    pc: usize,
-    base: usize,
-    ret: usize,
-    closure: Option<Rc<Closure>>,
+pub(crate) struct Frame {
+    pub(crate) func: u32,
+    pub(crate) pc: usize,
+    pub(crate) base: usize,
+    pub(crate) ret: usize,
+    pub(crate) closure: Option<Rc<Closure>>,
 }
 
-const NATIVE_RET: usize = usize::MAX;
+pub(crate) const NATIVE_RET: usize = usize::MAX;
 
 pub struct Vm<'p> {
     pub prog: &'p Program,
     pub stack: Vec<Value>,
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
     pub fuel: u64,
     pub out: Sink,
     pub err_out: Vec<u8>,
     pub capture_err: bool,
     native_ret: Value,
     pub native_depth: usize,
-    mem_tick: u32,
+    pub(crate) mem_tick: u32,
     /// threads run as fibers; the running fiber's frames and stack live in
     /// `frames`/`stack`, the others' in their slot here
     pub fibers: Vec<Fiber>,
@@ -90,6 +93,29 @@ pub struct Vm<'p> {
     pub events: u64,
     pub perms: crate::perms::Permissions,
     pub started: std::time::Instant,
+    /// a snapshot is due once `fuel < snap_fuel` (0 = never)
+    pub(crate) snap_fuel: u64,
+    snap_trigger: SnapshotTrigger,
+    snap_polls: u32,
+}
+
+/// When to stop the program and take a snapshot. The VM stops at the first
+/// safe point after the request: a loop header or function entry of the main
+/// thread, outside callbacks, with no thread waiting inside a host call.
+#[derive(Clone, Debug, Default)]
+pub struct SnapshotTrigger {
+    /// after this many fuel steps
+    pub at: Option<u64>,
+    /// when this flag becomes true (Ctrl-C handler, embedding host)
+    pub flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// when this file appears
+    pub file: Option<std::path::PathBuf>,
+}
+
+impl SnapshotTrigger {
+    pub fn is_set(&self) -> bool {
+        self.at.is_some() || self.flag.is_some() || self.file.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,7 +128,7 @@ pub enum FiberState {
 
 #[derive(Debug)]
 pub struct Fiber {
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
     pub stack: Vec<Value>,
     pub native_depth: usize,
     pub state: FiberState,
@@ -113,18 +139,19 @@ pub struct Fiber {
     /// running somewhere up the host call stack: must not be resumed
     pub active: bool,
     /// the thread's closure (its captures are released when the thread ends)
-    closure: Option<Rc<Closure>>,
+    pub(crate) closure: Option<Rc<Closure>>,
 }
 
 pub struct Limits {
     pub fuel: u64,
     pub mem: u64,
     pub perms: crate::perms::Permissions,
+    pub snapshot: SnapshotTrigger,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { fuel: 1_000_000_000, mem: 256 << 20, perms: crate::perms::Permissions::default() }
+        Limits { fuel: 1_000_000_000, mem: 256 << 20, perms: crate::perms::Permissions::default(), snapshot: SnapshotTrigger::default() }
     }
 }
 
@@ -352,6 +379,12 @@ impl<'p> Vm<'p> {
             events: 0,
             perms: limits.perms.clone(),
             started: std::time::Instant::now(),
+            snap_fuel: match limits.snapshot.at {
+                Some(n) => limits.fuel.saturating_sub(n).saturating_add(1),
+                None => 0,
+            },
+            snap_trigger: limits.snapshot.clone(),
+            snap_polls: 0,
         }
     }
 
@@ -849,6 +882,30 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// Check the external snapshot triggers (flag every time, file every 1024th call).
+    #[cold]
+    fn poll_snapshot(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.snap_polls = self.snap_polls.wrapping_add(1);
+        let flag = self.snap_trigger.flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+        let file = self.snap_polls & 1023 == 1 && self.snap_trigger.file.as_ref().is_some_and(|p| p.exists());
+        if flag || file {
+            self.snap_fuel = u64::MAX;
+        }
+    }
+
+    /// A snapshot was requested but not taken yet.
+    pub fn snapshot_pending(&self) -> bool {
+        self.fuel < self.snap_fuel
+    }
+
+    /// Continue a restored VM (see `snapshot::restore`).
+    pub fn resume_main(&mut self) -> VResult<Value> {
+        let r = self.schedule_main();
+        self.flush();
+        r
+    }
+
     fn blocked_pos(&self) -> Option<Pos> {
         let f = self.frames.last()?;
         self.prog.funcs[f.func as usize].spans.get(f.pc).cloned()
@@ -1044,7 +1101,7 @@ impl<'p> Vm<'p> {
                     match $e {
                         Ok(v) => v,
                         Err(t) => {
-                            if t.kind == TrapKind::Block {
+                            if t.kind == TrapKind::Block || t.kind == TrapKind::Snapshot {
                                 self.frames[fi].pc = pc - 1;
                                 give!();
                                 return Err(t);
@@ -1112,8 +1169,19 @@ impl<'p> Vm<'p> {
                             }
                         }
                         self.mem_tick = self.mem_tick.wrapping_add(1);
-                        if self.mem_tick & 63 == 0 && mem_exceeded() {
-                            tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
+                        if self.mem_tick & 63 == 0 {
+                            if mem_exceeded() {
+                                tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
+                            }
+                            if self.snap_trigger.flag.is_some() || self.snap_trigger.file.is_some() {
+                                self.poll_snapshot();
+                            }
+                        }
+                        if self.fuel < self.snap_fuel && self.can_snapshot() {
+                            // undo this checkpoint: it runs again on resume
+                            self.fuel += n as u64;
+                            self.mem_tick = self.mem_tick.wrapping_sub(1);
+                            tr!(Err(Trap { kind: TrapKind::Snapshot, pos: None }));
                         }
                     }
                     Op::Const(d, k) => st[r!(d)] = prog.consts[k as usize].clone(),

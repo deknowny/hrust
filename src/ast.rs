@@ -9,6 +9,8 @@ pub struct Program {
     pub items: Vec<Item>,
     /// source files of the program (`files[0]` is the main file); filled by the module loader
     pub files: Vec<String>,
+    /// source text of each file in `files` (kept for snapshots)
+    pub sources: Vec<String>,
 }
 
 #[derive(Clone, Debug)]

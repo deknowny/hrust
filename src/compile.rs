@@ -292,6 +292,7 @@ impl<'a> Compiler<'a> {
                 }
                 fs
             },
+            sources: self.ck.sources.clone(),
         })
     }
 

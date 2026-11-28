@@ -1,8 +1,8 @@
 # hrust v0 — specification
 
 hrust ("хруст", files `.hrs`) is a subset of Rust executed by a sandboxed
-register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
-`repl`. No rustc, no cargo, no external crates.
+register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
+`resume`, `repl`. No rustc, no cargo, no external crates.
 
 **Contents**
 
@@ -213,6 +213,40 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
 - **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
   are Rust `Result`s.
 
+### 4.1 Snapshots
+
+A running program can be stopped and its whole state written to a `.hsnap`
+file; `hrust resume` continues it. Run, snapshot and resume print exactly what
+an uninterrupted run prints, with the same fuel consumption.
+
+- **Triggers.** `--snapshot-at N` (after N fuel steps), `--snapshot-on-signal`
+  (SIGINT/SIGTERM via the CLI's `signals` feature; a second Ctrl-C kills),
+  `--snapshot-on-file PATH` (PATH appears; checked every ~65 000 checkpoints).
+  An embedding host sets `Limits::snapshot` (step count, an `AtomicBool`, or a file).
+- **Safe points.** The VM stops at the first checkpoint (`Fuel` at a loop
+  header or function entry) after the request where the main thread runs at
+  its top level: not inside a callback of a host function (an iterator
+  adapter, `sort_by`, ...) and with no thread waiting inside a host call.
+  The checkpoint is undone and runs again on resume. If the program ends
+  before reaching a safe point, no snapshot is written and hrust says so.
+  The run stops with exit code 104.
+- **Contents.** The program sources (all module files), remaining fuel, the
+  memory limit, the virtual clock, every thread (state, frames, registers)
+  and the heap reachable from them. Shared objects (`Rc`, `&mut` targets,
+  cycles) are written once and keep their identity. Permissions, program
+  arguments and output already printed are not stored: `resume` takes
+  `--allow-*` flags again and may override `--fuel` / `--mem-limit`.
+- **Format.** `HRSNAP\0\0`, format number, bytecode format number, the exact
+  hrust version, a hash of the program; then sections `PROG`, `LIMS`, `STAT`
+  (`tag[4]`, `len: u64`, payload; unknown sections are skipped); then a
+  checksum of everything before it. Objects get ids in traversal order, so
+  the same state always gives the same bytes. A snapshot is tied to the
+  exact hrust version; other versions refuse it with a clear message.
+  Damaged files are rejected by the checksum. A snapshot is data produced by
+  hrust, not a sandbox boundary: a hand-crafted file can make `resume` crash
+  (a Rust panic), but cannot execute host code or bypass the permissions
+  granted to `resume`.
+
 ## 5. Panics
 
 Format (stderr), exit code 101, same as rustc's binaries:
@@ -260,16 +294,20 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 ```
 hrust run [FLAGS] FILE.hrs [ARGS...]               # check + compile + execute
 hrust check FILE.hrs                          # check only, exit 0/1
+hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...] # continue from a snapshot (§4.1)
 hrust repl                                    # interactive
 ```
 
 Flags go before the file, program arguments after it (`std::env::args`):
 `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH,...]`,
 `--allow-net[=HOST,...]`, `--allow-env`, `--allow-time`, `--allow-threads`,
-`--allow-all`.
+`--allow-all`; snapshots: `--snapshot-at N`, `--snapshot-on-signal`,
+`--snapshot-on-file PATH`, `--snapshot-out FILE` (default: the script or
+snapshot path with `.hsnap`).
 
 Exit codes: program's own (0 / 101 panic / `std::process::exit`), 1 check
-error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit.
+error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit, 104 stopped
+for a snapshot.
 
 ## 8. Check errors
 

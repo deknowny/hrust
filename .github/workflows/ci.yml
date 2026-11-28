@@ -25,9 +25,18 @@ jobs:
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: core library has no dependencies
+        shell: bash
+        run: |
+          cargo tree -p hrust -e normal,build --prefix none | tee tree.txt
+          test "$(wc -l < tree.txt)" -eq 1
+      - name: CLI builds without signal support
+        run: cargo build -p hrust-cli --no-default-features
       - name: unit, limit and check tests
-        run: cargo test --lib --bins --test limits --test check
+        run: cargo test -p hrust --lib --test limits --test check
+      - name: snapshots (run, snapshot, resume == full run)
+        run: cargo test -p hrust --release --test snapshot
       - name: differential tests (rustc vs hrust)
         run: cargo test --test diff -- --nocapture
       - name: borrow-checker corpus (rustc --emit=metadata vs hrust check)
