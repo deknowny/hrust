@@ -950,8 +950,16 @@ impl<'a> Builder<'a> {
         let recv_ty = self.ty(recv.id);
         let recv_is_ref = matches!(recv_ty, Ty::Ref(..));
         // the signature's lifetimes: (receiver flow kind, argument indices that flow)
-        let sig: Option<(u8, Vec<usize>)> = match &res {
-            Some(Res::Method { target: MethodTarget::User(f), .. }) => self.ck.fns[*f as usize].ret_flow.as_ref().map(|rf| {
+        // (a trait method on a generic or `dyn` receiver: the trait's declaration)
+        let sig_fn = match &res {
+            Some(Res::Method { target: MethodTarget::User(f), .. }) => Some(*f),
+            Some(Res::Method { target: MethodTarget::Trait(t, m) | MethodTarget::Dyn(t, m), .. }) => {
+                self.ck.traits[*t as usize].methods.iter().find(|x| &x.name == m).map(|x| x.fn_id)
+            }
+            _ => None,
+        };
+        let sig: Option<(u8, Vec<usize>)> = match sig_fn {
+            Some(f) => self.ck.fns[f as usize].ret_flow.as_ref().map(|rf| {
                 (
                     rf.first().cloned().unwrap_or(2),
                     (0..args.len()).filter(|k| rf.get(k + 1).cloned().unwrap_or(2) >= 1).map(|k| k + 1).collect(),

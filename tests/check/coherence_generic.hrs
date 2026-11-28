@@ -1,0 +1,16 @@
+// ERROR H011 11:1
+trait Area {
+    fn area(&self) -> f64;
+}
+struct W<T>(T);
+impl<T> Area for W<T> {
+    fn area(&self) -> f64 {
+        1.0
+    }
+}
+impl Area for W<i32> {
+    fn area(&self) -> f64 {
+        2.0
+    }
+}
+fn main() {}

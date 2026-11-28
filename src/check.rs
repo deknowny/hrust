@@ -59,6 +59,9 @@ pub struct ImplDef {
     pub trait_: Option<TraitRef>,
     /// generic arguments of the implemented trait (`impl Repo<User> for Db`)
     pub trait_args: Vec<Ty>,
+    /// generic arguments of the trait for the overlap check, std traits included
+    /// (`impl From<i32> for S`, `impl Add<f64> for V`; an omitted `Rhs` is `Self`)
+    pub header_args: Vec<Ty>,
     pub generics: Vec<ParamId>,
     pub self_ty: Ty,
     pub methods: HashMap<String, FnId>,
@@ -1163,6 +1166,9 @@ impl Checker {
                 self.declare_impl(im)?;
             }
         }
+        if let Some(d) = Diag::many(self.coherence_errors()) {
+            return Err(d);
+        }
         // consts bodies
         for i in 0..self.consts.len() {
             let c = self.consts[i].clone();
@@ -1689,14 +1695,20 @@ impl Checker {
             }
             _ => {}
         }
-        if let Some(tr) = &trait_name {
-            if self.impls.iter().any(|x| x.trait_.as_ref() == Some(tr) && x.self_ty == self_ty && x.trait_args == trait_args)
-                && !matches!(tr, TraitRef::Std(s) if s == "From" || op_method(s).is_some())
-            {
-                return Err(Diag::new("H011", format!("conflicting implementations of trait for type `{}`", self.show(&self_ty)), im.pos));
+        let header_args = match (&trait_name, &im.trait_) {
+            (Some(TraitRef::Std(n)), Some(tp)) => {
+                let mut v = Vec::new();
+                for g in &tp.segs.last().unwrap().generics {
+                    v.push(self.ty_of(g)?);
+                }
+                if v.is_empty() && op_method(n).is_some() && !matches!(n.as_str(), "Neg" | "Not") {
+                    v.push(self_ty.clone());
+                }
+                v
             }
-        }
-        self.impls.push(ImplDef { trait_: trait_name, trait_args, generics: gs, self_ty, methods, assoc, pos: im.pos });
+            _ => trait_args.clone(),
+        };
+        self.impls.push(ImplDef { trait_: trait_name, trait_args, header_args, generics: gs, self_ty, methods, assoc, pos: im.pos });
         self.self_ty = None;
         self.assoc_env.clear();
         self.impl_lts.clear();
@@ -4117,7 +4129,10 @@ impl Checker {
             } else {
                 self.adt_fresh(a).0
             };
-            if let Some((target, sk, ps, ret)) = self.resolve_user_method(&ot, name, callee.id, pos, turbofish)? {
+            // several `impl From<X>`: pick by the argument type below, not the first impl
+            let by_arg = name == "from" && args.len() == 1 && self.adts[a as usize].from.len() > 1;
+            if let Some((target, sk, ps, ret)) = if by_arg { None } else { self.resolve_user_method(&ot, name, callee.id, pos, turbofish)? }
+            {
                 let res = match target {
                     MethodTarget::User(f) => Res::Fn(f),
                     t => Res::Method { target: t, self_kind: sk.unwrap_or(SelfKind::Value), recv_iter: false },
@@ -5504,6 +5519,90 @@ impl Checker {
         Ok(None)
     }
 
+    /// Overlapping impls of one trait (E0119, every pair like rustc): the
+    /// headers unify and the bounds of both impls may hold for the unified
+    /// types. A bound can be ruled out only as rustc does it: a local trait
+    /// with no matching impl, or a std trait on a local type that lacks it;
+    /// a std trait on a std type may gain an impl upstream, so it may hold.
+    fn coherence_errors(&self) -> Vec<Diag> {
+        let mut errs = Vec::new();
+        for j in 0..self.impls.len() {
+            for i in 0..j {
+                let (a, b) = (&self.impls[i], &self.impls[j]);
+                let tr = match (&a.trait_, &b.trait_) {
+                    (Some(x), Some(y)) if x == y => x,
+                    _ => continue,
+                };
+                let mut m = HashMap::new();
+                if a.header_args.len() != b.header_args.len()
+                    || !unify_params(&a.self_ty, &b.self_ty, &mut m)
+                    || !a.header_args.iter().zip(b.header_args.iter()).all(|(x, y)| unify_params(x, y, &mut m))
+                {
+                    continue;
+                }
+                let holds = |g: &ParamId| match m.get(g) {
+                    Some(t) => {
+                        let t = subst_deep(t, &m);
+                        self.params[*g as usize].bounds.iter().all(|bd| self.bound_may_hold(&t, bd))
+                    }
+                    None => true,
+                };
+                if !(a.generics.iter().all(holds) && b.generics.iter().all(holds)) {
+                    continue;
+                }
+                let mut name = match tr {
+                    TraitRef::User(t) => self.traits[*t as usize].name.clone(),
+                    TraitRef::Std(n) => n.clone(),
+                };
+                // rustc elides a defaulted `Rhs = Self`
+                let default_rhs = matches!(tr, TraitRef::Std(n) if op_method(n).is_some()) && b.header_args == [b.self_ty.clone()];
+                if !b.header_args.is_empty() && !default_rhs {
+                    let args: Vec<String> = b.header_args.iter().map(|x| self.show_holes(&subst_deep(x, &m))).collect();
+                    name = format!("{}<{}>", name, args.join(", "));
+                }
+                let t = subst_deep(&b.self_ty, &m);
+                let msg = match t {
+                    Ty::Param(_) => format!("conflicting implementations of trait `{}`", name),
+                    _ => format!("conflicting implementations of trait `{}` for type `{}`", name, self.show_holes(&t)),
+                };
+                errs.push(Diag::new("H011", msg, b.pos));
+                break;
+            }
+        }
+        errs
+    }
+
+    /// Can `t: bd` hold for some choice of the generic parameters left in `t`?
+    fn bound_may_hold(&self, t: &Ty, bd: &TraitRef) -> bool {
+        if let Ty::Param(_) = t {
+            return true;
+        }
+        if !has_param(t) {
+            return match bd {
+                TraitRef::User(_) => self.satisfies(t, bd),
+                TraitRef::Std(_) => self.satisfies(t, bd) || !is_local_ty(t),
+            };
+        }
+        match bd {
+            TraitRef::User(_) => self.impls.iter().any(|im| {
+                let mut m = HashMap::new();
+                im.trait_.as_ref() == Some(bd) && unify_params(&im.self_ty, t, &mut m)
+            }),
+            // std traits on types with parameters: derives and upstream impls are not modelled
+            TraitRef::Std(_) => true,
+        }
+    }
+
+    /// A type for a diagnostic, generic parameters shown as `_` (rustc's overlap notes).
+    fn show_holes(&self, t: &Ty) -> String {
+        let names = |id: u32| self.adt_name(id);
+        let other = |k: char, id: u32| match k {
+            'p' => "_".to_string(),
+            _ => self.traits.get(id as usize).map(|t| t.name.clone()).unwrap_or_default(),
+        };
+        TyDisplay { ty: t, adt_names: &names, other_names: &other }.to_string()
+    }
+
     /// For a blanket impl (`impl<T: Bound> Tr for T`): do the bounds hold for `t`?
     fn impl_bounds_hold(&self, im: &ImplDef, _mi: &HashMap<ParamId, Ty>, t: &Ty) -> bool {
         let z = match self.var_kind(t) {
@@ -6478,6 +6577,87 @@ pub fn match_ty(pat: &Ty, t: &Ty, binds: &mut HashMap<ParamId, Ty>) -> bool {
         (Ty::Str, Ty::App(Con::String, _)) | (Ty::App(Con::String, _), Ty::Str) => false,
         _ => strip_all(pat) == strip_all(t),
     }
+}
+
+/// Unify two impl headers; generic parameters of both are variables.
+fn unify_params(a: &Ty, b: &Ty, m: &mut HashMap<ParamId, Ty>) -> bool {
+    let a = resolve_param(a, m);
+    let b = resolve_param(b, m);
+    match (&a, &b) {
+        (Ty::Param(x), Ty::Param(y)) if x == y => true,
+        (Ty::Param(x), _) => {
+            if occurs(*x, &b, m) {
+                return false;
+            }
+            m.insert(*x, b.clone());
+            true
+        }
+        (_, Ty::Param(y)) => {
+            if occurs(*y, &a, m) {
+                return false;
+            }
+            m.insert(*y, a.clone());
+            true
+        }
+        (Ty::Ref(p, x), Ty::Ref(q, y)) => p == q && unify_params(x, y, m),
+        (Ty::Tuple(xs), Ty::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| unify_params(x, y, m)),
+        (Ty::Inst(p, xs), Ty::Inst(q, ys)) => {
+            p == q && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| unify_params(x, y, m))
+        }
+        (Ty::App(p, xs), Ty::App(q, ys)) => p == q && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| unify_params(x, y, m)),
+        (Ty::Array(x, n), Ty::Array(y, k)) => n == k && unify_params(x, y, m),
+        (Ty::Fn(xs, r), Ty::Fn(ys, s)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| unify_params(x, y, m)) && unify_params(r, s, m)
+        }
+        _ => a == b,
+    }
+}
+
+fn resolve_param(t: &Ty, m: &HashMap<ParamId, Ty>) -> Ty {
+    let mut t = t.clone();
+    while let Ty::Param(p) = &t {
+        match m.get(p) {
+            Some(n) => t = n.clone(),
+            None => break,
+        }
+    }
+    t
+}
+
+fn occurs(p: ParamId, t: &Ty, m: &HashMap<ParamId, Ty>) -> bool {
+    mentions_param(&subst_deep(t, m), p)
+}
+
+fn mentions_param(t: &Ty, p: ParamId) -> bool {
+    match t {
+        Ty::Param(q) => *q == p,
+        Ty::Ref(_, i) | Ty::Array(i, _) => mentions_param(i, p),
+        Ty::Tuple(ts) | Ty::App(_, ts) | Ty::Inst(_, ts) => ts.iter().any(|x| mentions_param(x, p)),
+        Ty::Fn(ps, r) => ps.iter().any(|x| mentions_param(x, p)) || mentions_param(r, p),
+        _ => false,
+    }
+}
+
+/// Local for the orphan/overlap rules: a program type, or a reference to one.
+fn is_local_ty(t: &Ty) -> bool {
+    match t {
+        Ty::Adt(_) | Ty::Inst(..) | Ty::Dyn(_) => true,
+        Ty::Ref(_, x) => is_local_ty(x),
+        _ => false,
+    }
+}
+
+/// Substitute until no bound parameter is left (bindings may refer to other parameters).
+fn subst_deep(t: &Ty, m: &HashMap<ParamId, Ty>) -> Ty {
+    let mut t = t.clone();
+    for _ in 0..64 {
+        let n = subst(&t, m);
+        if n == t {
+            break;
+        }
+        t = n;
+    }
+    t
 }
 
 /// Field types of variant `i` of a (possibly generic) user type.

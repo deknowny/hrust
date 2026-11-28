@@ -1,0 +1,133 @@
+// Impls that look alike but do not overlap (rustc accepts them, E0119 must not fire).
+use std::fmt::Display;
+use std::ops::Add;
+
+trait Mark {}
+trait Describe {
+    fn describe(&self) -> String;
+}
+// blanket over a local bound: `Vec<U>` and `Pt` have no `Mark` impl
+impl<T: Mark + Display> Describe for T {
+    fn describe(&self) -> String {
+        format!("marked {}", self)
+    }
+}
+impl<U: Display> Describe for Vec<U> {
+    fn describe(&self) -> String {
+        let parts: Vec<String> = self.iter().map(|x| x.to_string()).collect();
+        format!("vec [{}]", parts.join(", "))
+    }
+}
+struct Tag(i32);
+impl Mark for Tag {}
+impl Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+// blanket over a std bound vs a local type that lacks it
+trait Shout {
+    fn shout(&self) -> String;
+}
+impl<T: Display> Shout for T {
+    fn shout(&self) -> String {
+        format!("{}!", self)
+    }
+}
+#[derive(Clone, Copy, Debug)]
+struct Pt {
+    x: i32,
+    y: i32,
+}
+impl Shout for Pt {
+    fn shout(&self) -> String {
+        format!("PT({}, {})", self.x, self.y)
+    }
+}
+
+// one generic trait, different arguments
+trait Conv<T> {
+    fn conv(&self) -> T;
+}
+impl Conv<i32> for Pt {
+    fn conv(&self) -> i32 {
+        self.x + self.y
+    }
+}
+impl Conv<bool> for Pt {
+    fn conv(&self) -> bool {
+        self.x > self.y
+    }
+}
+
+// `From` and operators with different arguments
+impl From<i32> for Pt {
+    fn from(v: i32) -> Pt {
+        Pt { x: v, y: v }
+    }
+}
+impl From<bool> for Pt {
+    fn from(v: bool) -> Pt {
+        Pt { x: v as i32, y: 2 }
+    }
+}
+impl Add for Pt {
+    type Output = Pt;
+    fn add(self, o: Pt) -> Pt {
+        Pt { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+impl Add<i32> for Pt {
+    type Output = Pt;
+    fn add(self, o: i32) -> Pt {
+        Pt { x: self.x + o, y: self.y + o }
+    }
+}
+
+// value vs reference, and tuples that differ in one place
+trait Kind {
+    fn kind(&self) -> &'static str;
+}
+impl Kind for Tag {
+    fn kind(&self) -> &'static str {
+        "value"
+    }
+}
+impl Kind for &Tag {
+    fn kind(&self) -> &'static str {
+        "ref"
+    }
+}
+impl<T> Kind for (T, i32) {
+    fn kind(&self) -> &'static str {
+        "pair with i32"
+    }
+}
+impl Kind for (bool, u8) {
+    fn kind(&self) -> &'static str {
+        "bool and u8"
+    }
+}
+
+fn kind_of<K: Kind>(k: &K) -> &'static str {
+    k.kind()
+}
+
+fn main() {
+    println!("{}", Tag(7).describe());
+    println!("{}", vec![1, 2, 3].describe());
+    println!("{}", 42.shout());
+    println!("{}", "hey".shout());
+    let p = Pt { x: 3, y: 1 };
+    println!("{}", p.shout());
+    let n: i32 = p.conv();
+    let b: bool = p.conv();
+    println!("{} {}", n, b);
+    let q = Pt::from(5) + Pt::from(true) + 10;
+    println!("{:?}", q);
+    let t = Tag(1);
+    let r = &t;
+    println!("{} {} {}", t.kind(), kind_of(r), r.kind());
+    println!("{} {}", ("a", 1).kind(), (true, 2u8).kind());
+}

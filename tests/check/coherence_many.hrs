@@ -1,0 +1,18 @@
+// ERROR H011 8:1, H011 14:1, H011 17:1
+trait A {}
+trait B {}
+trait Tr {
+    fn f(&self) {}
+}
+impl<T: A> Tr for T {}
+impl<T: B> Tr for T {}
+trait Q {
+    fn g(&self) {}
+}
+struct S;
+impl Q for S {}
+impl Q for S {}
+impl Q for &S {}
+impl<T> Q for (T, T) {}
+impl Q for (bool, bool) {}
+fn main() {}

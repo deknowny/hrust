@@ -1,0 +1,35 @@
+// ERROR H011 14:1, H011 20:1, H011 23:1, H011 33:5
+use std::ops::Add;
+trait Conv<T> {
+    fn conv(&self) -> T;
+}
+struct S;
+impl Conv<i32> for S { fn conv(&self) -> i32 { 1 } }
+impl Conv<bool> for S { fn conv(&self) -> bool { true } }
+#[derive(Clone, Copy)]
+struct V(i32);
+impl From<i32> for V { fn from(x: i32) -> V { V(x) } }
+impl From<bool> for V { fn from(x: bool) -> V { V(x as i32) } }
+impl From<u8> for V { fn from(x: u8) -> V { V(x as i32) } }
+impl From<i32> for V { fn from(x: i32) -> V { V(x + 1) } }
+impl Add for V {
+    type Output = V;
+    fn add(self, o: V) -> V { V(self.0 + o.0) }
+}
+impl Add<i32> for V { type Output = V; fn add(self, o: i32) -> V { V(self.0 + o) } }
+impl Add<V> for V { type Output = V; fn add(self, o: V) -> V { V(self.0 - o.0) } }
+struct It;
+impl Iterator for It { type Item = i32; fn next(&mut self) -> Option<i32> { None } }
+impl Iterator for It {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+}
+mod m {
+    pub trait R {
+        fn r(&self) {}
+    }
+    impl<T> R for (T, i32) {}
+    impl R for (bool, u8) {}
+    impl R for (bool, i32) {}
+}
+fn main() {}
