@@ -1163,6 +1163,7 @@ impl Checker {
                 self.declare_impl(im)?;
             }
         }
+        self.check_coherence()?;
         // consts bodies
         for i in 0..self.consts.len() {
             let c = self.consts[i].clone();
@@ -5504,6 +5505,47 @@ impl Checker {
         Ok(None)
     }
 
+    /// Overlapping impls of one trait (E0119): their self types unify and the
+    /// bounds can hold for the unified type (a concrete type must satisfy them).
+    fn check_coherence(&self) -> CResult<()> {
+        for j in 0..self.impls.len() {
+            for i in 0..j {
+                let (a, b) = (&self.impls[i], &self.impls[j]);
+                let tr = match (&a.trait_, &b.trait_) {
+                    (Some(x), Some(y)) if x == y => x,
+                    _ => continue,
+                };
+                if let TraitRef::Std(n) = tr {
+                    if !matches!(n.as_str(), "Display" | "Default" | "Iterator") {
+                        continue;
+                    }
+                }
+                let mut m = HashMap::new();
+                if !unify_params(&a.self_ty, &b.self_ty, &mut m)
+                    || !a.trait_args.iter().zip(b.trait_args.iter()).all(|(x, y)| unify_params(x, y, &mut m))
+                {
+                    continue;
+                }
+                let holds = |g: &ParamId| match m.get(g) {
+                    Some(t) => {
+                        let t = subst_deep(t, &m);
+                        has_param(&t) || self.params[*g as usize].bounds.iter().all(|bd| self.satisfies(&t, bd))
+                    }
+                    None => true,
+                };
+                if a.generics.iter().all(holds) && b.generics.iter().all(holds) {
+                    let name = match tr {
+                        TraitRef::User(t) => self.traits[*t as usize].name.clone(),
+                        TraitRef::Std(n) => n.clone(),
+                    };
+                    let t = subst_deep(&b.self_ty, &m);
+                    return Err(Diag::new("H011", format!("conflicting implementations of trait `{}` for type `{}`", name, self.show(&t)), b.pos));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// For a blanket impl (`impl<T: Bound> Tr for T`): do the bounds hold for `t`?
     fn impl_bounds_hold(&self, im: &ImplDef, _mi: &HashMap<ParamId, Ty>, t: &Ty) -> bool {
         let z = match self.var_kind(t) {
@@ -6478,6 +6520,52 @@ pub fn match_ty(pat: &Ty, t: &Ty, binds: &mut HashMap<ParamId, Ty>) -> bool {
         (Ty::Str, Ty::App(Con::String, _)) | (Ty::App(Con::String, _), Ty::Str) => false,
         _ => strip_all(pat) == strip_all(t),
     }
+}
+
+/// Unify two types whose generic parameters are variables (impl headers).
+fn unify_params(a: &Ty, b: &Ty, m: &mut HashMap<ParamId, Ty>) -> bool {
+    let a = match a.strip() {
+        Ty::Param(p) if m.contains_key(p) => m[p].clone(),
+        x => x.clone(),
+    };
+    let b = match b.strip() {
+        Ty::Param(p) if m.contains_key(p) => m[p].clone(),
+        x => x.clone(),
+    };
+    match (&a, &b) {
+        (Ty::Param(x), Ty::Param(y)) if x == y => true,
+        (Ty::Param(x), _) => {
+            m.insert(*x, b.clone());
+            true
+        }
+        (_, Ty::Param(y)) => {
+            m.insert(*y, a.clone());
+            true
+        }
+        (Ty::Tuple(xs), Ty::Tuple(ys)) | (Ty::Inst(_, xs), Ty::Inst(_, ys)) | (Ty::App(_, xs), Ty::App(_, ys)) => {
+            let head = match (&a, &b) {
+                (Ty::Inst(p, _), Ty::Inst(q, _)) => p == q,
+                (Ty::App(p, _), Ty::App(q, _)) => p == q,
+                _ => true,
+            };
+            head && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| unify_params(x, y, m))
+        }
+        (Ty::Array(x, n), Ty::Array(y, k)) => n == k && unify_params(x, y, m),
+        _ => a == b,
+    }
+}
+
+/// Substitute repeatedly (bindings may refer to other parameters).
+fn subst_deep(t: &Ty, m: &HashMap<ParamId, Ty>) -> Ty {
+    let mut t = t.clone();
+    for _ in 0..8 {
+        let n = subst(&t, m);
+        if n == t {
+            break;
+        }
+        t = n;
+    }
+    t
 }
 
 /// Field types of variant `i` of a (possibly generic) user type.
