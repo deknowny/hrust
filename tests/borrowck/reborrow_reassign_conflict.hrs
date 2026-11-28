@@ -1,0 +1,8 @@
+// rustc: E0506 6
+fn main() {
+    let mut a = 1;
+    let r = &mut a;
+    let x = &*r;
+    a = 5;
+    println!("{}", x);
+}

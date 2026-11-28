@@ -10,6 +10,7 @@ use crate::bytecode::IntOp;
 use crate::check::FieldsKind;
 use crate::format::Spec;
 use crate::iter::{iter_value, IterObj};
+use crate::ord::{cmp_d, cmp_total, ord_desc, Ord_};
 use crate::types::{Con, FloatTy, IntTy, Ty};
 use crate::value::*;
 use crate::vm::{
@@ -255,15 +256,6 @@ fn str_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut String) -> VResult<R>)
 }
 
 /// Element type of a Vec/slice/array type (the receiver type of slice methods).
-fn elem_ty(t: &Ty) -> Option<&Ty> {
-    match t {
-        Ty::Ref(_, i) => elem_ty(i),
-        Ty::App(Con::Vec | Con::Slice | Con::Deque, a) => a.first(),
-        Ty::Array(e, _) => Some(e),
-        _ => None,
-    }
-}
-
 fn vec_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut Vec<Value>) -> VResult<R>) -> VResult<R> {
     vm.with_mut(r, |slot| match slot {
         Value::Vec(h) => {
@@ -298,7 +290,7 @@ impl MapRef<'_> {
         match self {
             MapRef::H(m) => m.insert(k, v),
             MapRef::B(m) => {
-                let r = m.m.insert(k, v);
+                let r = m.insert(k, v);
                 m.recharge();
                 r
             }
@@ -307,13 +299,13 @@ impl MapRef<'_> {
     fn remove(&mut self, k: &Value) -> Option<(Value, Value)> {
         match self {
             MapRef::H(m) => m.remove(k),
-            MapRef::B(m) => m.m.remove_entry(k),
+            MapRef::B(m) => m.remove_entry(k),
         }
     }
     fn contains(&self, k: &Value) -> bool {
         match self {
             MapRef::H(m) => m.index.contains_key(k),
-            MapRef::B(m) => m.m.contains_key(k),
+            MapRef::B(m) => m.contains_key(k),
         }
     }
     fn clear(&mut self) {
@@ -327,7 +319,10 @@ impl MapRef<'_> {
     }
 }
 
-fn map_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut MapRef) -> VResult<R>) -> VResult<R> {
+/// Mutate the map behind `r`; `x` is the map's type (sets the key order of an
+/// ordered map), `u32::MAX` if unknown.
+fn map_mut<R>(vm: &mut Vm, r: &Value, x: u32, f: impl FnOnce(&mut MapRef) -> VResult<R>) -> VResult<R> {
+    let ord = vm.key_ord(x);
     vm.with_mut(r, |slot| match slot {
         Value::Map(h) => {
             let hh = Rc::make_mut(h);
@@ -335,6 +330,7 @@ fn map_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut MapRef) -> VResult<R>)
         }
         Value::BMap(h) => {
             let hh = Rc::make_mut(h);
+            hh.set_ord(ord);
             let out = f(&mut MapRef::B(hh));
             hh.recharge();
             out
@@ -347,21 +343,21 @@ fn map_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut MapRef) -> VResult<R>)
 fn map_pairs(v: &Value) -> VResult<Vec<(Value, Value)>> {
     Ok(match v {
         Value::Map(m) => m.iter().cloned().collect(),
-        Value::BMap(m) => m.m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        Value::BMap(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         v => return Err(type_err("map", v)),
     })
 }
 fn map_get(v: &Value, k: &Value) -> VResult<Option<Value>> {
     Ok(match v {
         Value::Map(m) => m.get(k).cloned(),
-        Value::BMap(m) => m.m.get(k).cloned(),
+        Value::BMap(m) => m.get(k).cloned(),
         v => return Err(type_err("map", v)),
     })
 }
 fn map_len(v: &Value) -> VResult<usize> {
     Ok(match v {
         Value::Map(m) => m.len(),
-        Value::BMap(m) => m.m.len(),
+        Value::BMap(m) => m.len(),
         v => return Err(type_err("map", v)),
     })
 }
@@ -609,6 +605,36 @@ impl<'p> Vm<'p> {
         &prog.types[id as usize]
     }
 
+    /// Ordering descriptor of type `x` (part 0), its element type (1) or key type (2);
+    /// `u32::MAX` = unknown type.
+    fn ord_part(&mut self, x: u32, part: u8) -> Ord_ {
+        if x as usize >= self.prog.types.len() {
+            return None;
+        }
+        if let Some(d) = self.ord_cache.get(&(x, part)) {
+            return d.clone();
+        }
+        let prog: &'p crate::bytecode::Program = self.prog;
+        let t = &prog.types[x as usize];
+        let d = match part {
+            0 => Some(t),
+            1 => crate::ord::elem_ty(t),
+            _ => crate::ord::key_ty(t),
+        }
+        .and_then(|t| ord_desc(prog, t));
+        self.ord_cache.insert((x, part), d.clone());
+        d
+    }
+    pub fn ord_of(&mut self, x: u32) -> Ord_ {
+        self.ord_part(x, 0)
+    }
+    pub fn elem_ord(&mut self, x: u32) -> Ord_ {
+        self.ord_part(x, 1)
+    }
+    pub fn key_ord(&mut self, x: u32) -> Ord_ {
+        self.ord_part(x, 2)
+    }
+
     pub fn default_value(&mut self, t: &Ty) -> VResult<Value> {
         Ok(match t {
             Ty::Int(_) => Value::Int(0),
@@ -631,8 +657,11 @@ impl<'p> Vm<'p> {
             Ty::App(Con::Vec, _) | Ty::App(Con::Deque, _) | Ty::App(Con::Slice, _) => Value::vec(vec![]),
             Ty::App(Con::HashMap, _) => Value::Map(Rc::new(HMap::new(false))),
             Ty::App(Con::HashSet, _) => Value::Map(Rc::new(HMap::new(true))),
-            Ty::App(Con::BTreeMap, _) => Value::BMap(Rc::new(HBMap::new(false))),
-            Ty::App(Con::BTreeSet, _) => Value::BMap(Rc::new(HBMap::new(true))),
+            Ty::App(c @ (Con::BTreeMap | Con::BTreeSet), a) => {
+                let mut m = HBMap::new(*c == Con::BTreeSet);
+                m.set_ord(a.first().and_then(|k| ord_desc(self.prog, k)));
+                Value::BMap(Rc::new(m))
+            }
             Ty::App(Con::Option, _) => Value::none(),
             Ty::Adt(a) => {
                 let prog: &'p crate::bytecode::Program = self.prog;
@@ -715,13 +744,14 @@ impl<'p> Vm<'p> {
             Ty::App(Con::BTreeMap, _) | Ty::App(Con::BTreeSet, _) => {
                 let set = matches!(target, Ty::App(Con::BTreeSet, _));
                 let mut m = HBMap::new(set);
+                m.set_ord(crate::ord::key_ty(target).and_then(|k| ord_desc(self.prog, k)));
                 while let Some(x) = self.iter_next_value(&it)? {
                     let x = self.deref(&x)?;
                     if set {
-                        m.m.entry(x).or_insert(Value::Unit);
+                        m.insert_new(x, Value::Unit);
                     } else {
                         let f = x.fields().ok_or_else(|| type_err("pair", &x))?;
-                        m.m.insert(self.deref(&f[0])?, self.deref(&f[1])?);
+                        m.insert(self.deref(&f[0])?, self.deref(&f[1])?);
                     }
                 }
                 m.recharge();
@@ -1476,35 +1506,31 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
         "any.eq" => n(|vm, a, _| Ok(Value::Bool(vm.arg(a, 0)? == vm.arg(a, 1)?))),
         "any.ne" => n(|vm, a, _| Ok(Value::Bool(vm.arg(a, 0)? != vm.arg(a, 1)?))),
-        "any.lt" => n(|vm, a, _| Ok(Value::Bool(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?) == Some(Ordering::Less)))),
-        "any.le" => n(|vm, a, _| {
-            Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Less | Ordering::Equal))))
-        }),
-        "any.gt" => n(|vm, a, _| Ok(Value::Bool(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?) == Some(Ordering::Greater)))),
-        "any.ge" => n(|vm, a, _| {
-            Ok(Value::Bool(matches!(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?), Some(Ordering::Greater | Ordering::Equal))))
-        }),
+        "any.lt" => n(|vm, a, x| Ok(Value::Bool(pcmp_typed(vm, x, a)? == Some(Ordering::Less)))),
+        "any.le" => n(|vm, a, x| Ok(Value::Bool(matches!(pcmp_typed(vm, x, a)?, Some(Ordering::Less | Ordering::Equal))))),
+        "any.gt" => n(|vm, a, x| Ok(Value::Bool(pcmp_typed(vm, x, a)? == Some(Ordering::Greater)))),
+        "any.ge" => n(|vm, a, x| Ok(Value::Bool(matches!(pcmp_typed(vm, x, a)?, Some(Ordering::Greater | Ordering::Equal))))),
         "any.cmp" => n(|vm, a, x| {
             let (p, q) = (vm.arg(a, 0)?, vm.arg(a, 1)?);
-            Ok(ordv(cmp_typed(x, &p, &q)))
+            Ok(ordv(cmp_typed(vm, x, &p, &q)))
         }),
-        "any.partial_cmp" => n(|vm, a, _| Ok(Value::opt(partial_cmp_values(&vm.arg(a, 0)?, &vm.arg(a, 1)?).map(ordv)))),
+        "any.partial_cmp" => n(|vm, a, x| Ok(Value::opt(pcmp_typed(vm, x, a)?.map(ordv)))),
         "any.max" => n(|vm, a, x| {
             let (p, q) = (vm.arg(a, 0)?, vm.arg(a, 1)?);
-            Ok(if cmp_typed(x, &p, &q) == Ordering::Greater { p } else { q })
+            Ok(if cmp_typed(vm, x, &p, &q) == Ordering::Greater { p } else { q })
         }),
         "any.min" => n(|vm, a, x| {
             let (p, q) = (vm.arg(a, 0)?, vm.arg(a, 1)?);
-            Ok(if cmp_typed(x, &p, &q) == Ordering::Greater { q } else { p })
+            Ok(if cmp_typed(vm, x, &p, &q) == Ordering::Greater { q } else { p })
         }),
         "any.clamp" => n(|vm, a, x| {
             let (v, lo, hi) = (vm.arg(a, 0)?, vm.arg(a, 1)?, vm.arg(a, 2)?);
-            if cmp_typed(x, &lo, &hi) == Ordering::Greater {
+            if cmp_typed(vm, x, &lo, &hi) == Ordering::Greater {
                 return Err(Trap::panic("assertion failed: min <= max"));
             }
-            Ok(if cmp_typed(x, &v, &lo) == Ordering::Less {
+            Ok(if cmp_typed(vm, x, &v, &lo) == Ordering::Less {
                 lo
-            } else if cmp_typed(x, &v, &hi) == Ordering::Greater {
+            } else if cmp_typed(vm, x, &v, &hi) == Ordering::Greater {
                 hi
             } else {
                 v
@@ -1775,7 +1801,8 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         // ---------------------------------------------------------- slices, vec, deque
         k if k.starts_with("slice.") => slice_native(&k[6..]),
         k if k.starts_with("vec.") || k.starts_with("deque.") => vec_native(k.split_once('.').unwrap().1),
-        "coll.extend" => n(|vm, a, _| {
+        "coll.extend" => n(|vm, a, x| {
+            let ord = vm.key_ord(x);
             let target = vm.raw(a, 0);
             let src = vm.arg(a, 1)?;
             let items = vm.collect_items(src)?;
@@ -1817,11 +1844,12 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                     }
                     Value::BMap(h) => {
                         let hh = Rc::make_mut(h);
+                        hh.set_ord(ord);
                         for v in vals {
                             if hh.set {
-                                hh.m.entry(v).or_insert(Value::Unit);
+                                hh.insert_new(v, Value::Unit);
                             } else if let Some(f) = v.fields() {
-                                hh.m.insert(f[0].clone(), f[1].clone());
+                                hh.insert(f[0].clone(), f[1].clone());
                             }
                         }
                         hh.recharge();
@@ -1958,8 +1986,15 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
     }
 }
 
-fn cmp_typed(_aux: u32, a: &Value, b: &Value) -> Ordering {
-    value_cmp(a, b)
+/// Order of two values of type `x` (`u64` above `i64::MAX` included).
+fn cmp_typed(vm: &mut Vm, x: u32, a: &Value, b: &Value) -> Ordering {
+    let d = vm.ord_of(x);
+    cmp_total(d.as_deref(), a, b)
+}
+fn pcmp_typed(vm: &mut Vm, x: u32, a: Args) -> VResult<Option<Ordering>> {
+    let (p, q) = (vm.arg(a, 0)?, vm.arg(a, 1)?);
+    let d = vm.ord_of(x);
+    Ok(cmp_d(d.as_deref(), &p, &q))
 }
 
 fn assert_fail(vm: &mut Vm, a: Args, x: u32, op: &str) -> VResult<Value> {
@@ -2654,7 +2689,8 @@ fn slice_native(m: &str) -> Option<NativeFn> {
         "sort" | "sort_unstable" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let mut items = vv(&vm.deref(&r)?)?.v.clone();
-            let unsigned = matches!(elem_ty(vm.ty(x)), Some(Ty::Int(IntTy::U64 | IntTy::Usize)));
+            let ord = vm.elem_ord(x);
+            let unsigned = matches!(ord.as_deref(), Some(crate::ord::OrdDesc::Unsigned));
             let ints: Option<Vec<i64>> = items
                 .iter()
                 .map(|v| match v {
@@ -2662,7 +2698,7 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                     _ => None,
                 })
                 .collect();
-            let sorted = if let Some(mut ks) = ints {
+            let sorted = if let Some(mut ks) = ints.filter(|_| ord.is_none() || unsigned) {
                 // integers: sort the numbers themselves (equal ones are identical);
                 // u64/usize are stored as their bits, so compare them unsigned
                 let n = ks.len() as u64;
@@ -2673,14 +2709,14 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                     ks.sort_unstable();
                 }
                 ks.into_iter().map(Value::Int).collect()
-            } else if items.iter().all(|v| matches!(v, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))) {
+            } else if ord.is_none() && items.iter().all(|v| matches!(v, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))) {
                 // total order on these: the host's stable sort is safe and fast
                 let n = items.len() as u64;
                 vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
                 items.sort();
                 items
             } else {
-                merge_sort(vm, items, &mut |_, x, y| Ok(value_cmp(x, y)))?
+                merge_sort(vm, items, &mut |_, x, y| Ok(cmp_total(ord.as_deref(), x, y)))?
             };
             vec_mut(vm, &r, |v| {
                 *v = sorted;
@@ -2702,7 +2738,7 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             })?;
             Ok(Value::Unit)
         }),
-        "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => n(|vm, a, _| {
+        "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let f = vm.arg(a, 1)?;
             let items = vv(&vm.deref(&r)?)?.v.clone();
@@ -2711,15 +2747,23 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                 let k = vm.call_value(&f, std::slice::from_ref(&it))?;
                 keyed.push((vm.deref(&k)?, it));
             }
-            let simple = keyed.iter().all(|t| matches!(t.0, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_)));
+            let ord = vm.ord_of(x);
+            let unsigned = matches!(ord.as_deref(), Some(crate::ord::OrdDesc::Unsigned));
+            let simple = (ord.is_none() || unsigned)
+                && keyed.iter().all(|t| matches!(t.0, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_)));
             let out: Vec<Value> = if simple {
                 let n = keyed.len() as u64;
                 vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
-                keyed.sort_by(|x, y| x.0.cmp(&y.0));
+                if unsigned {
+                    keyed.sort_by(|x, y| cmp_total(ord.as_deref(), &x.0, &y.0));
+                } else {
+                    keyed.sort_by(|x, y| x.0.cmp(&y.0));
+                }
                 keyed.into_iter().map(|t| t.1).collect()
             } else {
                 let keyed: Vec<Value> = keyed.into_iter().map(|(k, v)| Value::tuple(vec![k, v])).collect();
-                let sorted = merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?;
+                let sorted =
+                    merge_sort(vm, keyed, &mut |_, x, y| Ok(cmp_total(ord.as_deref(), &x.fields().unwrap()[0], &y.fields().unwrap()[0])))?;
                 sorted.into_iter().map(|t| t.fields().unwrap()[1].clone()).collect()
             };
             vec_mut(vm, &r, |v| {
@@ -2728,9 +2772,10 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             })?;
             Ok(Value::Unit)
         }),
-        "is_sorted" => n(|vm, a, _| {
+        "is_sorted" => n(|vm, a, x| {
             let v = vv(&vm.arg(a, 0)?)?;
-            Ok(Value::Bool(v.v.windows(2).all(|w| value_cmp(&w[0], &w[1]) != Ordering::Greater)))
+            let ord = vm.elem_ord(x);
+            Ok(Value::Bool(v.v.windows(2).all(|w| cmp_total(ord.as_deref(), &w[0], &w[1]) != Ordering::Greater)))
         }),
         "reverse" => n(|vm, a, _| {
             let r = vm.raw(a, 0);
@@ -2790,10 +2835,11 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                 n(|vm, a, _| f(vm, a, false))
             }
         }
-        "binary_search" => n(|vm, a, _| {
+        "binary_search" => n(|vm, a, t| {
             let v = vv(&vm.arg(a, 0)?)?;
             let x = vm.arg(a, 1)?;
-            Ok(match v.v.binary_search_by(|e| value_cmp(e, &x)) {
+            let ord = vm.elem_ord(t);
+            Ok(match v.v.binary_search_by(|e| cmp_total(ord.as_deref(), e, &x)) {
                 Ok(i) => Value::ok(Value::Int(i as i64)),
                 Err(i) => Value::err(Value::Int(i as i64)),
             })
@@ -3128,11 +3174,11 @@ fn vec_native(m: &str) -> Option<NativeFn> {
 
 fn map_native(m: &str) -> Option<NativeFn> {
     match m {
-        "insert" => n(|vm, a, _| {
+        "insert" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
             let v = vm.arg(a, 2)?;
-            let old = map_mut(vm, &r, |m| Ok(m.insert(k, v)))?;
+            let old = map_mut(vm, &r, x, |m| Ok(m.insert(k, v)))?;
             Ok(Value::opt(old))
         }),
         "get" => n(|vm, a, _| {
@@ -3168,19 +3214,25 @@ fn map_native(m: &str) -> Option<NativeFn> {
             let k = vm.arg(a, 1)?;
             Ok(Value::Bool(map_get(&m, &k)?.is_some()))
         }),
-        "remove" => n(|vm, a, _| {
+        "remove" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
-            Ok(Value::opt(map_mut(vm, &r, |m| Ok(m.remove(&k)))?.map(|e| e.1)))
+            Ok(Value::opt(map_mut(vm, &r, x, |m| Ok(m.remove(&k)))?.map(|e| e.1)))
         }),
-        "remove_entry" => n(|vm, a, _| {
+        "remove_entry" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
-            Ok(Value::opt(map_mut(vm, &r, |m| Ok(m.remove(&k)))?.map(|e| Value::tuple(vec![e.0, e.1]))))
+            Ok(Value::opt(map_mut(vm, &r, x, |m| Ok(m.remove(&k)))?.map(|e| Value::tuple(vec![e.0, e.1]))))
         }),
-        "entry" => n(|vm, a, _| {
+        "entry" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
+            if let (Value::BMap(b), Some(_)) = (vm.deref(&r)?, vm.key_ord(x)) {
+                if b.ord.is_none() {
+                    // the entry inserts later without the map's type: set the key order now
+                    map_mut(vm, &r, x, |_| Ok(()))?;
+                }
+            }
             Ok(Value::tuple(vec![r, k]))
         }),
         "len" => n(|vm, a, _| Ok(Value::Int(map_len(&vm.arg(a, 0)?)? as i64))),
@@ -3216,15 +3268,15 @@ fn map_native(m: &str) -> Option<NativeFn> {
                 n(|vm, a, _| f(vm, a, true))
             }
         }
-        "clear" => n(|vm, a, _| {
+        "clear" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
-            map_mut(vm, &r, |m| {
+            map_mut(vm, &r, x, |m| {
                 m.clear();
                 Ok(())
             })?;
             Ok(Value::Unit)
         }),
-        "retain" => n(|vm, a, _| {
+        "retain" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let f = vm.arg(a, 1)?;
             let p = place_of(&r)?;
@@ -3237,7 +3289,7 @@ fn map_native(m: &str) -> Option<NativeFn> {
                     drop_keys.push(k);
                 }
             }
-            map_mut(vm, &r, |m| {
+            map_mut(vm, &r, x, |m| {
                 for k in &drop_keys {
                     m.remove(k);
                 }
@@ -3252,9 +3304,9 @@ fn map_native(m: &str) -> Option<NativeFn> {
                 let e = match &m {
                     Value::BMap(b) => {
                         if last {
-                            b.m.iter().next_back()
+                            b.iter().next_back()
                         } else {
-                            b.m.iter().next()
+                            b.iter().next()
                         }
                     }
                     .map(|(k, v)| (k.clone(), v.clone())),
@@ -3263,7 +3315,7 @@ fn map_native(m: &str) -> Option<NativeFn> {
                 if pop {
                     if let Some((k, _)) = &e {
                         let k = k.clone();
-                        map_mut(vm, &r, |m| Ok(m.remove(&k)))?;
+                        map_mut(vm, &r, u32::MAX, |m| Ok(m.remove(&k)))?;
                     }
                 }
                 Ok(Value::opt(e.map(|(k, v)| Value::tuple(vec![k, v]))))
@@ -3283,10 +3335,11 @@ fn map_native(m: &str) -> Option<NativeFn> {
             let set = is_set(&m);
             let mut out = Vec::new();
             if let Value::BMap(b) = &m {
-                for (k, v) in b.m.iter() {
-                    let lo_ok = f[0] == Value::Unit || value_cmp(k, &f[0]) != Ordering::Less;
+                let d = b.ord.as_deref();
+                for (k, v) in b.iter() {
+                    let lo_ok = f[0] == Value::Unit || cmp_total(d, k, &f[0]) != Ordering::Less;
                     let hi_ok = f[1] == Value::Unit
-                        || if incl { value_cmp(k, &f[1]) != Ordering::Greater } else { value_cmp(k, &f[1]) == Ordering::Less };
+                        || if incl { cmp_total(d, k, &f[1]) != Ordering::Greater } else { cmp_total(d, k, &f[1]) == Ordering::Less };
                     if lo_ok && hi_ok {
                         out.push(if set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) });
                     }
@@ -3304,10 +3357,10 @@ fn set_keys(v: &Value) -> VResult<Vec<Value>> {
 
 fn set_native(m: &str) -> Option<NativeFn> {
     match m {
-        "insert" => n(|vm, a, _| {
+        "insert" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
-            let added = map_mut(vm, &r, |m| {
+            let added = map_mut(vm, &r, x, |m| {
                 if m.contains(&k) {
                     Ok(false)
                 } else {
@@ -3327,15 +3380,15 @@ fn set_native(m: &str) -> Option<NativeFn> {
             let k = vm.arg(a, 1)?;
             Ok(Value::opt(map_get(&m, &k)?.map(|_| k)))
         }),
-        "remove" => n(|vm, a, _| {
+        "remove" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
-            Ok(Value::Bool(map_mut(vm, &r, |m| Ok(m.remove(&k)))?.is_some()))
+            Ok(Value::Bool(map_mut(vm, &r, x, |m| Ok(m.remove(&k)))?.is_some()))
         }),
-        "take" => n(|vm, a, _| {
+        "take" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
-            Ok(Value::opt(map_mut(vm, &r, |m| Ok(m.remove(&k)))?.map(|e| e.0)))
+            Ok(Value::opt(map_mut(vm, &r, x, |m| Ok(m.remove(&k)))?.map(|e| e.0)))
         }),
         "len" | "capacity" => n(|vm, a, _| Ok(Value::Int(map_len(&vm.arg(a, 0)?)? as i64))),
         "is_empty" => n(|vm, a, _| Ok(Value::Bool(map_len(&vm.arg(a, 0)?)? == 0))),
@@ -3345,15 +3398,15 @@ fn set_native(m: &str) -> Option<NativeFn> {
             vm.charge(k.len() as u64)?;
             Ok(seq(k))
         }),
-        "clear" => n(|vm, a, _| {
+        "clear" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
-            map_mut(vm, &r, |m| {
+            map_mut(vm, &r, x, |m| {
                 m.clear();
                 Ok(())
             })?;
             Ok(Value::Unit)
         }),
-        "retain" => n(|vm, a, _| {
+        "retain" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let f = vm.arg(a, 1)?;
             let keys = set_keys(&vm.deref(&r)?)?;
@@ -3364,7 +3417,7 @@ fn set_native(m: &str) -> Option<NativeFn> {
                     drop_keys.push(k);
                 }
             }
-            map_mut(vm, &r, |m| {
+            map_mut(vm, &r, x, |m| {
                 for k in &drop_keys {
                     m.remove(k);
                 }
@@ -3437,9 +3490,9 @@ fn set_native(m: &str) -> Option<NativeFn> {
                 let k = match &m {
                     Value::BMap(b) => {
                         if last {
-                            b.m.keys().next_back().cloned()
+                            b.iter().next_back().map(|e| e.0.clone())
                         } else {
-                            b.m.keys().next().cloned()
+                            b.iter().next().map(|e| e.0.clone())
                         }
                     }
                     v => return Err(type_err("BTreeSet", v)),
@@ -3447,7 +3500,7 @@ fn set_native(m: &str) -> Option<NativeFn> {
                 if pop {
                     if let Some(k) = &k {
                         let k = k.clone();
-                        map_mut(vm, &r, |m| Ok(m.remove(&k)))?;
+                        map_mut(vm, &r, u32::MAX, |m| Ok(m.remove(&k)))?;
                     }
                 }
                 Ok(Value::opt(k))
@@ -3477,7 +3530,7 @@ fn entry_native(m: &str) -> Option<NativeFn> {
         "or_insert" => n(|vm, a, _| {
             let (r, k) = parts(vm, a)?;
             let v = vm.arg(a, 1)?;
-            let el = map_mut(vm, &r, |m| {
+            let el = map_mut(vm, &r, u32::MAX, |m| {
                 if !m.contains(&k) {
                     m.insert(k.clone(), v);
                 }
@@ -3499,7 +3552,7 @@ fn entry_native(m: &str) -> Option<NativeFn> {
                 } else {
                     None
                 };
-                let el = map_mut(vm, &r, |m| {
+                let el = map_mut(vm, &r, u32::MAX, |m| {
                     if let Some(v) = v {
                         m.insert(k.clone(), v);
                     }
@@ -4051,7 +4104,8 @@ fn iter_native(m: &str) -> Option<NativeFn> {
             Ok(Value::opt(vm.iter_next_value(&it)?))
         }),
         "min" | "max" => {
-            fn f(vm: &mut Vm, a: Args, max: bool) -> VResult<Value> {
+            fn f(vm: &mut Vm, a: Args, x: u32, max: bool) -> VResult<Value> {
+                let ord = vm.elem_ord(x);
                 let it = vm.iter_of(a, 0)?;
                 let mut best: Option<(Value, Value)> = None;
                 while let Some(v) = vm.iter_next_value(&it)? {
@@ -4059,7 +4113,7 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                     best = Some(match best {
                         None => (d, v),
                         Some((bd, bv)) => {
-                            let o = value_cmp(&d, &bd);
+                            let o = cmp_total(ord.as_deref(), &d, &bd);
                             if (max && o != Ordering::Less) || (!max && o == Ordering::Less) {
                                 (d, v)
                             } else {
@@ -4071,13 +4125,14 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                 Ok(Value::opt(best.map(|b| b.1)))
             }
             if m == "max" {
-                n(|vm, a, _| f(vm, a, true))
+                n(|vm, a, x| f(vm, a, x, true))
             } else {
-                n(|vm, a, _| f(vm, a, false))
+                n(|vm, a, x| f(vm, a, x, false))
             }
         }
         "min_by_key" | "max_by_key" | "min_by" | "max_by" => {
-            fn f(vm: &mut Vm, a: Args, max: bool, by_key: bool) -> VResult<Value> {
+            fn f(vm: &mut Vm, a: Args, x: u32, max: bool, by_key: bool) -> VResult<Value> {
+                let ord = if by_key { vm.ord_of(x) } else { None };
                 let it = vm.iter_of(a, 0)?;
                 let g = vm.arg(a, 1)?;
                 let mut best: Option<(Value, Value)> = None;
@@ -4092,7 +4147,7 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                         None => (key, v),
                         Some((bk, bv)) => {
                             let o = if by_key {
-                                value_cmp(&key, &bk)
+                                cmp_total(ord.as_deref(), &key, &bk)
                             } else {
                                 let r = vm.call_value(&g, &[v.clone(), bv.clone()])?;
                                 ord_of(&vm.deref(&r)?)?
@@ -4108,10 +4163,10 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                 Ok(Value::opt(best.map(|b| b.1)))
             }
             match m {
-                "min_by_key" => n(|vm, a, _| f(vm, a, false, true)),
-                "max_by_key" => n(|vm, a, _| f(vm, a, true, true)),
-                "min_by" => n(|vm, a, _| f(vm, a, false, false)),
-                _ => n(|vm, a, _| f(vm, a, true, false)),
+                "min_by_key" => n(|vm, a, x| f(vm, a, x, false, true)),
+                "max_by_key" => n(|vm, a, x| f(vm, a, x, true, true)),
+                "min_by" => n(|vm, a, x| f(vm, a, x, false, false)),
+                _ => n(|vm, a, x| f(vm, a, x, true, false)),
             }
         }
         "fold" => n(|vm, a, _| {
@@ -4219,13 +4274,14 @@ fn iter_native(m: &str) -> Option<NativeFn> {
                 None => Err(Trap::internal("len() of an iterator of unknown length")),
             }
         }),
-        "is_sorted" => n(|vm, a, _| {
+        "is_sorted" => n(|vm, a, x| {
+            let ord = vm.elem_ord(x);
             let it = vm.iter_of(a, 0)?;
             let mut prev: Option<Value> = None;
             while let Some(v) = vm.iter_next_value(&it)? {
                 let d = vm.deref(&v)?;
                 if let Some(p) = &prev {
-                    if value_cmp(p, &d) == Ordering::Greater {
+                    if cmp_total(ord.as_deref(), p, &d) == Ordering::Greater {
                         return Ok(Value::Bool(false));
                     }
                 }

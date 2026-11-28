@@ -33,6 +33,9 @@ impl BitSet {
     fn remove(&mut self, i: usize) {
         self.w[i / 64] &= !(1 << (i % 64));
     }
+    fn contains(&self, i: usize) -> bool {
+        self.w[i / 64] & (1 << (i % 64)) != 0
+    }
     fn union(&mut self, o: &BitSet) -> bool {
         let mut changed = false;
         for (a, b) in self.w.iter_mut().zip(o.w.iter()) {
@@ -69,6 +72,10 @@ struct MovePath {
 struct State {
     holds: Vec<BitSet>,
     moved: Vec<MovePath>,
+    /// loans in scope: created and not killed since (assigning a whole local
+    /// kills the loans of places based on it, as rustc's `kill_borrows_on_place`:
+    /// `row = next()` ends the loans of `*row` taken through its old value)
+    valid: BitSet,
 }
 
 impl State {
@@ -77,6 +84,7 @@ impl State {
         for (a, b) in self.holds.iter_mut().zip(o.holds.iter()) {
             changed |= a.union(b);
         }
+        changed |= self.valid.union(&o.valid);
         for m in &o.moved {
             if !self.moved.contains(m) {
                 self.moved.push(m.clone());
@@ -205,7 +213,7 @@ impl Checker<'_> {
             }
         }
         // ---------------- forward: holds and moves
-        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![] };
+        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![], valid: BitSet::new(nloans) };
         for (l, id) in &origins {
             init.holds[*l].insert(*id);
         }
@@ -367,6 +375,16 @@ impl Checker<'_> {
                     val.clear();
                 }
                 if dst.proj.is_empty() {
+                    for (i, lo) in self.loans.iter().enumerate() {
+                        if lo.place.local == dst.local {
+                            st.valid.remove(i);
+                        }
+                    }
+                }
+                if let Some(&l) = self.loan_at.get(&(bi, si)) {
+                    st.valid.insert(l);
+                }
+                if dst.proj.is_empty() {
                     st.holds[dst.local as usize] = val;
                     st.moved.retain(|m| m.place.local != dst.local);
                 } else {
@@ -408,7 +426,7 @@ impl Checker<'_> {
                 acc.union(&st.holds[v]);
             }
         }
-        acc.iter().filter(|l| self.loans[*l].origin.is_none()).collect()
+        acc.iter().filter(|l| self.loans[*l].origin.is_none() && st.valid.contains(*l)).collect()
     }
 
     fn check_moved(&mut self, st: &State, p: &Place, pos: Pos) {
@@ -495,7 +513,14 @@ impl Checker<'_> {
                 }
                 let wact = self.active(st, after, None);
                 for &l in &wact {
-                    if overlap(&self.loans[l].place, dst) && !self.b.locals[dst.local as usize].temp {
+                    let lp = &self.loans[l].place;
+                    // an assignment is a shallow write: it does not reach through a
+                    // reference, so a loan of `*dst` (or `*dst.f`) does not conflict
+                    let behind_ref = lp.local == dst.local
+                        && lp.proj.len() > dst.proj.len()
+                        && is_prefix(dst, lp)
+                        && lp.proj[dst.proj.len()] == Proj::Deref;
+                    if overlap(lp, dst) && !behind_ref && !self.b.locals[dst.local as usize].temp {
                         let lp = self.loans[l].place.clone();
                         self.err("H022", format!("cannot assign to `{}` because it is borrowed", self.name(&lp)), *pos);
                         break;

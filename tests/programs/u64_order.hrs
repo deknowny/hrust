@@ -1,0 +1,166 @@
+use std::cmp::{max, min, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Id {
+    hi: u64,
+    lo: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Small(i64),
+    Big(u64, String),
+}
+
+fn top(m: &BTreeMap<u64, u8>) -> Vec<u64> {
+    m.range(9223372036854775808..).map(|(k, _)| *k).collect()
+}
+
+fn main() {
+    let big: u64 = 1 << 63;
+    let v: Vec<u64> = vec![3, u64::MAX, big, 0, big - 1];
+    println!("{:?} {:?}", v.iter().max(), v.iter().min());
+    println!("{} {}", max(u64::MAX, 1), min(big, 7));
+    println!("{} {}", u64::MAX.max(3), big.min(5));
+    println!("{:?} {:?}", big.cmp(&1), big.partial_cmp(&(big - 1)));
+    println!("{}", 5u64.clamp(0, u64::MAX));
+
+    let mut s = v.clone();
+    s.sort_by_key(|x| *x);
+    println!("{:?}", s);
+    s.sort_by(|a, b| b.cmp(a));
+    println!("{:?}", s);
+    let mut t: Vec<(u64, &str)> = vec![(u64::MAX, "max"), (1, "one"), (big, "big")];
+    t.sort();
+    println!("{:?}", t);
+    t.sort_by_key(|p| (p.0, p.1.len()));
+    println!("{:?}", t);
+    println!("{:?}", t.iter().max_by_key(|p| p.0));
+    println!("{:?}", t.iter().min_by_key(|p| p.0));
+    println!("{}", (u64::MAX, 0) > (1, 1));
+    println!("{}", vec![big] > vec![1]);
+    println!("{}", Some(big) > Some(1));
+    let mut sorted = v.clone();
+    sorted.sort_unstable();
+    println!("{:?} {:?}", sorted.binary_search(&u64::MAX), sorted.binary_search(&big));
+    println!("{}", sorted.is_sorted());
+
+    let ids = vec![Id { hi: u64::MAX, lo: 1 }, Id { hi: 2, lo: -1 }, Id { hi: big, lo: 0 }];
+    let mut ids2 = ids.clone();
+    ids2.sort();
+    println!("{:?}", ids2);
+    println!("{:?}", ids.iter().max());
+    println!("{}", ids[0] > ids[1]);
+    println!("{:?}", ids[2].cmp(&ids[1]));
+
+    let keys = vec![Key::Big(u64::MAX, "a".to_string()), Key::Small(-5), Key::Big(3, "b".to_string()), Key::Big(big, "c".to_string())];
+    let mut k2 = keys.clone();
+    k2.sort();
+    println!("{:?}", k2);
+
+    let mut m: BTreeMap<u64, &str> = BTreeMap::new();
+    m.insert(u64::MAX, "max");
+    m.insert(1, "one");
+    m.insert(big, "big");
+    *m.entry(5).or_insert("five") = "FIVE";
+    println!("{:?}", m);
+    println!("{:?} {:?}", m.first_key_value(), m.last_key_value());
+    println!("{:?}", m.range(big..).collect::<Vec<_>>());
+    println!("{:?}", m.get(&big));
+    let set: BTreeSet<(u64, i8)> = v.iter().map(|x| (*x, -1)).collect();
+    println!("{:?}", set);
+    println!("{:?} {:?}", set.first(), set.last());
+    let mut by_id: BTreeMap<Id, usize> = BTreeMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        by_id.insert(*id, i);
+    }
+    println!("{:?}", by_id);
+    let mut cnt: BTreeMap<u64, u32> = BTreeMap::new();
+    for x in [big, 1, big, u64::MAX] {
+        *cnt.entry(x).or_default() += 1;
+    }
+    println!("{:?}", cnt);
+    let mut e: BTreeSet<usize> = BTreeSet::new();
+    e.extend([usize::MAX, 0, 1 << 63]);
+    println!("{:?}", e);
+    let o = if big > 1 { Ordering::Greater } else { Ordering::Less };
+    println!("{:?}", o);
+    more_maps();
+    let mut m = BTreeMap::new();
+    m.insert(u64::MAX, 1u8);
+    m.insert(3, 2);
+    println!("{:?} {}", top(&m), m.range(..=10000000000000000000).count());
+    ref_returns();
+}
+
+fn more_maps() {
+    let big: u64 = 1 << 63;
+    let mut s = BTreeSet::from([u64::MAX, 2, big]);
+    s.insert(big + 1);
+    println!("{:?} {}", s, s.contains(&big));
+    s.remove(&2);
+    println!("{:?}", s.iter().rev().collect::<Vec<_>>());
+    println!("{:?}", s.range(..big + 1).collect::<Vec<_>>());
+    let mut a: BTreeMap<u64, i32> = BTreeMap::new();
+    a.insert(3, 3);
+    let mut b: BTreeMap<u64, i32> = BTreeMap::new();
+    b.insert(u64::MAX, 1);
+    b.insert(big, 2);
+    a.extend(b.clone());
+    b.clear();
+    println!("{:?} {:?}", a, b);
+    let c = a.clone();
+    println!("{:?}", c.keys().collect::<Vec<_>>());
+    a.retain(|k, _| *k != big);
+    println!("{:?}", a);
+    println!("{:?}", a.pop_last());
+    let v: Vec<(u64, i32)> = c.into_iter().collect();
+    println!("{:?}", v);
+    let mut hs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    hs.entry("x".to_string()).or_default().insert(usize::MAX);
+    hs.entry("x".to_string()).or_default().insert(1);
+    println!("{:?}", hs);
+    let nested: BTreeMap<u64, Vec<u64>> = [(u64::MAX, vec![1]), (1, vec![u64::MAX])].into_iter().collect();
+    println!("{:?}", nested);
+}
+
+struct Item {
+    tags: Vec<u32>,
+    n: u32,
+}
+
+impl Item {
+    fn first_tag(&mut self) -> &mut u32 {
+        &mut self.tags[0]
+    }
+    fn count(&mut self) -> &mut u32 {
+        &mut self.n
+    }
+}
+
+struct Wrap {
+    it: Item,
+}
+
+impl Wrap {
+    fn item(&mut self) -> &mut Item {
+        &mut self.it
+    }
+}
+
+// `&mut self` methods returning a borrow of `self` (not called by swap or inlined)
+fn ref_returns() {
+    let mut it = Item { tags: vec![1, 2], n: 0 };
+    *it.first_tag() += 1;
+    *it.first_tag() *= 10;
+    *it.count() += 3;
+    let r = it.first_tag();
+    *r += 5;
+    println!("{:?} {}", it.tags, it.n);
+    let mut w = Wrap { it: Item { tags: vec![7], n: 1 } };
+    *w.item().first_tag() += 1;
+    w.item().tags.push(3);
+    *w.item().count() -= 1;
+    println!("{:?} {}", w.it.tags, w.it.n);
+}

@@ -221,7 +221,7 @@ impl<'p> Vm<'p> {
             }
             Value::BMap(m) => {
                 let items: Vec<Value> =
-                    m.m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
+                    m.iter().map(|(k, v)| if m.set { k.clone() } else { Value::tuple(vec![k.clone(), v.clone()]) }).collect();
                 self.charge(items.len() as u64)?;
                 let n = items.len();
                 Ok(iter_value(IterObj::Seq { items: Rc::new(HVec::new(items)), front: 0, back: n }))
@@ -242,7 +242,7 @@ impl<'p> Vm<'p> {
                         Ok(iter_value(IterObj::MapMut { place: (*p).clone(), keys, front: 0, back: n, pairs: true }))
                     }
                     Value::BMap(m) if !m.set => {
-                        let keys: Vec<Value> = m.m.keys().cloned().collect();
+                        let keys: Vec<Value> = m.iter().map(|e| e.0.clone()).collect();
                         let n = keys.len();
                         Ok(iter_value(IterObj::MapMut { place: (*p).clone(), keys, front: 0, back: n, pairs: true }))
                     }

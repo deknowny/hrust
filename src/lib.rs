@@ -16,6 +16,7 @@ pub mod macros;
 pub mod mir;
 pub mod modules;
 pub mod natives;
+pub mod ord;
 pub mod parser;
 pub mod perms;
 pub mod snapshot;
