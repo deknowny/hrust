@@ -1,0 +1,51 @@
+// Float comparisons in conditions (fused compare-and-branch), with NaN,
+// f32, constants and registers, inside `||`/`&&`, `while` and `if`.
+
+fn classify(x: f64) -> &'static str {
+    if x < 0.0 {
+        "neg"
+    } else if x == 0.0 {
+        "zero"
+    } else if x >= 1e300 || x != x {
+        "huge-or-nan"
+    } else {
+        "pos"
+    }
+}
+
+fn main() {
+    let nan = f64::NAN;
+    let vals = [-1.5, 0.0, -0.0, 2.0, 1e308, nan, f64::INFINITY, f64::NEG_INFINITY];
+    for v in vals.iter() {
+        let v = *v;
+        let mut flags = String::new();
+        if v < 1.0 { flags.push('a'); }
+        if v <= 0.0 { flags.push('b'); }
+        if v > -1.0 { flags.push('c'); }
+        if v >= 2.0 { flags.push('d'); }
+        if v == 0.0 { flags.push('e'); }
+        if v != 0.0 { flags.push('f'); }
+        if !(v < 1.0) { flags.push('g'); }
+        if v < 0.0 || v > 1.0 { flags.push('h'); }
+        if v > -2.0 && v < 2.0 { flags.push('i'); }
+        if v == nan || v != nan { flags.push('j'); }
+        let lim = 1.0;
+        if v < lim { flags.push('k'); }
+        if lim <= v { flags.push('l'); }
+        println!("{} {} {}", v, classify(v), flags);
+    }
+    let mut x = 1.0f64;
+    let mut n = 0;
+    while x < 1000.0 && n < 100 {
+        x *= 1.7;
+        n += 1;
+    }
+    let mut y = 10.0f32;
+    while y > 0.1f32 {
+        y = y / 3.0;
+    }
+    let z: f32 = 0.1 + 0.2;
+    println!("{} {} {} {}", x, n, y, z == 0.3);
+    let w = -(x - 3.5) * 2.0 / 0.5 - 1.0;
+    println!("{}", w);
+}

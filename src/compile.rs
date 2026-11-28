@@ -84,6 +84,9 @@ pub struct Compiler<'a> {
     /// for the cross-check against MIR `StorageDead` order
     drop_trace: Vec<(FnId, LocalId)>,
     cur_fn: Option<FnId>,
+    /// `&mut` bindings of lowered `iter_mut` loops whose register holds the
+    /// element itself (P3), not a reference to it
+    alias: Vec<LocalId>,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -134,7 +137,9 @@ fn jump_target(op: &Op) -> Option<u32> {
         | Op::JmpIfNot(_, t)
         | Op::IterNext(_, _, t)
         | Op::JmpICmpNot(_, _, _, _, t)
-        | Op::JmpICmpKNot(_, _, _, _, t) => Some(*t),
+        | Op::JmpICmpKNot(_, _, _, _, t)
+        | Op::JmpFCmp(_, _, _, _, t)
+        | Op::JmpFCmpK(_, _, _, _, t) => Some(*t),
         _ => None,
     }
 }
@@ -146,7 +151,9 @@ fn set_jump_target(op: &mut Op, v: u32) {
         | Op::JmpIfNot(_, t)
         | Op::IterNext(_, _, t)
         | Op::JmpICmpNot(_, _, _, _, t)
-        | Op::JmpICmpKNot(_, _, _, _, t) => *t = v,
+        | Op::JmpICmpKNot(_, _, _, _, t)
+        | Op::JmpFCmp(_, _, _, _, t)
+        | Op::JmpFCmpK(_, _, _, _, t) => *t = v,
         _ => {}
     }
 }
@@ -249,6 +256,7 @@ impl<'a> Compiler<'a> {
             dispatchers: vec![],
             dispatch_dirty: false,
             iter_wrappers: HashMap::new(),
+            alias: vec![],
             drop_trace: vec![],
             cur_fn: None,
         }
@@ -747,7 +755,9 @@ impl<'a> Compiler<'a> {
             | Op::JmpIfNot(_, x)
             | Op::IterNext(_, _, x)
             | Op::JmpICmpNot(_, _, _, _, x)
-            | Op::JmpICmpKNot(_, _, _, _, x) => *x = t,
+            | Op::JmpICmpKNot(_, _, _, _, x)
+            | Op::JmpFCmp(_, _, _, _, x)
+            | Op::JmpFCmpK(_, _, _, _, x) => *x = t,
             _ => {}
         }
     }
@@ -1073,6 +1083,11 @@ impl<'a> Compiler<'a> {
                 self.emit_at(Op::RefIndex(r, br, ir), *bpos);
                 Ok(PlaceC::Ref(r))
             }
+            ExprKind::Unary(UnOp::Deref, inner) if self.alias_path(inner) => match self.local_slot(self.local_of(inner).unwrap()) {
+                // `*p` of a lowered `iter_mut` binding: the element is in p's register
+                Slot::Reg(r) => Ok(PlaceC::Local(r)),
+                Slot::RefCap(r) => Ok(PlaceC::Ref(r)),
+            },
             ExprKind::Unary(UnOp::Deref, inner) => {
                 // `*call()` where the call returns `&mut T`: the returned reference is the place
                 let is_place_expr = matches!(
@@ -1172,6 +1187,10 @@ impl<'a> Compiler<'a> {
             Some(Res::Local(lid)) => *lid,
             _ => return None,
         };
+        if self.alias.contains(&lid) {
+            // the register holds the element, not a reference: take a real one
+            return None;
+        }
         match self.ck.t.raw_locals.get(lid as usize) {
             Some(Ty::Ref(true, inner)) if !matches!(**inner, Ty::Ref(..)) => {}
             _ => return None,
@@ -2567,12 +2586,60 @@ impl<'a> Compiler<'a> {
                 fail.push(j);
                 return Ok(());
             }
+            if let (Some(cop), Ty::Float(_)) = (cmp_op(*op), self.ty(l.id)) {
+                let j = self.float_cmp_jump(c, cop, l, rhs, false)?;
+                fail.push(j);
+                return Ok(());
+            }
         }
         let r = self.alloc();
         self.expr(c, r)?;
         let j = self.emit(Op::JmpIfNot(r, 0));
         fail.push(j);
         Ok(())
+    }
+
+    /// `l op rhs` on floats as one compare-and-branch that jumps when the
+    /// comparison's result equals `when`; the jump target is patched later.
+    fn float_cmp_jump(&mut self, c: &Expr, cop: CmpOp, l: &Expr, rhs: &Expr, when: bool) -> CResult<usize> {
+        let saved = self.st.pos;
+        self.st.pos = c.pos;
+        let a = self.expr_tmp(l)?;
+        let k = match &rhs.kind {
+            ExprKind::Lit(Lit::Float(..)) | ExprKind::Lit(Lit::Int(..)) if !self.ck.t.coerce.contains_key(&rhs.id) => {
+                let t = self.alloc();
+                self.expr(rhs, t)?;
+                // the literal was just emitted as a constant load: use the constant directly
+                match self.st.code.last() {
+                    Some(Op::Const(r, k)) if *r == t => {
+                        let k = *k;
+                        self.st.code.pop();
+                        self.st.spans.pop();
+                        if let Some(f) = self.st.fuel_at {
+                            if let Op::Fuel(n) = &mut self.st.code[f] {
+                                *n -= 1;
+                            }
+                        }
+                        Some(k)
+                    }
+                    _ => {
+                        let j = self.emit(Op::JmpFCmp(cop, when, a, t, 0));
+                        self.st.pos = saved;
+                        return Ok(j);
+                    }
+                }
+            }
+            _ => None,
+        };
+        let j = match k {
+            Some(k) => self.emit(Op::JmpFCmpK(cop, when, a, k, 0)),
+            None => {
+                let b = self.expr_tmp(rhs)?;
+                self.emit(Op::JmpFCmp(cop, when, a, b, 0))
+            }
+        };
+        self.st.pos = saved;
+        Ok(j)
     }
 
     /// Jump to `ok` when the condition holds (falls through otherwise).
@@ -2610,6 +2677,11 @@ impl<'a> Compiler<'a> {
                     }
                 };
                 self.st.pos = saved;
+                ok.push(j);
+                return Ok(());
+            }
+            if let (Some(cop), Ty::Float(_)) = (cmp_op(*op), self.ty(l.id)) {
+                let j = self.float_cmp_jump(c, cop, l, rhs, true)?;
                 ok.push(j);
                 return Ok(());
             }
@@ -2727,6 +2799,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn for_loop(&mut self, p: &Pat, it: &Expr, body: &Block, label: &Option<String>, dst: Reg) -> CResult<()> {
+        if self.try_iter_mut_loop(p, it, body, label, dst)? {
+            return Ok(());
+        }
         let mark = self.st.next;
         let it_ty = self.ty(it.id);
         // fast path: integer ranges with both bounds
@@ -2814,6 +2889,127 @@ impl<'a> Compiler<'a> {
         self.st.next = mark;
         self.unit(dst);
         Ok(())
+    }
+
+    fn local_of(&self, e: &Expr) -> Option<LocalId> {
+        match (&e.kind, self.ck.t.res.get(&e.id)) {
+            (ExprKind::Path(_), Some(Res::Local(lid))) => Some(*lid),
+            _ => None,
+        }
+    }
+
+    /// A path to a lowered `iter_mut` binding.
+    fn alias_path(&self, e: &Expr) -> bool {
+        matches!(self.local_of(e), Some(l) if self.alias.contains(&l))
+    }
+
+    /// Can a value of this (checker-form) type hold a `&mut` reference,
+    /// looking into user types too? Unknown cases count as yes.
+    fn ty_has_mut_ref(&self, t: &Ty, depth: u32) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        let adt_has = |a: AdtId| match self.ck.adts.get(a as usize) {
+            Some(d) => d.variants.iter().any(|v| v.fields.iter().any(|f| self.ty_has_mut_ref(&f.1, depth + 1))),
+            None => true,
+        };
+        match t {
+            Ty::Ref(true, _) | Ty::Dyn(_) | Ty::Fn(..) | Ty::Var(_) => true,
+            Ty::Ref(false, i) | Ty::Array(i, _) => self.ty_has_mut_ref(i, depth + 1),
+            Ty::Tuple(ts) | Ty::App(_, ts) => ts.iter().any(|t| self.ty_has_mut_ref(t, depth + 1)),
+            Ty::Adt(a) => adt_has(*a),
+            Ty::Inst(a, ts) => ts.iter().any(|t| self.ty_has_mut_ref(t, depth + 1)) || adt_has(*a),
+            // a generic field: its argument is checked at the `Inst`
+            Ty::Param(_) => false,
+            _ => false,
+        }
+    }
+
+    /// P3: `for p in v.iter_mut() { body }` over an owned local `Vec`/array
+    /// becomes an index loop that moves each element into p's register for
+    /// the iteration and back at its end (and on `break`/`continue`): no
+    /// `Place` per element, and `p.f`, `p.f = ..`, `*p`, `p.m(..)` act on
+    /// the value directly. `v` is mutably borrowed for the whole loop, so
+    /// the hole is not observable. The body may use `p` only in ways that
+    /// cannot let a reference to p's register outlive the iteration;
+    /// otherwise the general path is used.
+    fn try_iter_mut_loop(&mut self, p: &Pat, it: &Expr, body: &Block, label: &Option<String>, dst: Reg) -> CResult<bool> {
+        let recv = match &it.kind {
+            ExprKind::MethodCall { recv, name, args, .. } if name == "iter_mut" && args.is_empty() => recv,
+            _ => return Ok(false),
+        };
+        if self.native_method(it).as_deref() != Some("slice.iter_mut") {
+            return Ok(false);
+        }
+        let v_lid = match self.local_of(recv) {
+            Some(l) => l,
+            None => return Ok(false),
+        };
+        // the local itself must own the vector (not a `&mut Vec`)
+        let v_ty = match self.ck.t.raw_locals.get(v_lid as usize) {
+            Some(t) => self.rt(&t.clone()),
+            None => return Ok(false),
+        };
+        if !self.ck.t.locals[v_lid as usize].owned || !matches!(v_ty, Ty::App(Con::Vec, _) | Ty::Array(..)) {
+            return Ok(false);
+        }
+        let vreg = match self.st.locals.get(&v_lid) {
+            Some(Slot::Reg(r)) => *r,
+            _ => return Ok(false),
+        };
+        let p_lid = match &p.kind {
+            PatKind::Ident { by_ref: ByRef::No, sub: None, .. } => match self.ck.t.binds.get(&p.id) {
+                Some(l) => *l,
+                None => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let mut w = AliasWalk { c: self, p: p_lid, v: v_lid, label: label.clone(), ok: true };
+        w.block(body);
+        if !w.ok {
+            return Ok(false);
+        }
+        let mark = self.st.next;
+        let len = self.alloc();
+        let i = self.alloc();
+        let preg = self.alloc();
+        self.emit_at(Op::Len(len, vreg), it.pos);
+        self.emit(Op::Int(i, 0));
+        let start = self.label();
+        let exit_j = self.emit(Op::JmpICmpNot(CmpOp::Lt, IntTy::Usize, i, len, 0));
+        self.emit(Op::TakeElem(preg, vreg, i));
+        self.st.locals.insert(p_lid, Slot::Reg(preg));
+        self.alias.push(p_lid);
+        self.st.loops.push(LoopCx {
+            drop_depth: self.st.drops.len(),
+            label: label.clone(),
+            result: None,
+            breaks: vec![],
+            continues: vec![],
+            cont_target: None,
+        });
+        let bmark = self.st.next;
+        let t = self.alloc();
+        let saved_d = self.st.discard.replace(t);
+        let r = self.block(body, t);
+        self.st.discard = saved_d;
+        self.alias.pop();
+        r?;
+        self.st.next = bmark;
+        let cont = self.label();
+        self.emit(Op::PutElem(vreg, i, preg));
+        self.emit(Op::IBinK(IntOp::Add, IntTy::Usize, i, i, 1));
+        self.emit(Op::Jmp(start as u32));
+        let brk = self.label();
+        self.emit(Op::PutElem(vreg, i, preg));
+        let exit = self.label();
+        let cx = self.st.loops.pop().unwrap();
+        self.patch(exit_j, exit);
+        self.patch_all(&cx.breaks, brk);
+        self.patch_all(&cx.continues, cont);
+        self.st.next = mark;
+        self.unit(dst);
+        Ok(true)
     }
 
     fn closure(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
@@ -3334,6 +3530,217 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Checks the body of a lowered `iter_mut` loop (see `try_iter_mut_loop`):
+/// `p` may appear only under a field access, `*p`, or as a method receiver
+/// whose result holds no reference; never bare, under `&mut`, in a closure,
+/// or with `return`/`?`/labels leaving the loop; `v` may not appear at all.
+struct AliasWalk<'c, 'a> {
+    c: &'c mut Compiler<'a>,
+    p: LocalId,
+    v: LocalId,
+    label: Option<String>,
+    ok: bool,
+}
+
+impl AliasWalk<'_, '_> {
+    /// `p`, `p.f`, `p.f.g`, `*p`, `p.v[i]` (index expressions are walked).
+    fn rooted(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path(_) => self.c.local_of(e) == Some(self.p),
+            ExprKind::Field(b, _) | ExprKind::TupleField(b, _) | ExprKind::Unary(UnOp::Deref, b) => self.rooted(b),
+            ExprKind::Index(b, i, _) if self.rooted(b) => {
+                self.expr(i);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn bare(&self, e: &Expr) -> bool {
+        self.c.local_of(e) == Some(self.p)
+    }
+
+    fn block(&mut self, b: &Block) {
+        for st in &b.stmts {
+            match st {
+                Stmt::Let { pat, init, els, .. } => {
+                    self.pat(pat);
+                    if let Some(e) = init {
+                        self.expr(e);
+                    }
+                    if let Some(b) = els {
+                        self.block(b);
+                    }
+                }
+                Stmt::Expr(e, _) => self.expr(e),
+                Stmt::Empty => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            self.expr(t);
+        }
+    }
+
+    fn pat(&mut self, p: &Pat) {
+        if format!("{:?}", p.kind).contains("RefMut") {
+            self.ok = false;
+        }
+    }
+
+    fn fmt(&mut self, f: &Option<FormatArgs>) {
+        if let Some(f) = f {
+            for a in &f.args {
+                self.expr(a);
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        if !self.ok {
+            return;
+        }
+        match &e.kind {
+            ExprKind::Lit(_) => {}
+            ExprKind::Path(_) => {
+                if let Some(l) = self.c.local_of(e) {
+                    if l == self.p || l == self.v {
+                        self.ok = false;
+                    }
+                }
+            }
+            ExprKind::Field(..) | ExprKind::TupleField(..) | ExprKind::Unary(UnOp::Deref, _) | ExprKind::Index(..)
+                if !self.bare(e) && self.rooted(e) => {}
+            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::TupleField(x, _) => self.expr(x),
+            ExprKind::Ref(m, x) => {
+                if *m && self.rooted(x) {
+                    self.ok = false;
+                } else if !self.rooted(x) || self.bare(x) {
+                    self.expr(x);
+                }
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b, _) | ExprKind::ArrayRepeat(a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Assign(l, r) | ExprKind::AssignOp(_, l, r) => {
+                self.expr(l);
+                self.expr(r);
+            }
+            ExprKind::Call(f, args) => {
+                self.expr(f);
+                args.iter().for_each(|a| self.expr(a));
+            }
+            ExprKind::MethodCall { recv, args, .. } => {
+                if self.rooted(recv) {
+                    let bad = match self.c.ck.t.raw_ty.get(&e.id).or_else(|| self.c.ck.t.ty.get(&e.id)) {
+                        Some(t) => {
+                            let t = self.c.concrete(t);
+                            self.c.ty_has_mut_ref(&t, 0)
+                        }
+                        None => true,
+                    };
+                    if bad {
+                        self.ok = false;
+                    }
+                } else {
+                    self.expr(recv);
+                }
+                args.iter().for_each(|a| self.expr(a));
+            }
+            ExprKind::Struct { fields, base, .. } => {
+                fields.iter().for_each(|f| self.expr(&f.1));
+                if let Some(b) = base {
+                    self.expr(b);
+                }
+            }
+            ExprKind::Tuple(xs) | ExprKind::Array(xs) => xs.iter().for_each(|x| self.expr(x)),
+            ExprKind::Block(b) | ExprKind::Loop(b, _) => self.block(b),
+            ExprKind::If(c, t, el) => {
+                self.expr(c);
+                self.block(t);
+                if let Some(x) = el {
+                    self.expr(x);
+                }
+            }
+            ExprKind::Let(p, x) => {
+                self.pat(p);
+                self.expr(x);
+            }
+            ExprKind::Match(x, arms) => {
+                self.expr(x);
+                for a in arms {
+                    self.pat(&a.pat);
+                    if let Some(g) = &a.guard {
+                        self.expr(g);
+                    }
+                    self.expr(&a.body);
+                }
+            }
+            ExprKind::While(c, b, _) => {
+                self.expr(c);
+                self.block(b);
+            }
+            ExprKind::For(p, it, b, _) => {
+                self.pat(p);
+                self.expr(it);
+                self.block(b);
+            }
+            ExprKind::Break(l, v) => {
+                if l.is_some() && *l != self.label {
+                    self.ok = false;
+                }
+                if let Some(v) = v {
+                    self.expr(v);
+                }
+            }
+            ExprKind::Continue(l) => {
+                if l.is_some() && *l != self.label {
+                    self.ok = false;
+                }
+            }
+            ExprKind::Return(_) | ExprKind::Try(_) | ExprKind::Closure { .. } => self.ok = false,
+            ExprKind::Range(a, b, _) => {
+                if let Some(a) = a {
+                    self.expr(a);
+                }
+                if let Some(b) = b {
+                    self.expr(b);
+                }
+            }
+            ExprKind::Macro(m) => match m {
+                MacroCall::Fmt { fmt, .. } => self.fmt(fmt),
+                MacroCall::Write { target, fmt, .. } => {
+                    if !self.rooted(target) || self.bare(target) {
+                        self.expr(target);
+                    }
+                    self.fmt(fmt);
+                }
+                MacroCall::Vec(xs) => xs.iter().for_each(|x| self.expr(x)),
+                MacroCall::VecRepeat(a, b) => {
+                    self.expr(a);
+                    self.expr(b);
+                }
+                MacroCall::Assert { cond, fmt, .. } => {
+                    self.expr(cond);
+                    self.fmt(fmt);
+                }
+                MacroCall::AssertCmp { left, right, fmt, .. } => {
+                    self.expr(left);
+                    self.expr(right);
+                    self.fmt(fmt);
+                }
+                MacroCall::Matches(x, p, g) => {
+                    self.expr(x);
+                    self.pat(p);
+                    if let Some(g) = g {
+                        self.expr(g);
+                    }
+                }
+            },
+        }
     }
 }
 

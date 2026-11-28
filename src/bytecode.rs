@@ -57,6 +57,10 @@ pub enum Op {
     /// jump to target unless `a <op> b` (fused compare + branch)
     JmpICmpNot(CmpOp, IntTy, Reg, Reg, u32),
     JmpICmpKNot(CmpOp, IntTy, Reg, i32, u32),
+    /// float compare-and-branch: jump to the target when `a op b` equals the flag
+    /// (NaN compares false except `!=`), `K`: `b` is a float constant
+    JmpFCmp(CmpOp, bool, Reg, Reg, u32),
+    JmpFCmpK(CmpOp, bool, Reg, u32, u32),
     FBin(IntOp, FloatTy, Reg, Reg, Reg),
     ICmp(CmpOp, IntTy, Reg, Reg, Reg),
     FCmp(CmpOp, Reg, Reg, Reg),
@@ -103,6 +107,10 @@ pub enum Op {
     RefField(Reg, Reg, u32),
     RefIndex(Reg, Reg, Reg),
     StoreRef(Reg, Reg),
+    /// P3: `TakeElem(d, v, i)` moves element `i` of the Vec in `v` into `d`,
+    /// leaving `()`; `PutElem(v, i, s)` moves it back (lowered `iter_mut` loops)
+    TakeElem(Reg, Reg, Reg),
+    PutElem(Reg, Reg, Reg),
     /// store into field of a local (or of what the local refers to)
     SetField(Reg, u32, Reg),
     Format(Reg, u32, Reg),
@@ -113,6 +121,11 @@ pub enum Op {
     Unreachable,
     // ---- specialized forms, produced only by `specialize` (P1). `S` is
     // i64/isize, `U` u64/usize; checked arithmetic panics exactly like `IBin`.
+    /// f64 arithmetic
+    FAdd(Reg, Reg, Reg),
+    FSub(Reg, Reg, Reg),
+    FMul(Reg, Reg, Reg),
+    FDiv(Reg, Reg, Reg),
     AddS(Reg, Reg, Reg),
     SubS(Reg, Reg, Reg),
     MulS(Reg, Reg, Reg),
@@ -239,7 +252,11 @@ impl Op {
             IBinW(_, _, d, a, b) => m(&[d, a, b]),
             JmpICmpNot(_, _, a, b, _) => m(&[a, b]),
             JmpICmpKNot(_, _, a, _, _) => m(&[a]),
+            JmpFCmp(_, _, a, b, _) => m(&[a, b]),
+            JmpFCmpK(_, _, a, _, _) => m(&[a]),
+            FAdd(d, a, b) | FSub(d, a, b) | FMul(d, a, b) | FDiv(d, a, b) => m(&[d, a, b]),
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
+            TakeElem(d, a, b) | PutElem(d, a, b) => m(&[d, a, b]),
             JmpIf(c, _) | JmpIfNot(c, _) | Ret(c) | Print(c, _) | Panic(c) => m(&[c]),
             Call(_, a, n, d) => m(&[d]).max(a + n),
             CallSwap(_, a, n, d, s) => m(&[d, s]).max(a + n),
