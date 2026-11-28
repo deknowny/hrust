@@ -176,6 +176,30 @@ pub fn int_bin(op: IntOp, t: IntTy, a: i64, b: i64) -> VResult<i64> {
 }
 
 #[inline]
+pub fn int_wrap(op: IntOp, t: IntTy, a: i64, b: i64) -> i64 {
+    macro_rules! typed {
+        ($ty:ty) => {{
+            let (x, y) = (a as $ty, b as $ty);
+            (match op {
+                IntOp::Sub => x.wrapping_sub(y),
+                IntOp::Mul => x.wrapping_mul(y),
+                _ => x.wrapping_add(y),
+            }) as i64
+        }};
+    }
+    match t {
+        IntTy::I8 => typed!(i8),
+        IntTy::I16 => typed!(i16),
+        IntTy::I32 => typed!(i32),
+        IntTy::I64 | IntTy::Isize => typed!(i64),
+        IntTy::U8 => typed!(u8),
+        IntTy::U16 => typed!(u16),
+        IntTy::U32 => typed!(u32),
+        IntTy::U64 | IntTy::Usize => typed!(u64),
+    }
+}
+
+#[inline]
 fn cmp_holds(op: CmpOp, o: std::cmp::Ordering) -> bool {
     use std::cmp::Ordering::*;
     match op {
@@ -305,7 +329,44 @@ impl<'p> Vm<'p> {
         Err(Trap::internal("reference cycle"))
     }
 
+    /// Walk a place without following references; None if a reference is met
+    /// at the root or inside the path (then the slow, flattening path is used).
+    #[inline]
+    fn walk(&self, p: &Place) -> Option<&Value> {
+        let mut cur = self.stack.get(p.root)?;
+        for el in &p.path {
+            if let Value::Ref(_) = cur {
+                return None;
+            }
+            cur = step(cur, el)?;
+        }
+        Some(cur)
+    }
+
+    #[inline]
+    fn is_flat(&self, p: &Place) -> bool {
+        let mut cur = match self.stack.get(p.root) {
+            Some(v) => v,
+            None => return false,
+        };
+        for el in &p.path {
+            if let Value::Ref(_) = cur {
+                return false;
+            }
+            cur = match step(cur, el) {
+                Some(v) => v,
+                None => return false,
+            };
+        }
+        true
+    }
+
     pub fn load_place(&self, p: &Place) -> VResult<Value> {
+        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) {
+            if let Some(v) = self.walk(p) {
+                return Ok(v.clone());
+            }
+        }
         let place = self.flatten_place(p)?;
         let mut cur = &self.stack[place.root];
         for el in &place.path {
@@ -314,7 +375,27 @@ impl<'p> Vm<'p> {
         Ok(cur.clone())
     }
 
+    /// Field `i` of the value behind a place (without cloning the whole value).
+    fn load_place_field(&self, p: &Place, i: u32) -> VResult<Option<Value>> {
+        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) {
+            if let Some(v) = self.walk(p) {
+                if !matches!(v, Value::Ref(_)) {
+                    return Ok(v.fields().and_then(|f| f.get(i as usize).cloned()));
+                }
+            }
+        }
+        let v = self.deref(&self.load_place(p)?)?;
+        Ok(v.fields().and_then(|f| f.get(i as usize).cloned()))
+    }
+
     pub fn with_place<R>(&mut self, p: &Place, f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
+        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) && self.is_flat(p) {
+            let mut cur: &mut Value = &mut self.stack[p.root];
+            for el in &p.path {
+                cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+            }
+            return f(cur);
+        }
         let place = self.flatten_place(p)?;
         let mut cur: &mut Value = &mut self.stack[place.root];
         for el in &place.path {
@@ -323,11 +404,35 @@ impl<'p> Vm<'p> {
         f(cur)
     }
 
+    /// Store into field `i` of a local register's value, or of what it refers to.
+    fn set_field(&mut self, base: usize, i: u32, v: Value) -> VResult<()> {
+        let target: Option<Rc<Place>> = match &self.stack[base] {
+            Value::Ref(p) => Some(p.clone()),
+            _ => None,
+        };
+        let store = |slot: &mut Value| -> VResult<()> {
+            match slot {
+                Value::Tuple(h) | Value::Enum(_, h) => match Rc::make_mut(h).v.get_mut(i as usize) {
+                    Some(x) => {
+                        *x = v;
+                        Ok(())
+                    }
+                    None => Err(Trap::internal("bad field store")),
+                },
+                other => Err(type_err("struct", other)),
+            }
+        };
+        match target {
+            None => store(&mut self.stack[base]),
+            Some(p) => self.with_place(&p, store),
+        }
+    }
+
     /// Mutate the value a `&mut` argument refers to.
     pub fn with_mut<R>(&mut self, r: &Value, f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
         match r {
             Value::Ref(p) => {
-                let p = (**p).clone();
+                let p = p.clone();
                 self.with_place(&p, f)
             }
             _ => Err(Trap::internal(format!("expected a mutable reference, found {}", r.kind()))),
@@ -551,6 +656,11 @@ impl<'p> Vm<'p> {
                         let v = tr!(int_bin(o, t, x, k as i64));
                         self.stack[r!(d)] = Value::Int(v);
                     }
+                    Op::IBinW(o, t, d, a, b) => {
+                        let x = tr!(self.int_at(r!(a)));
+                        let y = tr!(self.int_at(r!(b)));
+                        self.stack[r!(d)] = Value::Int(int_wrap(o, t, x, y));
+                    }
                     Op::JmpICmpNot(o, t, a, b, target) => {
                         let x = widen(t, tr!(self.int_at(r!(a))));
                         let y = widen(t, tr!(self.int_at(r!(b))));
@@ -734,10 +844,7 @@ impl<'p> Vm<'p> {
                     Op::Field(d, s, i) => {
                         let v = match &self.stack[r!(s)] {
                             Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
-                            Value::Ref(p) => {
-                                let x = tr!(self.load_place(p));
-                                x.fields().and_then(|f| f.get(i as usize).cloned())
-                            }
+                            Value::Ref(p) => tr!(self.load_place_field(p, i)),
                             _ => None,
                         };
                         let v = tr!(v.ok_or_else(|| Trap::internal(format!("bad field access {} on {}", i, self.stack[r!(s)].kind()))));
@@ -866,6 +973,10 @@ impl<'p> Vm<'p> {
                         let mut np = p;
                         np.path.push(PathElem::Index(idx));
                         self.stack[r!(d)] = Value::Ref(Rc::new(np));
+                    }
+                    Op::SetField(b, i, s) => {
+                        let v = std::mem::take(&mut self.stack[r!(s)]);
+                        tr!(self.set_field(r!(b), i, v));
                     }
                     Op::StoreRef(rr, s) => {
                         let v = std::mem::take(&mut self.stack[r!(s)]);

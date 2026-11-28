@@ -52,6 +52,8 @@ pub enum Op {
     IBin(IntOp, IntTy, Reg, Reg, Reg),
     /// integer op with an immediate right operand
     IBinK(IntOp, IntTy, Reg, Reg, i32),
+    /// wrapping add/sub/mul (`wrapping_*` methods)
+    IBinW(IntOp, IntTy, Reg, Reg, Reg),
     /// jump to target unless `a <op> b` (fused compare + branch)
     JmpICmpNot(CmpOp, IntTy, Reg, Reg, u32),
     JmpICmpKNot(CmpOp, IntTy, Reg, i32, u32),
@@ -91,6 +93,8 @@ pub enum Op {
     RefField(Reg, Reg, u32),
     RefIndex(Reg, Reg, Reg),
     StoreRef(Reg, Reg),
+    /// store into field of a local (or of what the local refers to)
+    SetField(Reg, u32, Reg),
     Format(Reg, u32, Reg),
     Print(Reg, bool),
     Panic(Reg),
@@ -162,6 +166,7 @@ impl Op {
             INeg(_, a, b) | INot(_, a, b) | Cast(_, _, a, b) => m(&[a, b]),
             IBin(_, _, d, a, b) | FBin(_, _, d, a, b) | ICmp(_, _, d, a, b) => m(&[d, a, b]),
             IBinK(_, _, d, a, _) => m(&[d, a]),
+            IBinW(_, _, d, a, b) => m(&[d, a, b]),
             JmpICmpNot(_, _, a, b, _) => m(&[a, b]),
             JmpICmpKNot(_, _, a, _, _) => m(&[a]),
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
@@ -170,6 +175,7 @@ impl Op {
             CallValue(f, a, n, d) => m(&[f, d]).max(a + n),
             Native(_, a, n, d, _) => m(&[d]).max(a + n),
             MakeTuple(d, b, n) | MakeVec(d, b, n) | MakeEnum(d, _, b, n) | MakeClosure(d, _, b, n, _) => m(&[d]).max(b + n),
+            SetField(d, _, s) => m(&[d, s]),
             Field(d, s, _) | Proj(d, s, _) | IsTag(d, s, _) | ProjIndex(d, s, _, _) | ProjSlice(d, s, _, _) | RefField(d, s, _) => {
                 m(&[d, s])
             }

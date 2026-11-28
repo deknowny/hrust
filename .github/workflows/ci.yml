@@ -61,21 +61,17 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: install perf
-        run: |
-          sudo apt-get install -y linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" >/dev/null || sudo apt-get install -y linux-tools-generic >/dev/null
-          sudo sysctl kernel.perf_event_paranoid=-1
-          sudo sysctl kernel.kptr_restrict=0
+      - name: install valgrind
+        run: sudo apt-get install -y valgrind >/dev/null
       - name: build release with symbols
         run: CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release
-      - name: profile
+      - name: profile (callgrind, self cost)
         run: |
-          PERF=$(ls /usr/lib/linux-tools/*/perf | head -1)
-          for b in fib loop structs closures sort; do
+          for b in fib loop structs closures sort hashmap; do
             echo "## $b" >> profile.md
-            $PERF record -g -o perf-$b.data target/release/hrust run benches/$b.hrs > /dev/null 2>&1 || true
+            valgrind --tool=callgrind --callgrind-out-file=cg-$b.out target/release/hrust run benches/$b.hrs > /dev/null 2>&1 || true
             echo '```' >> profile.md
-            $PERF report -i perf-$b.data --no-children --stdio --percent-limit 1.5 2>/dev/null | grep -v '^$' | grep -E '^ +[0-9]' | head -25 >> profile.md || true
+            callgrind_annotate --inclusive=no --threshold=95 cg-$b.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -22 >> profile.md || true
             echo '```' >> profile.md
           done
           cat profile.md >> "$GITHUB_STEP_SUMMARY"

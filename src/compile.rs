@@ -41,6 +41,8 @@ struct FnState {
     loops: Vec<LoopCx>,
     pos: Pos,
     fuel_at: Option<usize>,
+    /// register whose value is discarded (expression statement): skip unit stores into it
+    discard: Option<Reg>,
 }
 
 pub struct Compiler<'a> {
@@ -239,6 +241,12 @@ impl<'a> Compiler<'a> {
         r
     }
 
+    fn unit(&mut self, dst: Reg) {
+        if self.st.discard != Some(dst) {
+            self.emit(Op::Unit(dst));
+        }
+    }
+
     fn emit(&mut self, op: Op) -> usize {
         let p = self.st.pos;
         self.emit_at(op, p)
@@ -381,7 +389,7 @@ impl<'a> Compiler<'a> {
         match &b.tail {
             Some(e) => self.expr(e, dst)?,
             None => {
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
         }
         if dst < mark {
@@ -396,7 +404,9 @@ impl<'a> Compiler<'a> {
             Stmt::Expr(e, _) => {
                 let mark = self.st.next;
                 let t = self.alloc();
+                let saved = self.st.discard.replace(t);
                 self.expr(e, t)?;
+                self.st.discard = saved;
                 self.st.next = mark;
                 Ok(())
             }
@@ -513,6 +523,38 @@ impl<'a> Compiler<'a> {
                 Ok(PlaceC::Ref(r))
             }
         }
+    }
+
+    /// Register of a plain (non-captured-by-ref) local.
+    fn plain_local(&mut self, e: &Expr) -> Option<Reg> {
+        if let ExprKind::Path(_) = &e.kind {
+            if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
+                if let Slot::Reg(r) = self.local_slot(*lid) {
+                    return Some(r);
+                }
+            }
+        }
+        None
+    }
+
+    /// `local.field` / `local.0` as (register, field index); the register may hold a reference.
+    fn field_of_local(&mut self, e: &Expr) -> Option<(Reg, u32)> {
+        let (b, idx) = match &e.kind {
+            ExprKind::Field(b, name) => {
+                let bt = self.ty(b.id);
+                (b, self.field_index(&bt, name))
+            }
+            ExprKind::TupleField(b, i) => (b, *i as u32),
+            _ => return None,
+        };
+        if let ExprKind::Path(_) = &b.kind {
+            if let Some(Res::Local(lid)) = self.ck.t.res.get(&b.id) {
+                return Some(match self.local_slot(*lid) {
+                    Slot::Reg(r) | Slot::RefCap(r) => (r, idx),
+                });
+            }
+        }
+        None
     }
 
     fn place_ref(&mut self, e: &Expr) -> CResult<Reg> {
@@ -642,6 +684,13 @@ impl<'a> Compiler<'a> {
                         | ExprKind::MethodCall { .. }
                         | ExprKind::Macro(_)
                 );
+                if let Some((base, idx)) = self.field_of_local(l) {
+                    let t = self.alloc();
+                    self.expr_move(r, t)?;
+                    self.emit(Op::SetField(base, idx, t));
+                    self.unit(dst);
+                    return Ok(());
+                }
                 match self.place(l)? {
                     PlaceC::Local(reg) if direct => self.expr_move(r, reg)?,
                     PlaceC::Local(reg) => {
@@ -655,19 +704,44 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::StoreRef(rr, t));
                     }
                 }
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
             ExprKind::AssignOp(op, l, r) => {
                 let lt = self.ty(l.id);
-                if let Ty::Int(it) = lt {
-                    if !matches!(op, BinOp::Shl | BinOp::Shr) {
-                        if let Some(k) = self.imm_of(r, it) {
-                            if let PlaceC::Local(reg) = self.place(l)? {
-                                self.emit_at(Op::IBinK(bin_int_op(*op).unwrap(), it, reg, reg, k), pos);
-                                self.emit(Op::Unit(dst));
-                                return Ok(());
+                let imm = match lt {
+                    Ty::Int(it) if !matches!(op, BinOp::Shl | BinOp::Shr) => self.imm_of(r, it).map(|k| (it, k)),
+                    _ => None,
+                };
+                if let Some((it, k)) = imm {
+                    if let Some(reg) = self.plain_local(l) {
+                        self.emit_at(Op::IBinK(bin_int_op(*op).unwrap(), it, reg, reg, k), pos);
+                        self.unit(dst);
+                        return Ok(());
+                    }
+                }
+                if let Some((base, idx)) = self.field_of_local(l) {
+                    if !matches!(lt, Ty::Bool) && !matches!(lt, Ty::App(Con::String, _)) {
+                        let t = self.alloc();
+                        match imm {
+                            Some((it, k)) => {
+                                self.emit(Op::Field(t, base, idx));
+                                self.emit_at(Op::IBinK(bin_int_op(*op).unwrap(), it, t, t, k), pos);
+                            }
+                            None => {
+                                let rv = self.alloc();
+                                self.expr(r, rv)?;
+                                self.emit(Op::Field(t, base, idx));
+                                let o = match &lt {
+                                    Ty::Int(it) => Op::IBin(bin_int_op(*op).unwrap(), *it, t, t, rv),
+                                    Ty::Float(ft) => Op::FBin(bin_int_op(*op).unwrap(), *ft, t, t, rv),
+                                    _ => return Err(Diag::new("H900", "internal: bad compound assignment", pos)),
+                                };
+                                self.emit_at(o, pos);
                             }
                         }
+                        self.emit(Op::SetField(base, idx, t));
+                        self.unit(dst);
+                        return Ok(());
                     }
                 }
                 let rv = self.expr_tmp(r)?;
@@ -710,7 +784,7 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::StoreRef(rr, t));
                     }
                 }
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
             ExprKind::Call(callee, args) => self.call(e, callee, args, dst)?,
             ExprKind::MethodCall { recv, name_pos, args, .. } => self.method_call(e, recv, *name_pos, args, dst)?,
@@ -751,7 +825,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Struct { fields, base, .. } => self.struct_lit(e, fields, base.as_deref(), dst)?,
             ExprKind::Tuple(es) => {
                 if es.is_empty() {
-                    self.emit(Op::Unit(dst));
+                    self.unit(dst);
                 } else {
                     let b = self.alloc_n(es.len() as u32);
                     self.args_into(es, b)?;
@@ -820,14 +894,16 @@ impl<'a> Compiler<'a> {
                 let mut fail = vec![];
                 self.cond(c, &mut fail)?;
                 let t = self.alloc();
+                let saved_d = self.st.discard.replace(t);
                 self.block(body, t)?;
+                self.st.discard = saved_d;
                 self.emit(Op::Jmp(start as u32));
                 let exit = self.label();
                 self.patch_all(&fail, exit);
                 let cx = self.st.loops.pop().unwrap();
                 self.patch_all(&cx.breaks, exit);
                 self.st.next = mark;
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
             ExprKind::Loop(body, label) => {
                 let mark = self.st.next;
@@ -840,7 +916,9 @@ impl<'a> Compiler<'a> {
                     cont_target: Some(start),
                 });
                 let t = self.alloc();
+                let saved_d = self.st.discard.replace(t);
                 self.block(body, t)?;
+                self.st.discard = saved_d;
                 self.emit(Op::Jmp(start as u32));
                 let exit = self.label();
                 let cx = self.st.loops.pop().unwrap();
@@ -1299,9 +1377,22 @@ impl<'a> Compiler<'a> {
                         self.emit_at(Op::Call(f, base, n, dst), name_pos);
                     }
                     MethodTarget::Native(key, aux) => {
-                        let id = self.nat(&key, name_pos)?;
-                        let ax = self.aux(&key, &aux);
-                        self.emit_at(Op::Native(id, base, n, dst, ax), name_pos);
+                        let wrap_op = match key.as_str() {
+                            "int.wrapping_add" => Some(IntOp::Add),
+                            "int.wrapping_sub" => Some(IntOp::Sub),
+                            "int.wrapping_mul" => Some(IntOp::Mul),
+                            _ => None,
+                        };
+                        match (wrap_op, self.ty(recv.id)) {
+                            (Some(o), Ty::Int(it)) => {
+                                self.emit_at(Op::IBinW(o, it, dst, base, base + 1), name_pos);
+                            }
+                            _ => {
+                                let id = self.nat(&key, name_pos)?;
+                                let ax = self.aux(&key, &aux);
+                                self.emit_at(Op::Native(id, base, n, dst, ax), name_pos);
+                            }
+                        }
                     }
                 }
             }
@@ -1406,6 +1497,14 @@ impl<'a> Compiler<'a> {
                 self.cond(l, fail)?;
                 return self.cond(rhs, fail);
             }
+            if *op == BinOp::Or {
+                let mut ok = vec![];
+                self.cond_true(l, &mut ok)?;
+                self.cond(rhs, fail)?;
+                let l2 = self.label();
+                self.patch_all(&ok, l2);
+                return Ok(());
+            }
             if let (Some(cop), Ty::Int(it)) = (cmp_op(*op), self.ty(l.id)) {
                 let saved = self.st.pos;
                 self.st.pos = c.pos;
@@ -1426,6 +1525,52 @@ impl<'a> Compiler<'a> {
         self.expr(c, r)?;
         let j = self.emit(Op::JmpIfNot(r, 0));
         fail.push(j);
+        Ok(())
+    }
+
+    /// Jump to `ok` when the condition holds (falls through otherwise).
+    fn cond_true(&mut self, c: &Expr, ok: &mut Vec<usize>) -> CResult<()> {
+        if let ExprKind::Binary(op, l, rhs) = &c.kind {
+            if *op == BinOp::Or {
+                self.cond_true(l, ok)?;
+                return self.cond_true(rhs, ok);
+            }
+            if *op == BinOp::And {
+                let mut f = vec![];
+                self.cond(l, &mut f)?;
+                self.cond_true(rhs, ok)?;
+                let l2 = self.label();
+                self.patch_all(&f, l2);
+                return Ok(());
+            }
+            if let (Some(cop), Ty::Int(it)) = (cmp_op(*op), self.ty(l.id)) {
+                let neg = match cop {
+                    CmpOp::Eq => CmpOp::Ne,
+                    CmpOp::Ne => CmpOp::Eq,
+                    CmpOp::Lt => CmpOp::Ge,
+                    CmpOp::Ge => CmpOp::Lt,
+                    CmpOp::Le => CmpOp::Gt,
+                    CmpOp::Gt => CmpOp::Le,
+                };
+                let saved = self.st.pos;
+                self.st.pos = c.pos;
+                let a = self.expr_tmp(l)?;
+                let j = match self.imm_of(rhs, it) {
+                    Some(k) => self.emit(Op::JmpICmpKNot(neg, it, a, k, 0)),
+                    None => {
+                        let b = self.expr_tmp(rhs)?;
+                        self.emit(Op::JmpICmpNot(neg, it, a, b, 0))
+                    }
+                };
+                self.st.pos = saved;
+                ok.push(j);
+                return Ok(());
+            }
+        }
+        let r = self.alloc();
+        self.expr(c, r)?;
+        let j = self.emit(Op::JmpIf(r, 0));
+        ok.push(j);
         Ok(())
     }
 
@@ -1499,7 +1644,9 @@ impl<'a> Compiler<'a> {
                     let mut fail = vec![];
                     self.pat(p, ctr, &mut fail)?;
                     let t = self.alloc();
+                    let saved_d = self.st.discard.replace(t);
                     self.block(body, t)?;
+                    self.st.discard = saved_d;
                     self.st.next = bmark;
                     let cont = self.label();
                     if *incl {
@@ -1516,7 +1663,7 @@ impl<'a> Compiler<'a> {
                     self.patch_all(&cx.continues, cont);
                     self.patch_all(&fail, exit);
                     self.st.next = mark;
-                    self.emit(Op::Unit(dst));
+                    self.unit(dst);
                     return Ok(());
                 }
             }
@@ -1539,7 +1686,9 @@ impl<'a> Compiler<'a> {
         let mut fail = vec![];
         self.pat(p, item, &mut fail)?;
         let t = self.alloc();
+        let saved_d = self.st.discard.replace(t);
         self.block(body, t)?;
+        self.st.discard = saved_d;
         self.st.next = bmark;
         self.emit(Op::Jmp(start as u32));
         let exit = self.label();
@@ -1548,7 +1697,7 @@ impl<'a> Compiler<'a> {
         self.patch_all(&cx.breaks, exit);
         self.patch_all(&fail, exit);
         self.st.next = mark;
-        self.emit(Op::Unit(dst));
+        self.unit(dst);
         Ok(())
     }
 
@@ -1916,7 +2065,7 @@ impl<'a> Compiler<'a> {
                         }
                     }
                     self.emit(Op::Print(t, err));
-                    self.emit(Op::Unit(dst));
+                    self.unit(dst);
                 }
                 _ => {
                     let t = self.alloc();
@@ -1974,7 +2123,7 @@ impl<'a> Compiler<'a> {
                 self.emit_at(Op::Panic(t), pos);
                 let ok = self.label();
                 self.patch(j, ok);
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
             MacroCall::AssertCmp { eq, left, right, fmt } => {
                 let n = if fmt.is_some() { 3 } else { 2 };
@@ -1998,7 +2147,7 @@ impl<'a> Compiler<'a> {
                 self.emit_at(Op::Native(id, b, n, dst, ax), pos);
                 let ok = self.label();
                 self.patch(j, ok);
-                self.emit(Op::Unit(dst));
+                self.unit(dst);
             }
             MacroCall::Matches(x, p, g) => {
                 let src = self.alloc();
