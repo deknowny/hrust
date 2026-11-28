@@ -1,0 +1,11 @@
+fn greet(name: &str) -> String {
+    format!("Hello, {}!", name)
+}
+
+fn main() {
+    for name in ["world", "hrust"] {
+        println!("{}", greet(name));
+    }
+    let squares: Vec<u32> = (1..=5).map(|x| x * x).collect();
+    println!("squares: {:?}, sum = {}", squares, squares.iter().sum::<u32>());
+}

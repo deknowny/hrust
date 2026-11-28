@@ -1,0 +1,22 @@
+use std::num::ParseIntError;
+
+fn parse_all(input: &str) -> Result<Vec<i64>, ParseIntError> {
+    let mut out = Vec::new();
+    for part in input.split(',') {
+        out.push(part.trim().parse::<i64>()?);
+    }
+    Ok(out)
+}
+
+fn sum(input: &str) -> Result<i64, ParseIntError> {
+    Ok(parse_all(input)?.iter().sum())
+}
+
+fn main() {
+    for input in ["1, 2, 3", "10, -4", "7, x, 9"] {
+        match sum(input) {
+            Ok(total) => println!("{:<10} => {}", input, total),
+            Err(e) => println!("{:<10} => error: {}", input, e),
+        }
+    }
+}

@@ -656,8 +656,8 @@ impl<'p> Vm<'p> {
                         } else {
                             // registers of the finished frame are dead: release them
                             let fend = (fr.base + func.nregs as usize).min(self.stack.len());
-                            for i in fr.base..fend {
-                                self.stack[i] = Value::Unit;
+                            for slot in &mut self.stack[fr.base..fend] {
+                                *slot = Value::Unit;
                             }
                             self.stack[fr.ret] = v;
                         }
