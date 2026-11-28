@@ -69,14 +69,17 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 
 ## Modes
 
-| mode | command | limits | checks | I/O | speed |
+| mode | command | purpose | limits | permissions | speed |
 |---|---|---|---|---|---|
-| run (sandbox) | `hrust run FILE.hrs` | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`) | every VM check, deterministic | none unless granted by a permission flag | interpreter |
-| build (native) | `hrust build FILE.hrs` | none | rustc's | full std | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+| run | `hrust run FILE.hrs` | isolation: untrusted code | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`), deterministic | enforced by the VM; nothing to bypass them with (no `unsafe`, no external crates) | interpreter |
+| build | `hrust build FILE.hrs` | speed: your own code | no fuel, not deterministic; `--mem-limit` sets `RLIMIT_AS` (Linux; on macOS only what `setrlimit` honours — `RLIMIT_AS` is not enforced there) | checked before rustc and enforced at run time by the battery wrappers; a guard against mistakes, not against a malicious author | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
 
-### Permissions (`run`)
+### Permissions
 
 Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
+
+- `hrust run` and `hrust build` both type-check with the same `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (and before rustc in `build`).
+- At run time the path and host are checked on every call — by the VM in `run`, by the `fs`/`net` battery wrappers of the generated crate in `build`.
 
 ## Sandbox
 
@@ -129,6 +132,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [ ] `--allow-threads`: OS threads; without it threads run as deterministic fibers
 - [ ] `--fuel=unlimited`, `--mem-limit`
 - [ ] the same permissions from an embedding host config
+- [ ] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both
 
 ### Performance
 

@@ -11,9 +11,10 @@ register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
 3. [Types and semantics](#3-types-and-semantics)
 4. [VM model: registers, fuel, memory, determinism](#4-vm-model)
 5. [Panics](#5-panics)
-6. [CLI](#6-cli)
-7. [Check errors](#7-check-errors)
-8. [Tests](#8-tests)
+6. [Modes and permissions](#6-modes-and-permissions)
+7. [CLI](#7-cli)
+8. [Check errors](#8-check-errors)
+9. [Tests](#9-tests)
 
 ## 1. The contract
 
@@ -167,7 +168,23 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 `explicit panic`, `assertion failed: <expr>`,
 `assertion \`left == right\` failed` + `  left: ..` / ` right: ..`, ...
 
-## 6. CLI
+## 6. Modes and permissions
+
+- `hrust run` executes in the sandboxed VM (fuel, memory limit, determinism).
+  It is the mode for untrusted code.
+- `hrust build` generates a Cargo crate (`main.rs` plus pure-Rust stub crates of
+  the batteries) and compiles it with rustc; `--eject` writes the crate only.
+  It is the mode for speed. It has no fuel and is not deterministic;
+  `--mem-limit` sets `RLIMIT_AS` on Linux (macOS does not enforce `RLIMIT_AS`).
+- Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`,
+  `--allow-time`, `--allow-threads`) are off by default and the same for both
+  modes. `check` rejects programs that use a capability they were not granted
+  (error H013), before running and before rustc. Paths and hosts are checked at
+  run time on every call: by the VM in `run`, by the battery wrappers in
+  `build`. In `build` this guards against mistakes, not against a malicious
+  author; isolation is what `run` is for.
+
+## 7. CLI
 
 ```
 hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]   # check + compile + execute
@@ -178,7 +195,7 @@ hrust repl                                    # interactive
 Exit codes: program's own (0 / 101 panic), 1 check error, 2 usage/IO error,
 102 fuel exhausted, 103 memory limit.
 
-## 7. Check errors
+## 8. Check errors
 
 ```
 error[H003]: mismatched types: expected `i32`, found `String`
@@ -199,9 +216,10 @@ error[H003]: mismatched types: expected `i32`, found `String`
 | H010 | outside the v0 subset (generics, traits, i128, unsafe, ...) |
 | H011 | duplicate definition |
 | H012 | missing `use` for a std item |
+| H013 | capability used without permission (`--allow-*`) |
 | H900 | internal VM error (bug in hrust) |
 
-## 8. Tests
+## 9. Tests
 
 - `tests/programs/*.hrs` — differential: each program is compiled with
   `rustc --edition 2021 -O` (as `.rs`) and run with `hrust run`; stdout must
