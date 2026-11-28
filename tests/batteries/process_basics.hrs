@@ -1,0 +1,45 @@
+// hrust-args: --allow-run
+// std::process::Command: output(), status(), args, env, current_dir, Stdio.
+use std::process::{Command, Stdio};
+
+fn main() {
+    let out = Command::new("echo").arg("hello").arg("world").output().unwrap();
+    println!("{} {:?} {:?}", out.status, out.status.code(), String::from_utf8_lossy(&out.stdout));
+    println!("{:?}", out);
+
+    let out = Command::new("sh").args(["-c", "echo out; echo err 1>&2; exit 3"]).output().unwrap();
+    println!("{} {} {:?}", out.status.success(), out.status, out.status.code());
+    println!("{:?} {:?}", String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+
+    let words = vec![String::from("a"), String::from("b c")];
+    let out = Command::new("printf").arg("[%s]").args(&words).output().unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stdout));
+
+    let out = Command::new("sh").arg("-c").arg("echo $HRUST_X-$HRUST_Y").env("HRUST_X", "1").env("HRUST_Y", "2").env_remove("HRUST_Y").output().unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stdout).trim());
+
+    let out = Command::new("pwd").current_dir("/").output().unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stdout).trim());
+
+    let out = Command::new("sh").args(["-c", "echo visible; echo hidden 1>&2"]).stderr(Stdio::null()).output().unwrap();
+    println!("{:?} {:?}", String::from_utf8_lossy(&out.stdout), out.stderr);
+
+    // status(): the child's output goes to our stdout, in order
+    println!("before");
+    let st = Command::new("echo").arg("inherited").status().unwrap();
+    println!("after {} {}", st.success(), st);
+    let st = Command::new("sh").arg("-c").arg("exit 7").status().unwrap();
+    println!("{:?} {:?}", st.code(), st);
+
+    match Command::new("hrust-no-such-program").output() {
+        Ok(_) => println!("unexpected"),
+        Err(e) => println!("error: {}", e),
+    }
+    let mut cmd = Command::new("echo");
+    cmd.arg("x");
+    for i in 0..3 {
+        cmd.arg(i.to_string());
+    }
+    println!("{:?}", cmd);
+    println!("{}", String::from_utf8_lossy(&cmd.output().unwrap().stdout));
+}

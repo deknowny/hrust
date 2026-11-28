@@ -13,7 +13,45 @@ pub const BATTERIES: &[(&str, &str, &str)] = &[
     ("serde_json", "<batteries>/serde_json.hrs", include_str!("../batteries/serde_json.hrs")),
     ("regex", "<batteries>/regex.hrs", include_str!("../batteries/regex.hrs")),
     ("humantime", "<batteries>/humantime.hrs", include_str!("../batteries/humantime.hrs")),
+    ("std_process", "<batteries>/std_process.hrs", include_str!("../batteries/std_process.hrs")),
 ];
+
+/// Parts of std implemented as batteries: `std::<module>::Item` paths (all
+/// items but `except`) are rewritten to the battery, which needs `--allow-<cap>`.
+/// (std module, battery, capability, items that stay native)
+pub const STD_OVERLAYS: &[(&str, &str, &str, &[&str])] = &[("process", "std_process", "run", &["exit"])];
+
+/// The battery a std path is served by: `std::process::Command` -> `std_process::Command`.
+pub fn std_overlay(path: &[String]) -> Option<Vec<String>> {
+    if path.len() < 3 || !matches!(path[0].as_str(), "std" | "core" | "alloc") {
+        return None;
+    }
+    let (_, battery, _, except) = STD_OVERLAYS.iter().find(|o| o.0 == path[1])?;
+    if except.contains(&path[2].as_str()) {
+        return None;
+    }
+    let mut out = vec![battery.to_string()];
+    out.extend(path[2..].iter().cloned());
+    Some(out)
+}
+
+/// Std overlays a token stream uses (`std :: process :: X`, X not native),
+/// with the capability they need and the position of the first mention.
+pub fn std_mentions(toks: &[Token], out: &mut Vec<(&'static str, &'static str, crate::diag::Pos)>) {
+    for w in toks.windows(5) {
+        if let (Tok::Ident(s), Tok::Punct("::"), Tok::Ident(m), Tok::Punct("::")) = (&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok) {
+            if s != "std" {
+                continue;
+            }
+            if let Some((_, battery, cap, except)) = STD_OVERLAYS.iter().find(|o| o.0 == m) {
+                let native = matches!(&w[4].tok, Tok::Ident(x) if except.contains(&x.as_str()));
+                if !native && !out.iter().any(|x| x.0 == *battery) {
+                    out.push((battery, cap, w[0].pos));
+                }
+            }
+        }
+    }
+}
 
 /// Battery crates named in a token stream (`name ::`).
 pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>) {

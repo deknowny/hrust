@@ -1,0 +1,222 @@
+// std::process battery: `Command`, `Output`, `ExitStatus`, `Stdio`, written in
+// the hrust subset over one leaf primitive (`hrust_rt::process_run`, which
+// checks `--allow-run` on every call). `std::process::X` paths in a program
+// are served by this module (`process::exit` stays native); a program that
+// names them needs `--allow-run` (H013). Running a program waits for it:
+// `output()` collects stdout/stderr, `status()` passes them through.
+
+use std::fmt;
+
+/// Things a command line accepts (`&str`, `String`, `&String`), like `AsRef<OsStr>`.
+pub trait AsArg {
+    fn as_arg(&self) -> String;
+}
+
+impl AsArg for &str {
+    fn as_arg(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl AsArg for String {
+    fn as_arg(&self) -> String {
+        self.clone()
+    }
+}
+
+impl AsArg for &String {
+    fn as_arg(&self) -> String {
+        (*self).clone()
+    }
+}
+
+/// How a child's stdin/stdout/stderr is connected: 0 default, 1 inherit, 2 piped, 3 null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stdio {
+    mode: u8,
+}
+
+impl Stdio {
+    pub fn inherit() -> Stdio {
+        Stdio { mode: 1 }
+    }
+    pub fn piped() -> Stdio {
+        Stdio { mode: 2 }
+    }
+    pub fn null() -> Stdio {
+        Stdio { mode: 3 }
+    }
+}
+
+pub struct Command {
+    program: String,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+    removed: Vec<String>,
+    clear: bool,
+    dir: String,
+    stdin: Stdio,
+    stdout: Stdio,
+    stderr: Stdio,
+}
+
+impl Command {
+    pub fn new<S: AsArg>(program: S) -> Command {
+        Command {
+            program: program.as_arg(),
+            args: Vec::new(),
+            envs: Vec::new(),
+            removed: Vec::new(),
+            clear: false,
+            dir: String::new(),
+            stdin: Stdio { mode: 0 },
+            stdout: Stdio { mode: 0 },
+            stderr: Stdio { mode: 0 },
+        }
+    }
+
+    pub fn arg<S: AsArg>(&mut self, arg: S) -> &mut Command {
+        self.args.push(arg.as_arg());
+        self
+    }
+
+    pub fn args<I: IntoIterator<Item = S>, S: AsArg>(&mut self, args: I) -> &mut Command {
+        for a in args {
+            self.args.push(a.as_arg());
+        }
+        self
+    }
+
+    pub fn env<K: AsArg, V: AsArg>(&mut self, key: K, val: V) -> &mut Command {
+        let k = key.as_arg();
+        self.removed.retain(|x| *x != k);
+        self.envs.retain(|x| x.0 != k);
+        self.envs.push((k, val.as_arg()));
+        self
+    }
+
+    pub fn env_remove<K: AsArg>(&mut self, key: K) -> &mut Command {
+        let k = key.as_arg();
+        self.envs.retain(|x| x.0 != k);
+        self.removed.push(k);
+        self
+    }
+
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.envs.clear();
+        self.removed.clear();
+        self.clear = true;
+        self
+    }
+
+    pub fn current_dir<P: AsArg>(&mut self, dir: P) -> &mut Command {
+        self.dir = dir.as_arg();
+        self
+    }
+
+    pub fn stdin(&mut self, cfg: Stdio) -> &mut Command {
+        self.stdin = cfg;
+        self
+    }
+
+    pub fn stdout(&mut self, cfg: Stdio) -> &mut Command {
+        self.stdout = cfg;
+        self
+    }
+
+    pub fn stderr(&mut self, cfg: Stdio) -> &mut Command {
+        self.stderr = cfg;
+        self
+    }
+
+    fn run(&mut self, default_in: u8, default_out: u8) -> Result<Output, std::io::Error> {
+        let pick = |s: Stdio, d: u8| if s.mode == 0 { d } else { s.mode };
+        let modes = (pick(self.stdin, default_in), pick(self.stdout, default_out), pick(self.stderr, default_out));
+        let (raw, code, stdout, stderr) = hrust_rt::process_run(
+            self.program.clone(),
+            self.args.clone(),
+            self.envs.clone(),
+            self.removed.clone(),
+            self.clear,
+            self.dir.clone(),
+            Vec::new(),
+            modes,
+        )?;
+        Ok(Output { status: ExitStatus { raw, code }, stdout, stderr })
+    }
+
+    /// Run and collect stdout and stderr (stdin is empty unless set).
+    pub fn output(&mut self) -> Result<Output, std::io::Error> {
+        self.run(3, 2)
+    }
+
+    /// Run with stdin, stdout and stderr passed through; the exit status.
+    pub fn status(&mut self) -> Result<ExitStatus, std::io::Error> {
+        Ok(self.run(1, 1)?.status)
+    }
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:?}", self.program)?;
+        for a in &self.args {
+            write!(f, " {:?}", a)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExitStatus {
+    raw: i32,
+    /// the exit code, `i32::MIN` when killed by a signal
+    code: i32,
+}
+
+impl ExitStatus {
+    pub fn success(&self) -> bool {
+        self.code == 0
+    }
+    pub fn code(&self) -> Option<i32> {
+        if self.code == i32::MIN {
+            None
+        } else {
+            Some(self.code)
+        }
+    }
+}
+
+impl fmt::Display for ExitStatus {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.code() {
+            Some(c) => write!(f, "exit status: {}", c),
+            None => write!(f, "signal: {}", self.raw & 0x7f),
+        }
+    }
+}
+
+impl fmt::Debug for ExitStatus {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "ExitStatus(unix_wait_status({}))", self.raw)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+fn bytes_debug(b: &[u8]) -> String {
+    match String::from_utf8(b.to_vec()) {
+        Ok(s) => format!("{:?}", s),
+        Err(_) => format!("{:?}", b),
+    }
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Output {{ status: {:?}, stdout: {}, stderr: {} }}", self.status, bytes_debug(&self.stdout), bytes_debug(&self.stderr))
+    }
+}

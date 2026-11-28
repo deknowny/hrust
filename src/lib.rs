@@ -152,10 +152,19 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
     let (mut prog, mut next_id) = r.map_err(|d| attach_file(d, &files))?;
     // batteries named by the program (and by the batteries it loads)
     let mut wanted = Vec::new();
+    let mut std_uses = Vec::new();
     for (i, text) in sources.iter().enumerate() {
         if let Ok(t) = lexer::lex_file(text, i as u32) {
             batteries::mentioned(&t, &mut wanted);
+            batteries::std_mentions(&t, &mut std_uses);
         }
+    }
+    for (battery, cap, pos) in &std_uses {
+        if !wanted.contains(battery) {
+            wanted.push(battery);
+        }
+        let module = batteries::STD_OVERLAYS.iter().find(|o| o.1 == *battery).map(|o| o.0).unwrap_or("");
+        prog.caps.push((cap.to_string(), format!("std::{}", module), *pos));
     }
     let mut k = 0;
     while k < wanted.len() {
@@ -165,6 +174,7 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
         let id = files.len() as u32;
         files.push(fname.to_string());
         sources.push(text.to_string());
+        prog.battery_files.push(id);
         let parsed = lexer::lex_file(text, id).and_then(|t| {
             batteries::mentioned(&t, &mut wanted);
             parser::parse_items(t, next_id)

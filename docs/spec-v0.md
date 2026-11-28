@@ -80,6 +80,9 @@ Items
   `R: Repo<User>` (inferring the type's parameters from the impl), default
   methods using the trait's parameters.
 - Qualified paths `<T as Trait>::f` and `<T>::f` (resolved on `T`).
+- `IntoIterator<Item = T>` bounds (`fn args<I: IntoIterator<Item = S>>(xs: I)`):
+  arrays, `Vec`, slices, references to them, maps, sets, ranges, `Option`,
+  iterators and user iterators; `for` over the parameter and `.into_iter()`.
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
   other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
 - `const NAME: T = expr;` (global and in impls); `&CONST` is promoted to a
@@ -131,8 +134,8 @@ structs/enums, closure types above, battery types (§6.1). `i128`/`u128` are rej
 Not in v0 (rejected by `check`): const generics, default type parameters,
 associated consts in traits, manual `impl Clone/PartialEq/PartialOrd/Ord`,
 formatting a `dyn Trait` value, `unsafe`,
-`static`, async, procedural macros, I/O beyond
-stdout/stderr, `std::process`, `std::env`, time, randomness.
+`static`, async, procedural macros, randomness; I/O only through the
+permissions of §6 (`fs`, `env`, `time`, `std::process`).
 
 ### 2.1 `macro_rules!`
 
@@ -382,8 +385,8 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   the batteries) and compiles it with rustc; `--eject` writes the crate only.
   It is the mode for speed. It has no fuel and is not deterministic;
   `--mem-limit` sets `RLIMIT_AS` on Linux (macOS does not enforce `RLIMIT_AS`).
-- Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`,
-  `--allow-time`, `--allow-threads`) are off by default and the same for both
+- Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`,
+  `--allow-env`, `--allow-time`, `--allow-threads`) are off by default and the same for both
   modes. `check` rejects programs that use a capability they were not granted
   (error H013, by mention: `use std::fs` alone needs `--allow-fs`), before
   running and before rustc. Paths and hosts are checked at run time on every
@@ -436,6 +439,20 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   and nested classes, `(?x)`, `RegexSet`, `RegexBuilder`, byte regexes;
   `replace*` return `String` where the crate returns `Cow<str>`: code that
   prints the result or calls `.to_string()` on it works in both.
+- `std::process` (a std overlay: `std::process::X` paths, except
+  `process::exit`, are served by the `std_process` battery): `Command` (`new`,
+  `arg`, `args`, `env`, `env_remove`, `env_clear`, `current_dir`, `stdin` /
+  `stdout` / `stderr` with `Stdio::inherit/piped/null`, `output`, `status`),
+  `Output` (`status`, `stdout`, `stderr`), `ExitStatus` (`success`, `code`,
+  `Display`, `Debug`). Naming `std::process` needs `--allow-run` (H013);
+  `--allow-run=PROG,...` limits it to programs whose name or file name is in
+  the list, others get an `io::Error` of kind `PermissionDenied`
+  (`hrust: program "x" is outside --allow-run="y"`). The battery calls one
+  leaf primitive, `hrust_rt::process_run` (VM native in `run`;
+  `batteries/hrust_rt.rs` on std for native builds). `status()` passes the
+  child's output through the program's own stdout/stderr, after the text
+  printed so far (Rust's line-buffered stdout may still hold a partial line).
+  Not in v0: `spawn` / `Child`, writing to a child's stdin.
 - `humantime` (time formatting on std time): `format_rfc3339`,
   `format_rfc3339_seconds/millis/micros/nanos` (UTC, `Display`),
   `parse_rfc3339`, `parse_rfc3339_weak`, `TimestampError`; `format_duration`
@@ -457,7 +474,7 @@ hrust repl                                    # interactive
 
 Flags go before the file, program arguments after it (`std::env::args`):
 `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH,...]`,
-`--allow-net[=HOST,...]`, `--allow-env`, `--allow-time`, `--allow-threads`,
+`--allow-net[=HOST,...]`, `--allow-run[=PROG,...]`, `--allow-env`, `--allow-time`, `--allow-threads`,
 `--allow-all`; snapshots: `--snapshot-at N`, `--snapshot-on-signal`,
 `--snapshot-on-file PATH`, `--snapshot-out FILE` (default: the script or
 snapshot path with `.hsnap`).

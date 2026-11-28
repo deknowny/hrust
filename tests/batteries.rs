@@ -168,11 +168,22 @@ fn batteries_are_rust() {
     }
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("battery-libs");
     std::fs::create_dir_all(&out).unwrap();
+    // the leaf primitives (`hrust_rt::*`) as a native crate
+    let rt = Path::new(env!("CARGO_MANIFEST_DIR")).join("batteries/hrust_rt.rs");
+    let c = Command::new("rustc")
+        .args(["--edition", "2021", "--crate-type", "lib", "--crate-name", "hrust_rt", "-D", "warnings", "--out-dir"])
+        .arg(&out)
+        .arg(&rt)
+        .output()
+        .unwrap();
+    assert!(c.status.success(), "batteries/hrust_rt.rs does not compile:\n{}", String::from_utf8_lossy(&c.stderr));
     for (name, _, src) in hrust::batteries::BATTERIES {
         let rs = out.join(format!("{}.rs", name));
         std::fs::write(&rs, src).unwrap();
         let c = Command::new("rustc")
-            .args(["--edition", "2021", "--crate-type", "lib", "--crate-name", name, "-D", "warnings", "--out-dir"])
+            .args(["--edition", "2021", "--crate-type", "lib", "--crate-name", name, "-D", "warnings", "-L"])
+            .arg(&out)
+            .args(["--extern", "hrust_rt", "--out-dir"])
             .arg(&out)
             .arg(&rs)
             .output()

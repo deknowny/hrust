@@ -94,7 +94,7 @@ pub fn parse_program_loading<'a>(toks: Vec<Token>, load: Option<&'a mut ModLoade
     let (mut items, _) = p.items_body(false)?;
     p.finish()?;
     items.append(&mut p.hoisted);
-    Ok((Program { items, files: vec![], sources: vec![] }, p.next_id))
+    Ok((Program { items, files: vec![], sources: vec![], battery_files: vec![], caps: vec![] }, p.next_id))
 }
 
 /// Parse the items of a module file; node ids continue from `first_id`.

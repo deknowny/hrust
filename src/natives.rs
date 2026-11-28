@@ -1009,6 +1009,81 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
         "env::args" => n(|vm, _, _| Ok(seq(vm.perms.args.iter().map(|s| Value::str(s.clone())).collect()))),
         "identity_unit" => n(|_, _, _| Ok(Value::Unit)),
+        "rt.process_run" => n(|vm, a, _| {
+            let program = sv(&vm.arg(a, 0)?)?.s.clone();
+            if let Err(m) = vm.perms.check_run(&program) {
+                return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
+            }
+            fn strs(v: &Value) -> VResult<Vec<String>> {
+                vv(v)?.v.iter().map(|x| sv(x).map(|s| s.s.clone())).collect()
+            }
+            let args = strs(&vm.arg(a, 1)?)?;
+            let mut envs = Vec::new();
+            for p in vv(&vm.arg(a, 2)?)?.v.iter() {
+                let f = p.fields().ok_or_else(|| type_err("pair", p))?;
+                envs.push((sv(&f[0])?.s.clone(), sv(&f[1])?.s.clone()));
+            }
+            let removed = strs(&vm.arg(a, 3)?)?;
+            let clear = boo(&vm.arg(a, 4)?)?;
+            let dir = sv(&vm.arg(a, 5)?)?.s.clone();
+            let stdin: Vec<u8> = vv(&vm.arg(a, 6)?)?.v.iter().map(|x| int(x).map(|b| b as u8)).collect::<VResult<_>>()?;
+            let modes = vm.arg(a, 7)?;
+            let m: Vec<i64> = modes.fields().unwrap_or(&[]).iter().map(int).collect::<VResult<_>>()?;
+            let (min, mout, merr) = (m.first().copied().unwrap_or(3), m.get(1).copied().unwrap_or(2), m.get(2).copied().unwrap_or(2));
+            vm.charge(10_000)?;
+            use std::process::Stdio;
+            let mut cmd = std::process::Command::new(&program);
+            cmd.args(&args);
+            if clear {
+                cmd.env_clear();
+            }
+            for k in &removed {
+                cmd.env_remove(k);
+            }
+            for (k, v) in &envs {
+                cmd.env(k, v);
+            }
+            if !dir.is_empty() {
+                cmd.current_dir(&dir);
+            }
+            // 1 inherit, 2 piped, 3 null; inherited output is captured and written
+            // to the program's own stdout/stderr (so it stays in order and in captures)
+            cmd.stdin(match min {
+                1 => Stdio::inherit(),
+                2 => Stdio::piped(),
+                _ => Stdio::null(),
+            });
+            cmd.stdout(if mout == 3 { Stdio::null() } else { Stdio::piped() });
+            cmd.stderr(if merr == 3 { Stdio::null() } else { Stdio::piped() });
+            vm.flush();
+            let out = cmd.spawn().and_then(|mut child| {
+                if let Some(mut w) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = w.write_all(&stdin);
+                }
+                child.wait_with_output()
+            });
+            let out = match out {
+                Ok(o) => o,
+                Err(e) => return Ok(Value::err(io_err(&e))),
+            };
+            let bytes = |b: Vec<u8>| Value::vec(b.into_iter().map(|x| Value::Int(x as i64)).collect());
+            let (mut so, mut se) = (out.stdout, out.stderr);
+            if mout == 1 {
+                vm.write_out(&String::from_utf8_lossy(&so), false);
+                so = Vec::new();
+            }
+            if merr == 1 {
+                vm.write_out(&String::from_utf8_lossy(&se), true);
+                se = Vec::new();
+            }
+            #[cfg(unix)]
+            let raw = std::os::unix::process::ExitStatusExt::into_raw(out.status);
+            #[cfg(not(unix))]
+            let raw = out.status.code().unwrap_or(1) << 8;
+            let code = out.status.code().unwrap_or(i32::MIN);
+            Ok(Value::ok(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64), bytes(so), bytes(se)])))
+        }),
         "process::exit" => n(|vm, a, _| {
             let c = int(&vm.arg(a, 0)?)? as i32;
             Err(Trap { kind: TrapKind::Exit(c), pos: None })
@@ -1442,6 +1517,14 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
         "String::from" => n(|vm, a, _| vm.arg(a, 0)),
         "String::from_char" => n(|vm, a, _| Ok(Value::str(chr(&vm.arg(a, 0)?)?.to_string()))),
+        "String::from_utf8" => n(|vm, a, _| {
+            let v = vv(&vm.arg(a, 0)?)?;
+            let bytes: Vec<u8> = v.v.iter().map(|b| int(b).unwrap_or(0) as u8).collect();
+            Ok(match String::from_utf8(bytes) {
+                Ok(s) => Value::ok(Value::str(s)),
+                Err(e) => Value::err(Value::tuple(vec![Value::str(e.to_string()), Value::str(format!("{:?}", e))])),
+            })
+        }),
         "String::from_utf8_lossy" => n(|vm, a, _| {
             let v = vv(&vm.arg(a, 0)?)?;
             let bytes: Vec<u8> = v.v.iter().map(|b| int(b).unwrap_or(0) as u8).collect();

@@ -138,3 +138,25 @@ fn time_without_permission_is_the_virtual_clock() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "2018-02-14T00:28:07Z\n2018-02-14T00:28:08.500000000Z\n1.5s 1.5s\n1.5s\n1s 500ms\n");
 }
+
+#[test]
+fn process_needs_allow_run() {
+    let path = format!("{}/tests/limits/process_perm.hrs", env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(&path).unwrap();
+    let err = match hrust::compile_source_with(&src, "process_perm.hrs", &Default::default()) {
+        Ok(_) => panic!("std::process without --allow-run was accepted"),
+        Err(d) => d,
+    };
+    assert_eq!(err.code, "H013");
+    assert_eq!(err.msg, "`std::process` requires --allow-run");
+    assert_eq!((err.pos.line, err.pos.col), (1, 5));
+}
+
+#[test]
+fn process_outside_allow_run_is_permission_denied() {
+    let mut perms = hrust::perms::Permissions::default();
+    perms.parse_flag("--allow-run=echo").unwrap();
+    let out = run("process_perm.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default() });
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hrust: program \"sh\" is outside --allow-run=\"echo\"\nyes\npath\n");
+}
