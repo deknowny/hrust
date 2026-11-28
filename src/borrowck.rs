@@ -55,6 +55,8 @@ struct Loan {
     place: Place,
     mutable: bool,
     pos: Pos,
+    /// not a borrow: marks values derived from reference parameter `k`
+    origin: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -163,7 +165,23 @@ impl Checker<'_> {
             for (si, s) in blk.stmts.iter().enumerate() {
                 if let Stmt::Assign { rv: Rvalue::Ref { mutable, place, pos }, .. } = s {
                     self.loan_at.insert((bi as Bb, si), self.loans.len());
-                    self.loans.push(Loan { place: place.clone(), mutable: *mutable, pos: *pos });
+                    self.loans.push(Loan { place: place.clone(), mutable: *mutable, pos: *pos, origin: None });
+                }
+            }
+        }
+        // origins of reference parameters, when the signature says what the result may borrow
+        let mut origins = Vec::new();
+        if b.ret_allowed.is_some() {
+            let args: Vec<usize> = b.locals.iter().enumerate().filter(|(_, d)| d.arg).map(|(i, _)| i).collect();
+            for (k, l) in args.into_iter().enumerate() {
+                if b.locals[l].may_ref {
+                    origins.push((l, self.loans.len()));
+                    self.loans.push(Loan {
+                        place: Place { local: l as Local, proj: vec![Proj::Deref] },
+                        mutable: false,
+                        pos: Pos::default(),
+                        origin: Some(k),
+                    });
                 }
             }
         }
@@ -188,6 +206,9 @@ impl Checker<'_> {
         }
         // ---------------- forward: holds and moves
         let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![] };
+        for (l, id) in &origins {
+            init.holds[*l].insert(*id);
+        }
         for (l, d) in b.locals.iter().enumerate() {
             if !d.arg {
                 init.moved.push(MovePath { place: Place::local(l as Local), uninit: true });
@@ -231,6 +252,18 @@ impl Checker<'_> {
             for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
                 self.check_stmt(s, &st, &afters[si]);
                 self.transfer(bi as Bb, si, s, &mut st);
+                if let (Stmt::Assign { dst, pos, .. }, Some(allowed)) = (s, &b.ret_allowed) {
+                    if dst.local == RET {
+                        // the result borrows from a parameter the signature does not allow
+                        let bad = st.holds[RET as usize]
+                            .iter()
+                            .find_map(|l| self.loans[l].origin.filter(|k| !allowed.get(*k).cloned().unwrap_or(true)));
+                        if let Some(k) = bad {
+                            let pl = b.locals.iter().filter(|d| d.arg).nth(k).and_then(|d| d.name.clone()).unwrap_or_default();
+                            self.err("H023", format!("lifetime may not live long enough: the result borrows from `{}`, which the signature's return lifetime does not cover", pl), *pos);
+                        }
+                    }
+                }
             }
             if let Term::Return { pos } = &b.blocks[bi].term {
                 for l in st.holds[RET as usize].iter() {
@@ -375,7 +408,7 @@ impl Checker<'_> {
                 acc.union(&st.holds[v]);
             }
         }
-        acc.iter().collect()
+        acc.iter().filter(|l| self.loans[*l].origin.is_none()).collect()
     }
 
     fn check_moved(&mut self, st: &State, p: &Place, pos: Pos) {

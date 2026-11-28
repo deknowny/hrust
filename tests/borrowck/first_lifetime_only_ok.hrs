@@ -1,0 +1,17 @@
+// rustc: ok
+fn pick<'a, 'b>(x: &'a str, y: &'b str) -> &'a str {
+    if y.is_empty() {
+        x
+    } else {
+        &x[..1]
+    }
+}
+fn main() {
+    let a = String::from("abc");
+    let r;
+    {
+        let b = String::from("zz");
+        r = pick(&a, &b);
+    }
+    println!("{}", r);
+}

@@ -725,18 +725,20 @@ impl Parser {
     pub fn ty(&mut self) -> PResult<TypeExpr> {
         let pos = self.pos();
         if self.eat_punct("&") {
-            if let Tok::Lifetime(_) = self.peek() {
+            let mut lt = None;
+            if let Tok::Lifetime(l) = self.peek().clone() {
                 self.bump();
+                lt = Some(l);
             }
             let m = self.eat_kw("mut");
             let inner = self.ty()?;
-            return Ok(TypeExpr::Ref(m, Box::new(inner), pos));
+            return Ok(TypeExpr::Ref(m, Box::new(inner), pos, lt));
         }
         if self.is_punct("&&") {
             // split
             self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { col: pos.col + 1, ..pos } };
             let inner = self.ty()?;
-            return Ok(TypeExpr::Ref(false, Box::new(inner), pos));
+            return Ok(TypeExpr::Ref(false, Box::new(inner), pos, None));
         }
         if self.eat_punct("(") {
             let mut ts = Vec::new();
@@ -858,6 +860,7 @@ impl Parser {
             };
             let mut generics = Vec::new();
             let mut assoc = Vec::new();
+            let mut lifetimes = Vec::new();
             let has_generics = if expr_ctx {
                 self.is_punct("::") && self.is_punct_at(1, "<")
             } else {
@@ -869,8 +872,9 @@ impl Parser {
                 }
                 self.expect_punct("<")?;
                 while !self.is_punct(">") && !self.is_punct(">>") && !self.is_punct(">=") && !self.is_punct(">>=") {
-                    if let Tok::Lifetime(_) = self.peek() {
+                    if let Tok::Lifetime(l) = self.peek().clone() {
                         self.bump();
+                        lifetimes.push(l);
                     } else if matches!(self.peek(), Tok::Ident(_)) && self.is_punct_at(1, "=") {
                         let (an, _) = self.ident()?;
                         self.bump();
@@ -885,7 +889,7 @@ impl Parser {
                 }
                 self.expect_gt()?;
             }
-            segs.push(PathSeg { name, generics, assoc, pos: p });
+            segs.push(PathSeg { name, generics, assoc, lifetimes, pos: p });
             if self.is_punct("::") && matches!(self.peek_at(1), Tok::Ident(_)) {
                 self.bump();
                 continue;
@@ -1492,7 +1496,10 @@ impl Parser {
             let value = if self.eat_punct(":") {
                 self.expr_ns(false)?
             } else {
-                let p = Path { segs: vec![PathSeg { name: name.clone(), generics: vec![], assoc: vec![], pos: fpos }], pos: fpos };
+                let p = Path {
+                    segs: vec![PathSeg { name: name.clone(), generics: vec![], assoc: vec![], lifetimes: vec![], pos: fpos }],
+                    pos: fpos,
+                };
                 self.mk(fpos, ExprKind::Path(p))
             };
             fields.push((name, value, fpos));
@@ -1871,7 +1878,7 @@ impl Parser {
             return Err(Diag::new("H001", format!("invalid format argument `{}`", s), pos));
         }
         // implicit capture
-        let path = Path { segs: vec![PathSeg { name: s.to_string(), generics: vec![], assoc: vec![], pos }], pos };
+        let path = Path { segs: vec![PathSeg { name: s.to_string(), generics: vec![], assoc: vec![], lifetimes: vec![], pos }], pos };
         let e = self.mk(pos, ExprKind::Path(path));
         args.push(e);
         names.push(Some(s.to_string()));
@@ -2132,9 +2139,9 @@ fn desugar_impl_arg(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
             let name = format!("impl#{}", generics.len());
             let pos = *pos;
             generics.push(GenericParam { name: name.clone(), bounds: std::mem::take(bounds), pos });
-            *t = TypeExpr::Path(Path { segs: vec![PathSeg { name, generics: vec![], assoc: vec![], pos }], pos });
+            *t = TypeExpr::Path(Path { segs: vec![PathSeg { name, generics: vec![], assoc: vec![], lifetimes: vec![], pos }], pos });
         }
-        TypeExpr::Ref(_, inner, _) | TypeExpr::Slice(inner, _) | TypeExpr::Array(inner, _, _) => desugar_impl_arg(inner, generics),
+        TypeExpr::Ref(_, inner, _, _) | TypeExpr::Slice(inner, _) | TypeExpr::Array(inner, _, _) => desugar_impl_arg(inner, generics),
         TypeExpr::Tuple(ts, _) => ts.iter_mut().for_each(|x| desugar_impl_arg(x, generics)),
         TypeExpr::Path(p) => {
             for s in p.segs.iter_mut() {

@@ -228,6 +228,16 @@ which operands' borrows may flow into the result. The borrow checker
   (H023, E0597; E0716 for temporaries, which end with their statement unless a
   `let x = &temp` extends them to the block); returning a loan on a local
   (H023, E0515). Constants borrowed as `&[1, 2]` are promoted (`'static`).
+- **Lifetimes in signatures.** Named lifetimes (`'a`, `'static`, struct
+  lifetimes `Parser<'a>`, `impl<'a> Parser<'a>`) and Rust's elision rules
+  decide what a call's result borrows: from an argument whose reference has a
+  lifetime of the result, from the data behind it when only the pointee
+  mentions it (`fn next(&mut self) -> Option<&'a str>` on `Parser<'a>` borrows
+  the parsed text, not the parser), from nothing for `'static`. A borrowed
+  result with an elided lifetime that elision cannot assign is H025 (E0106);
+  returning a value borrowed from a parameter the result's lifetime does not
+  cover is H023 (E0621, "lifetime may not live long enough"). Lifetime bounds
+  (`T: 'a`, `'a: 'b`) are accepted and not checked.
 
 Positions follow rustc's primary span line: the use for moves, the second
 borrow for conflicts, the assignment or move for H022, the borrow for
@@ -392,7 +402,8 @@ position). Errors in item declarations stop checking.
 | H020 | use of a moved value or of a possibly uninitialized binding (E0382, E0381) |
 | H021 | borrow conflict: `&mut` while borrowed, use while mutably borrowed (E0499, E0502, E0503) |
 | H022 | assignment or move while borrowed (E0506, E0505) |
-| H023 | reference outlives its value: `does not live long enough`, returning a reference to a local, temporary dropped while borrowed (E0597, E0515, E0716) |
+| H023 | reference outlives its value: `does not live long enough`, returning a reference to a local, temporary dropped while borrowed, result borrowed from a parameter its lifetime does not cover (E0597, E0515, E0716, E0621) |
+| H025 | missing lifetime specifier in a return type (E0106) |
 | H026 | move out of a reference, `self.field` or an index (E0507) |
 | H900 | internal VM error (bug in hrust) |
 

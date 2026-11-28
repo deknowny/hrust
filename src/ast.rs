@@ -147,6 +147,8 @@ pub struct PathSeg {
     pub generics: Vec<TypeExpr>,
     /// associated type bindings in generics: `Iterator<Item = u32>`
     pub assoc: Vec<(String, TypeExpr)>,
+    /// lifetime arguments: `Parser<'a>`
+    pub lifetimes: Vec<String>,
     pub pos: Pos,
 }
 
@@ -168,7 +170,8 @@ impl Path {
 #[derive(Clone, Debug)]
 pub enum TypeExpr {
     Path(Path),
-    Ref(bool, Box<TypeExpr>, Pos),
+    /// `&'a mut T`: mutability, pointee, position, lifetime name (`None` = elided)
+    Ref(bool, Box<TypeExpr>, Pos, Option<String>),
     Tuple(Vec<TypeExpr>, Pos),
     Array(Box<TypeExpr>, Box<Expr>, Pos),
     Slice(Box<TypeExpr>, Pos),
@@ -186,7 +189,7 @@ impl TypeExpr {
     pub fn pos(&self) -> Pos {
         match self {
             TypeExpr::Path(p) => p.pos,
-            TypeExpr::Ref(_, _, p)
+            TypeExpr::Ref(_, _, p, _)
             | TypeExpr::Tuple(_, p)
             | TypeExpr::Array(_, _, p)
             | TypeExpr::Slice(_, p)

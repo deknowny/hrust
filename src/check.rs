@@ -125,6 +125,11 @@ pub struct FnDef {
     pub has_body: bool,
     /// module the function is declared in
     pub module: String,
+    /// how the result borrows from each parameter (self first), from the
+    /// signature's lifetimes: 0 = not at all, 1 = from the data behind the
+    /// reference (`&mut Parser<'a>` -> `&'a str`), 2 = from the reference itself;
+    /// `None` when the signature names no lifetimes in its result
+    pub ret_flow: Option<Vec<u8>>,
     /// parameter and return types with reference levels (`params`/`ret` are stripped)
     pub raw_params: Vec<Ty>,
     pub raw_ret: Ty,
@@ -325,6 +330,8 @@ pub struct Checker {
     strict_args: bool,
     /// nodes typed in the current body (dropped if the body has an error)
     cur_nodes: Vec<NodeId>,
+    /// lifetime arguments of the impl's self type (`impl<'a> Parser<'a>`)
+    impl_lts: Vec<String>,
     /// type errors of function bodies (checking continues with the next body)
     body_errors: Vec<Diag>,
     /// expected result of the method call being resolved (picks among impls of a generic trait)
@@ -584,6 +591,7 @@ impl Checker {
             pat_ref: None,
             strict_args: false,
             cur_nodes: vec![],
+            impl_lts: vec![],
             body_errors: vec![],
             method_expected: None,
             fns: vec![],
@@ -1475,6 +1483,7 @@ impl Checker {
         };
         let env: Vec<(String, Ty)> = self.generic_env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         self.generic_env = saved_env;
+        let ret_flow = sig_flows(f, &self.impl_lts)?;
         self.self_ty = saved_self;
         let name = match (&owner, &self_ty) {
             (Some(o), _) => format!("{}::{}", self.adts[*o as usize].name, f.name),
@@ -1499,6 +1508,7 @@ impl Checker {
             module: self.cur_mod.clone(),
             raw_params: vec![],
             raw_ret: Ty::unit(),
+            ret_flow,
         });
         Ok(self.fns.len() as u32 - 1)
     }
@@ -1551,6 +1561,10 @@ impl Checker {
         let saved_env = std::mem::take(&mut self.generic_env);
         let gs = self.declare_generics(&im.generics)?;
         let self_ty = self.ty_of(&im.ty)?;
+        self.impl_lts = match &im.ty {
+            TypeExpr::Path(p) => p.segs.last().map(|s| s.lifetimes.clone()).unwrap_or_default(),
+            _ => vec![],
+        };
         let adt = match &self_ty {
             Ty::Adt(a) | Ty::Inst(a, _) => Some(*a),
             _ => None,
@@ -1685,6 +1699,7 @@ impl Checker {
         self.impls.push(ImplDef { trait_: trait_name, trait_args, generics: gs, self_ty, methods, assoc, pos: im.pos });
         self.self_ty = None;
         self.assoc_env.clear();
+        self.impl_lts.clear();
         self.generic_env = saved_env;
         Ok(())
     }
@@ -1751,7 +1766,7 @@ impl Checker {
 
     fn ty_of_env(&mut self, t: &TypeExpr, env: Option<&HashMap<String, Ty>>) -> CResult<Ty> {
         Ok(match t {
-            TypeExpr::Ref(m, inner, _) => Ty::Ref(*m, Box::new(self.ty_of_env(inner, env)?)),
+            TypeExpr::Ref(m, inner, _, _) => Ty::Ref(*m, Box::new(self.ty_of_env(inner, env)?)),
             TypeExpr::Tuple(ts, _) => Ty::Tuple(ts.iter().map(|x| self.ty_of_env(x, env)).collect::<CResult<_>>()?),
             TypeExpr::Array(e, n, _) => {
                 let et = self.ty_of_env(e, env)?;
@@ -6225,6 +6240,112 @@ pub fn contains_ref(t: &Ty) -> bool {
         Ty::Array(e, _) => contains_ref(e),
         _ => false,
     }
+}
+
+/// Lifetimes mentioned by a type: named ones, and `"_<pos>"` for elided references.
+fn type_lifetimes(t: &TypeExpr, self_lts: &[String], out: &mut Vec<(String, Pos)>) {
+    match t {
+        TypeExpr::Ref(_, inner, pos, lt) => {
+            out.push((lt.clone().unwrap_or_else(|| format!("_{}:{}", pos.line, pos.col)), *pos));
+            type_lifetimes(inner, self_lts, out);
+        }
+        TypeExpr::Path(p) => {
+            for seg in &p.segs {
+                if seg.name == "Self" {
+                    out.extend(self_lts.iter().map(|l| (l.clone(), p.pos)));
+                }
+                out.extend(seg.lifetimes.iter().map(|l| (l.clone(), p.pos)));
+                for g in &seg.generics {
+                    type_lifetimes(g, self_lts, out);
+                }
+                for (_, g) in &seg.assoc {
+                    type_lifetimes(g, self_lts, out);
+                }
+            }
+        }
+        TypeExpr::Tuple(ts, _) | TypeExpr::Dyn(ts, _) | TypeExpr::Impl(ts, _) => ts.iter().for_each(|x| type_lifetimes(x, self_lts, out)),
+        TypeExpr::Slice(x, _) | TypeExpr::Array(x, _, _) => type_lifetimes(x, self_lts, out),
+        TypeExpr::Fn(..) | TypeExpr::Never(_) | TypeExpr::Infer(_) => {}
+    }
+}
+
+/// How the result of `f` borrows from each parameter (see `FnDef::ret_flow`),
+/// with Rust's lifetime elision; H025 (E0106) when elision cannot decide.
+fn sig_flows(f: &FnDecl, self_lts: &[String]) -> CResult<Option<Vec<u8>>> {
+    let ret = match &f.ret {
+        Some(r) => r,
+        None => return Ok(None),
+    };
+    let mut rl = Vec::new();
+    type_lifetimes(ret, self_lts, &mut rl);
+    if rl.is_empty() {
+        return Ok(None);
+    }
+    // inputs: (the parameter's own reference lifetime, lifetimes behind it)
+    let mut inputs: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    if let Some((k, _)) = f.self_param {
+        let top = if k == SelfKind::Value { None } else { Some("'self".to_string()) };
+        inputs.push((top, self_lts.to_vec()));
+    }
+    for p in &f.params {
+        let mut v = Vec::new();
+        match &p.ty {
+            TypeExpr::Ref(_, inner, pos, lt) => {
+                type_lifetimes(inner, self_lts, &mut v);
+                inputs
+                    .push((Some(lt.clone().unwrap_or_else(|| format!("_{}:{}", pos.line, pos.col))), v.into_iter().map(|x| x.0).collect()));
+            }
+            other => {
+                type_lifetimes(other, self_lts, &mut v);
+                inputs.push((None, v.into_iter().map(|x| x.0).collect()));
+            }
+        }
+    }
+    // elided lifetimes in the result: from `&self`, or from the only input lifetime
+    let mut all_inputs: Vec<String> = Vec::new();
+    for (top, inner) in &inputs {
+        for l in top.iter().chain(inner.iter()) {
+            if !all_inputs.contains(l) {
+                all_inputs.push(l.clone());
+            }
+        }
+    }
+    let self_ref = matches!(f.self_param, Some((SelfKind::Ref, _)) | Some((SelfKind::RefMut, _)));
+    let mut wanted: Vec<String> = Vec::new();
+    for (l, pos) in &rl {
+        if l == "'static" || l == "static" {
+            continue;
+        }
+        if l.starts_with('_') {
+            if self_ref {
+                wanted.push("'self".into());
+            } else if all_inputs.len() == 1 {
+                wanted.push(all_inputs[0].clone());
+            } else {
+                return Err(Diag::new(
+                    "H025",
+                    "missing lifetime specifier: the return type contains a borrowed value, but the signature does not say which parameter it is borrowed from",
+                    *pos,
+                ));
+            }
+        } else {
+            wanted.push(l.clone());
+        }
+    }
+    Ok(Some(
+        inputs
+            .iter()
+            .map(|(top, inner)| {
+                if top.as_ref().map(|t| wanted.contains(t)).unwrap_or(false) {
+                    2
+                } else if inner.iter().any(|l| wanted.contains(l)) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect(),
+    ))
 }
 
 /// Method of an operator trait (`Add` -> `add`).

@@ -144,6 +144,9 @@ pub struct Body {
     pub fn_id: Option<FnId>,
     /// user locals whose storage ends at a scope end, in lowering (source) order
     pub scope_deads: Vec<LocalId>,
+    /// per parameter (self first): may the result borrow from it (from the
+    /// signature's lifetimes); `None` = not declared
+    pub ret_allowed: Option<Vec<bool>>,
 }
 
 pub const RET: Local = 0;
@@ -181,6 +184,7 @@ pub fn build_all(ck: &Checked) -> Vec<Body> {
         }
         let mut b = Builder::new(ck, &f.name, &f.raw_ret);
         b.body.fn_id = Some(i as FnId);
+        b.body.ret_allowed = f.ret_flow.as_ref().map(|rf| rf.iter().map(|x| *x >= 1).collect());
         b.function(i as FnId);
         let closures = std::mem::take(&mut b.closures);
         out.push(b.body);
@@ -199,6 +203,7 @@ impl<'a> Builder<'a> {
                 blocks: vec![BlockData { stmts: vec![], term: Term::Unreachable }],
                 fn_id: None,
                 scope_deads: vec![],
+                ret_allowed: None,
             },
             cur: 0,
             map: HashMap::new(),
@@ -907,7 +912,14 @@ impl<'a> Builder<'a> {
         self.flows(&ops);
         let keep_fns = holds_fn(&self.ty(e.id));
         let first_arg = ops.len() - args.len();
-        let flow = if flow_first && first_arg == 1 {
+        let sig = match &res {
+            Some(Res::Fn(f)) => self.ck.fns[*f as usize].ret_flow.clone(),
+            _ => None,
+        };
+        let flow = if let Some(rf) = sig {
+            // the signature's lifetimes say which arguments the result borrows from
+            (0..args.len()).filter(|k| rf.get(*k).cloned().unwrap_or(2) >= 1).map(|k| k + first_arg).collect()
+        } else if flow_first && first_arg == 1 {
             vec![0]
         } else if flow_first {
             vec![first_arg]
@@ -937,6 +949,16 @@ impl<'a> Builder<'a> {
         };
         let recv_ty = self.ty(recv.id);
         let recv_is_ref = matches!(recv_ty, Ty::Ref(..));
+        // the signature's lifetimes: (receiver flow kind, argument indices that flow)
+        let sig: Option<(u8, Vec<usize>)> = match &res {
+            Some(Res::Method { target: MethodTarget::User(f), .. }) => self.ck.fns[*f as usize].ret_flow.as_ref().map(|rf| {
+                (
+                    rf.first().cloned().unwrap_or(2),
+                    (0..args.len()).filter(|k| rf.get(k + 1).cloned().unwrap_or(2) >= 1).map(|k| k + 1).collect(),
+                )
+            }),
+            _ => None,
+        };
         let mut base = vec![];
         let recv_use = match self_kind {
             SelfKind::Value => self.operand(recv, false),
@@ -953,8 +975,17 @@ impl<'a> Builder<'a> {
                         self.assign(&Place::local(t), Rvalue::Ref { mutable: true, place, pos: recv.pos }, recv.pos);
                         ops.insert(0, Use { op: Operand::Move(Place::local(t)), pos: recv.pos });
                         self.flows(&ops);
-                        let flow = if ret_may_ref && borrowing { vec![0] } else { vec![] };
-                        let base = if ret_may_ref && !borrowing { base } else { vec![] };
+                        let (flow, base) = match &sig {
+                            Some((r, a)) => {
+                                let mut f = if *r == 2 { vec![0] } else { vec![] };
+                                f.extend(a.iter().cloned());
+                                (f, if *r == 1 { base } else { vec![] })
+                            }
+                            None => (
+                                if ret_may_ref && borrowing { vec![0] } else { vec![] },
+                                if ret_may_ref && !borrowing { base } else { vec![] },
+                            ),
+                        };
                         self.assign(dst, Rvalue::Op { ops, flow, base }, pos);
                         return;
                     }
@@ -979,7 +1010,16 @@ impl<'a> Builder<'a> {
         } else {
             vec![]
         };
+        let base_l = base.clone();
         let base = if ret_may_ref && self_kind != SelfKind::Value && !borrowing { base } else { vec![] };
+        let (flow, base) = match &sig {
+            Some((r, a)) if self_kind != SelfKind::Value => {
+                let mut f = if *r == 2 { vec![0] } else { vec![] };
+                f.extend(a.iter().cloned());
+                (f, if *r == 1 { base_of(&ops[0], &base_l) } else { vec![] })
+            }
+            _ => (flow, base),
+        };
         self.assign(dst, Rvalue::Op { ops, flow, base }, pos);
     }
 
@@ -1218,6 +1258,15 @@ impl<'a> Builder<'a> {
 }
 
 type Stmt0 = crate::ast::Stmt;
+
+/// The locals whose loans are "behind" a receiver operand: the autoref'd place's
+/// root (in `base`), else the receiver operand itself.
+fn base_of(recv: &Use, base: &[Local]) -> Vec<Local> {
+    if !base.is_empty() {
+        return base.to_vec();
+    }
+    recv.place().map(|p| vec![p.local]).unwrap_or_default()
+}
 
 /// A constant expression that rustc promotes to a `'static` value when borrowed.
 fn is_const_expr(e: &Expr) -> bool {

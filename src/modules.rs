@@ -442,7 +442,7 @@ fn walk_ty(t: &mut TypeExpr, f: &mut dyn FnMut(&mut Path)) {
             f(p);
             walk_path_args(p, f);
         }
-        TypeExpr::Ref(_, i, _) | TypeExpr::Slice(i, _) => walk_ty(i, f),
+        TypeExpr::Ref(_, i, _, _) | TypeExpr::Slice(i, _) => walk_ty(i, f),
         TypeExpr::Array(i, n, _) => {
             walk_ty(i, f);
             walk_expr(n, f);

@@ -1,0 +1,16 @@
+// rustc: E0499 14
+struct Buf {
+    data: String,
+}
+impl Buf {
+    fn view(&mut self) -> &str {
+        self.data.push('!');
+        &self.data
+    }
+}
+fn main() {
+    let mut b = Buf { data: String::from("x") };
+    let v1 = b.view();
+    let v2 = b.view();
+    println!("{} {}", v1, v2);
+}

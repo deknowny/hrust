@@ -82,7 +82,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `vec!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` — full format specs (`{:>8.2}`, `{:#?}`, `{:08b}`, `{name}`, …)
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
-Not yet: lifetimes checked in signatures, async, `macro_rules!`, I/O beyond stdout/stderr.
+Not yet: async, `macro_rules!`, I/O beyond stdout/stderr.
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
 ## Modes
@@ -126,7 +126,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [x] Borrow checker (NLL) at `check` time — [tests/borrowck/](https://github.com/deknowny/hrust/tree/main/tests/borrowck) (72 programs, same verdict and line as rustc), [docs/borrowck-gaps.md](https://github.com/deknowny/hrust/blob/main/docs/borrowck-gaps.md)
 - [x] Modules: `mod`, `use`, `pub`, several files — [tests/programs/modules_inline.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/modules_inline.hrs), [modules_files/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_files), [modules_panic/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_panic)
 - [ ] `macro_rules!`
-- [ ] Lifetimes in signatures (accepted and checked by the borrow checker)
+- [x] Lifetimes in signatures (accepted and checked by the borrow checker) — [tests/borrowck/](https://github.com/deknowny/hrust/tree/main/tests/borrowck) (`lifetime_*`, `longest_dangling`, `missing_lifetime`, `wrong_lifetime_return`, `first_lifetime_only_ok`, `static_and_struct_ok`)
 
 ### Runtime
 
