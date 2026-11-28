@@ -159,23 +159,26 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 
 | task | hrust (first) | hrust (now) | CPython | Lua 5.4 | v0 target | v0 done | then |
 |---|---:|---:|---:|---:|---:|:-:|---:|
-| fib(30), calls | 201 | 81 | 68 | 42 | ≤ 68 | [ ] | ≤ 84 |
-| loop 10M, `%` + `wrapping_add` | 1251 | 335 | 985 | 162 | ≤ 492 | [x] | ≤ 324 |
-| strings, `format!` | 74 | 60 | 50 | 42 | ≤ 50 | [ ] | ≤ 84 |
-| HashMap | 129 | 83 | 62 | 11 | ≤ 62 | [ ] | ≤ 22 |
-| sort | 591 | 178 | 203 | 450 | ≤ 203 | [x] | ≤ 900 |
-| struct methods | 284 | 127 | 41 | 23 | ≤ 41 | [ ] | ≤ 46 |
-| closures, iterators | 403 | 309 | 132 | 31 | ≤ 132 | [ ] | ≤ 62 |
+| hello (start-up floor) | — | 3 | 10 | 1 | — | — | — |
+| fib(30), calls | 201 | 72 | 89 | 45 | ≤ 89 | [x] | ≤ 90 |
+| loop 10M, `%` + `wrapping_add` | 1251 | 256 | 1150 | 168 | ≤ 575 | [x] | ≤ 336 |
+| strings, `format!` | 74 | 68 | 63 | 47 | ≤ 63 | [ ] | ≤ 94 |
+| HashMap | 129 | 107 | 76 | 12 | ≤ 76 | [ ] | ≤ 24 |
+| sort | 591 | 215 | 228 | 536 | ≤ 228 | [x] | ≤ 1072 |
+| struct methods | 284 | 182 | 48 | 28 | ≤ 48 | [ ] | ≤ 56 |
+| closures, iterators | 403 | 329 | 176 | 36 | ≤ 176 | [ ] | ≤ 72 |
+
+"now" and the other columns come from one CI run (the runner's CPU changes between runs, so compare within a row of the same run).
 
 - [x] Benchmarks vs rustc, CPython, Lua, QuickJS, Node.js in CI — [benches/](https://github.com/deknowny/hrust/blob/main/benches), [9a78744](https://github.com/deknowny/hrust/commit/9a78744)
 - [x] Fused compare-and-branch, immediate operands, wrapping ops — [e4156ec](https://github.com/deknowny/hrust/commit/e4156ec), [acafd0d](https://github.com/deknowny/hrust/commit/acafd0d)
 - [x] Hot dispatch loop owns the value stack; in-place instruction matching — [6b438f9](https://github.com/deknowny/hrust/commit/6b438f9), [0985626](https://github.com/deknowny/hrust/commit/0985626)
 - [x] Fuel checked only at function entry and loop headers — [6f8f129](https://github.com/deknowny/hrust/commit/6f8f129)
-- [ ] Cheaper calls and returns
+- [x] Specialized scalar opcodes (P1) and cheaper calls and returns (P2) — [#13](https://github.com/deknowny/hrust/pull/13), [docs/perf.md](docs/perf.md)
 - [ ] Unboxed number registers
 - [ ] Closures called from natives without re-entering the dispatch loop
 - [ ] `iter_mut` and `&mut` places without allocation
-- [ ] docs/perf.md with profile hot spots
+- [x] docs/perf.md with profile hot spots — [docs/perf.md](docs/perf.md)
 
 ### Tooling
 
