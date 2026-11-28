@@ -1693,7 +1693,20 @@ impl<'p> Vm<'p> {
                     }
                     Op::Field(d, s, i) => {
                         let v = match &st[r!(s)] {
-                            Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
+                            // scalar fields: no clone and no drop of the old register value
+                            Value::Tuple(h) | Value::Enum(_, h) => match h.v.get(i as usize) {
+                                Some(Value::Float(f)) => {
+                                    let f = *f;
+                                    put!(r!(d), Float, f);
+                                    continue;
+                                }
+                                Some(Value::Int(x)) => {
+                                    let x = *x;
+                                    put!(r!(d), Int, x);
+                                    continue;
+                                }
+                                other => other.cloned(),
+                            },
                             Value::Ref(_) | Value::Rc(_) => {
                                 give!();
                                 let res = match &self.stack[r!(s)] {
@@ -1731,7 +1744,11 @@ impl<'p> Vm<'p> {
                             _ => None,
                         };
                         match slot {
-                            Some(x) => *x = v,
+                            Some(x) => match (x, v) {
+                                (Value::Float(x), Value::Float(y)) => *x = y,
+                                (Value::Int(x), Value::Int(y)) => *x = y,
+                                (x, v) => *x = v,
+                            },
                             None => with_self!(self.set_field(r!(b), i, v)),
                         }
                     }
