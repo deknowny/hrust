@@ -108,6 +108,7 @@ Statements and expressions
   `unreachable!`, `todo!`, `unimplemented!`, `matches!`. Format strings support
   positional/named/inline-captured arguments, `{:?}`, `{:#?}`, fill/align,
   sign, `#`, `0`, width, precision (incl. `$` and `*` forms), `x X o b e`.
+- `macro_rules!` (§2.1).
 
 Patterns: `_`, bindings (`mut`, `ref`, `ref mut`, `x @ p`), literals (incl.
 negative numbers, chars, strings), ranges `a..=b`, tuples, structs (`..`),
@@ -123,8 +124,34 @@ structs/enums, closure types above. `i128`/`u128` are rejected (H010).
 Not in v0 (rejected by `check`): const generics, default type parameters,
 associated consts in traits, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`,
 formatting a `dyn Trait` value, `unsafe`,
-`static`, async, `macro_rules!`, I/O beyond
+`static`, async, procedural macros, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
+
+### 2.1 `macro_rules!`
+
+Declarative macros as in Rust, expanded by the parser where they are invoked
+(item, statement or expression position; `src/macros.rs`):
+
+- Several rules, tried in order; matchers with literal tokens, groups and the
+  fragments `expr ident ty tt literal block pat pat_param stmt path lifetime
+  vis item`; repetitions `$(...)*`, `$(...)+`, `$(...)?` with an optional
+  separator (`$(...),*`, `$(...);*`); nested repetitions; recursion (rustc's
+  limit of 128 nested expansions); `$crate`. An `expr` fragment stays one
+  expression (`$e * 2` with `1 + 1` is 4).
+- Textual scope: a macro is visible after its definition, in nested blocks and
+  modules (also module files declared after it); a definition inside a block or
+  module ends with it unless the module has `#[macro_use]`. `#[macro_export]`
+  is accepted and ignored (one crate).
+- Hygiene: locals a macro body binds (`let`, `for`, closure parameters, `match`
+  arms) are renamed per expansion, so they do not capture or shadow the
+  caller's names; names passed in as fragments are the caller's.
+- Expansion errors as rustc's (H001: `no rules expected`, `unexpected end of
+  macro invocation`, `recursion limit reached`, invalid fragment specifiers,
+  repetition count mismatches; H002 `cannot find macro`), at rustc's positions.
+- Positions: a panic in expanded code is reported where rustc reports it — at
+  the outermost invocation, unless the expression comes entirely from one
+  fragment. `check` errors inside a macro body are reported at the invocation
+  too (rustc points into the body).
 
 ## 3. Types and semantics
 

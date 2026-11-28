@@ -1,0 +1,13 @@
+// assert! in a macro body: the message is the body's text (hygienic names unmarked).
+macro_rules! check_sorted {
+    ($v:expr) => {
+        let w = $v;
+        assert!(w.len() > 0 && w[0] <= w[w.len() - 1]);
+        assert!(!w.is_empty());
+        assert_eq!(w.len(), 2);
+    };
+}
+fn main() {
+    check_sorted!(vec![1, 2]);
+    check_sorted!(vec![3, 2, 1]);
+}

@@ -19,6 +19,17 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub pos: Pos,
+    /// 0 for source tokens; for tokens written in a `macro_rules!` body, the
+    /// expansion depth (their `pos` is then the outermost invocation)
+    pub gen: u16,
+    /// where the token is written (differs from `pos` inside macro expansions)
+    pub orig: Pos,
+}
+
+impl Token {
+    pub fn new(tok: Tok, pos: Pos) -> Token {
+        Token { tok, pos, gen: 0, orig: pos }
+    }
 }
 
 const PUNCTS: &[&str] = &[
@@ -124,7 +135,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                 s.push(chars[i]);
                 adv!();
             }
-            toks.push(Token { tok: Tok::Str(s), pos });
+            toks.push(Token::new(Tok::Str(s), pos));
             continue;
         }
         if c == 'b' && i + 1 < chars.len() && chars[i + 1] == '\'' {
@@ -138,7 +149,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             if (ch as u32) > 255 {
                 return Err(Diag::new("H001", "non-ASCII byte literal", pos));
             }
-            toks.push(Token { tok: Tok::Byte(ch as u32 as u8), pos });
+            toks.push(Token::new(Tok::Byte(ch as u32 as u8), pos));
             continue;
         }
         if c.is_alphabetic() || c == '_' {
@@ -147,7 +158,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                 s.push(chars[i]);
                 adv!();
             }
-            toks.push(Token { tok: Tok::Ident(s), pos });
+            toks.push(Token::new(Tok::Ident(s), pos));
             continue;
         }
         if c.is_ascii_digit() {
@@ -228,10 +239,10 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             }
             if is_float {
                 let v: f64 = digits.parse().map_err(|_| Diag::new("H001", "malformed float literal", pos))?;
-                toks.push(Token { tok: Tok::Float(v, suffix), pos });
+                toks.push(Token::new(Tok::Float(v, suffix), pos));
             } else {
                 let v = u128::from_str_radix(&digits, radix).map_err(|_| Diag::new("H001", "integer literal is too large", pos))?;
-                toks.push(Token { tok: Tok::Int(v, suffix), pos });
+                toks.push(Token::new(Tok::Int(v, suffix), pos));
             }
             continue;
         }
@@ -259,7 +270,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                 let ch = lex_char_body(&chars, &mut i, &mut line, &mut col, pos)?;
                 s.push(ch);
             }
-            toks.push(Token { tok: Tok::Str(s), pos });
+            toks.push(Token::new(Tok::Str(s), pos));
             continue;
         }
         if c == '\'' {
@@ -269,7 +280,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                 let ch = chars[i];
                 adv!();
                 adv!();
-                toks.push(Token { tok: Tok::Char(ch), pos });
+                toks.push(Token::new(Tok::Char(ch), pos));
                 continue;
             }
             if i + 1 < chars.len() && chars[i + 1] == '\\' {
@@ -279,7 +290,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                     return Err(Diag::new("H001", "unterminated char literal", pos));
                 }
                 adv!();
-                toks.push(Token { tok: Tok::Char(ch), pos });
+                toks.push(Token::new(Tok::Char(ch), pos));
                 continue;
             }
             adv!();
@@ -291,7 +302,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             if s.is_empty() {
                 return Err(Diag::new("H001", "malformed char literal", pos));
             }
-            toks.push(Token { tok: Tok::Lifetime(s), pos });
+            toks.push(Token::new(Tok::Lifetime(s), pos));
             continue;
         }
         let mut matched = None;
@@ -308,12 +319,12 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
                 for _ in 0..p.len() {
                     adv!();
                 }
-                toks.push(Token { tok: Tok::Punct(p), pos });
+                toks.push(Token::new(Tok::Punct(p), pos));
             }
             None => return Err(Diag::new("H001", format!("unexpected character `{}`", c), pos)),
         }
     }
-    toks.push(Token { tok: Tok::Eof, pos: Pos { line, col, file } });
+    toks.push(Token::new(Tok::Eof, Pos { line, col, file }));
     Ok(toks)
 }
 

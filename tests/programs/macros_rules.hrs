@@ -1,0 +1,94 @@
+use std::collections::HashMap;
+
+macro_rules! square {
+    ($x:expr) => {
+        $x * $x
+    };
+}
+
+macro_rules! maximum {
+    ($x:expr) => { $x };
+    ($x:expr, $($rest:expr),+) => {{
+        let a = $x;
+        let b = maximum!($($rest),+);
+        if a > b { a } else { b }
+    }};
+}
+
+macro_rules! hashmap {
+    ($($k:expr => $v:expr),* $(,)?) => {{
+        let mut m = HashMap::new();
+        $(m.insert($k, $v);)*
+        m
+    }};
+}
+
+macro_rules! count {
+    () => { 0usize };
+    ($head:tt $($tail:tt)*) => { 1usize + count!($($tail)*) };
+}
+
+macro_rules! swap_tmp {
+    ($a:ident, $b:ident) => {
+        let tmp = $a;
+        $a = $b;
+        $b = tmp;
+    };
+}
+
+macro_rules! point_struct {
+    ($name:ident { $($field:ident : $t:ty),* }) => {
+        #[derive(Debug, Clone)]
+        struct $name {
+            $($field: $t),*
+        }
+        impl $name {
+            fn sum(&self) -> f64 {
+                0.0 $(+ self.$field as f64)*
+            }
+        }
+    };
+}
+
+point_struct!(P3 { x: i32, y: i32, z: f64 });
+
+macro_rules! my_vec {
+    ($($x:expr);*) => { vec![$($x),*] };
+}
+
+macro_rules! check_kind {
+    ($v:literal) => { "literal" };
+    ($v:ident) => { "ident" };
+    ($v:block) => { "block" };
+    ($($t:tt)*) => { "tokens" };
+}
+
+macro_rules! matches_pat {
+    ($e:expr, $p:pat) => {
+        match $e {
+            $p => true,
+            _ => false,
+        }
+    };
+}
+
+fn main() {
+    println!("{}", square!(2 + 3));
+    println!("{}", maximum!(3, 9, 4, 7));
+    let m = hashmap! { "a" => 1, "b" => 2, };
+    let mut keys: Vec<_> = m.iter().collect();
+    keys.sort();
+    println!("{:?}", keys);
+    println!("{}", count!(a b c d e));
+    let mut x = 1;
+    let mut y = 2;
+    let tmp = 100;
+    swap_tmp!(x, y);
+    println!("{} {} {}", x, y, tmp);
+    let p = P3 { x: 1, y: 2, z: 0.5 };
+    println!("{:?} {}", p, p.sum());
+    let v: Vec<i32> = my_vec!(1; 2; 3);
+    println!("{:?}", v);
+    println!("{} {} {} {}", check_kind!(5), check_kind!(abc), check_kind!({ 1 }), check_kind!(a + b));
+    println!("{} {}", matches_pat!(Some(3), Some(1..=5)), matches_pat!(None::<i32>, Some(_)));
+}

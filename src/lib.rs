@@ -12,6 +12,7 @@ pub mod exhaust;
 pub mod format;
 pub mod iter;
 pub mod lexer;
+pub mod macros;
 pub mod mir;
 pub mod modules;
 pub mod natives;
@@ -109,10 +110,10 @@ pub fn parse_program_at(src: &str, file: &str) -> Result<ast::Program, Diag> {
     parse_program_with(src, file, &read_fs)
 }
 
-/// [`parse_program_at`] reading module files through `read`.
+/// [`parse_program_at`] reading module files through `read`. Module files are
+/// parsed where their `mod name;` is (so `macro_rules!` scope flows into them).
 pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<ast::Program, Diag> {
     let toks = lexer::lex(src)?;
-    let (mut prog, mut next) = parser::parse_program(toks)?;
     let mut files = vec![file.to_string()];
     let mut sources = vec![src.to_string()];
     let dir = if file.is_empty() || file.starts_with('<') {
@@ -120,57 +121,34 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
     } else {
         Some(std::path::Path::new(file).parent().map(|p| p.to_path_buf()).unwrap_or_default())
     };
-    load_modules(&mut prog.items, dir.as_deref(), &mut files, &mut sources, &mut next, read).map_err(|d| attach_file(d, &files))?;
+    let r = {
+        let mut load = |path: &[String], name: &str, pos: diag::Pos| -> Result<Vec<lexer::Token>, Diag> {
+            let d = match &dir {
+                Some(d) => path.iter().fold(d.clone(), |d, m| d.join(m)),
+                None => return Err(Diag::new("H002", format!("file not found for module `{}` (no source path)", name), pos)),
+            };
+            let cands = [d.join(format!("{}.hrs", name)), d.join(name).join("mod.hrs")];
+            let (p, text) = match cands.iter().find_map(|p| read(p).map(|t| (p.clone(), t))) {
+                Some(x) => x,
+                None => {
+                    return Err(Diag::new(
+                        "H002",
+                        format!("file not found for module `{}`: expected `{}` or `{}`", name, cands[0].display(), cands[1].display()),
+                        pos,
+                    ))
+                }
+            };
+            let id = files.len() as u32;
+            files.push(p.to_string_lossy().into_owned());
+            sources.push(text.clone());
+            lexer::lex_file(&text, id)
+        };
+        parser::parse_program_loading(toks, Some(&mut load))
+    };
+    let (mut prog, _) = r.map_err(|d| attach_file(d, &files))?;
     prog.files = files;
     prog.sources = sources;
     Ok(prog)
-}
-
-fn load_modules(
-    items: &mut [ast::Item],
-    dir: Option<&std::path::Path>,
-    files: &mut Vec<String>,
-    sources: &mut Vec<String>,
-    next: &mut ast::NodeId,
-    read: &SourceReader,
-) -> Result<(), Diag> {
-    for it in items.iter_mut() {
-        if let ast::Item::Mod(m) = it {
-            if m.items.is_none() {
-                let d = match dir {
-                    Some(d) => d,
-                    None => return Err(Diag::new("H002", format!("file not found for module `{}` (no source path)", m.name), m.pos)),
-                };
-                let cands = [d.join(format!("{}.hrs", m.name)), d.join(&m.name).join("mod.hrs")];
-                let (path, text) = match cands.iter().find_map(|p| read(p).map(|t| (p.clone(), t))) {
-                    Some(x) => x,
-                    None => {
-                        return Err(Diag::new(
-                            "H002",
-                            format!(
-                                "file not found for module `{}`: expected `{}` or `{}`",
-                                m.name,
-                                cands[0].display(),
-                                cands[1].display()
-                            ),
-                            m.pos,
-                        ))
-                    }
-                };
-                let id = files.len() as u32;
-                files.push(path.to_string_lossy().into_owned());
-                sources.push(text.clone());
-                let toks = lexer::lex_file(&text, id)?;
-                let (inner, vis, n) = parser::parse_items(toks, *next)?;
-                *next = n;
-                m.items = Some(inner);
-                m.vis = vis;
-            }
-            let child = dir.map(|d| d.join(&m.name));
-            load_modules(m.items.as_mut().unwrap(), child.as_deref(), files, sources, next, read)?;
-        }
-    }
-    Ok(())
 }
 
 /// Name the module file of an error located in one.

@@ -1,0 +1,11 @@
+// ERROR H006 9:18
+macro_rules! square {
+    ($x:expr) => {
+        $x * $x
+    };
+}
+fn main() {
+    let ok = square!(3);
+    let s: i32 = square!(true);
+    println!("{} {}", ok, s);
+}

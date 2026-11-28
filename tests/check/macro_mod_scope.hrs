@@ -1,0 +1,14 @@
+// ERROR H002 13:35
+mod inner {
+    macro_rules! hidden {
+        () => {
+            1
+        };
+    }
+    pub fn f() -> i32 {
+        hidden!()
+    }
+}
+fn main() {
+    println!("{} {}", inner::f(), hidden!());
+}

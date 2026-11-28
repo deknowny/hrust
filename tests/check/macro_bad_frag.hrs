@@ -1,0 +1,9 @@
+// ERROR H001 3:6
+macro_rules! m {
+    ($x:expression) => {
+        $x
+    };
+}
+fn main() {
+    println!("{}", m!(1));
+}

@@ -1,0 +1,17 @@
+// rustc: E0502 15
+macro_rules! show {
+    ($e:expr) => {
+        println!("{}", $e)
+    };
+}
+macro_rules! push {
+    ($v:expr, $x:expr) => {
+        $v.push($x)
+    };
+}
+fn main() {
+    let mut v = vec![1];
+    let r = &mut v;
+    show!(v.len());
+    push!(r, 2);
+}

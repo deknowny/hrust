@@ -1,0 +1,11 @@
+// assert! of an expr fragment: the message is the caller's text.
+macro_rules! ensure {
+    ($c:expr) => {
+        assert!($c)
+    };
+}
+fn main() {
+    let x = 2;
+    ensure!(x + 1 == 3);
+    ensure!(x * (x + 1) == 7);
+}

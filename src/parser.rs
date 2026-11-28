@@ -3,16 +3,71 @@
 use crate::ast::*;
 use crate::diag::{Diag, Pos};
 use crate::lexer::{Tok, Token};
+use crate::macros::{group_end, Frag, MacroDef, RECURSION_LIMIT};
+use std::rc::Rc;
 
-pub struct Parser {
+/// Loads the tokens of module file `name` declared (`mod name;`) in the module
+/// at `path` (names from the crate root).
+pub type ModLoader<'a> = dyn FnMut(&[String], &str, Pos) -> PResult<Vec<Token>> + 'a;
+
+pub struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     next_id: NodeId,
     no_struct: bool,
     hoisted: Vec<Item>,
+    /// `macro_rules!` in textual scope (later definitions shadow earlier ones)
+    macros: Vec<Rc<MacroDef>>,
+    /// set by `#[macro_use]` in the last outer attributes
+    macro_use: bool,
+    /// expansions so far (fresh names for hygiene)
+    fresh: u32,
+    load: Option<&'a mut ModLoader<'a>>,
+    mod_path: Vec<String>,
+}
+
+/// Where a macro invocation is expanded.
+#[derive(Clone, Copy, PartialEq)]
+enum Ctx {
+    Item,
+    Stmt,
+    Expr,
 }
 
 type PResult<T> = Result<T, Diag>;
+
+/// std macros outside the subset (other unknown names: "cannot find macro").
+const STD_MACROS: &[&str] = &[
+    "dbg",
+    "stringify",
+    "concat",
+    "include",
+    "include_str",
+    "include_bytes",
+    "env",
+    "option_env",
+    "cfg",
+    "line",
+    "column",
+    "file",
+    "module_path",
+    "compile_error",
+    "format_args",
+    "thread_local",
+    "debug_assert_matches",
+    "assert_matches",
+    "concat_idents",
+    "trace_macros",
+    "log_syntax",
+    "select",
+    "join",
+    "try",
+    "pin",
+    "ready",
+    "matches_any",
+    "const_format_args",
+    "is_x86_feature_detected",
+];
 
 const KEYWORDS: &[&str] = &[
     "as", "break", "const", "continue", "crate", "else", "enum", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
@@ -21,33 +76,23 @@ const KEYWORDS: &[&str] = &[
 ];
 
 pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
-    let mut p = Parser { toks, i: 0, next_id: 0, no_struct: false, hoisted: vec![] };
-    let mut items = Vec::new();
-    while !p.at_eof() {
-        p.skip_attrs_inner()?;
-        if p.at_eof() {
-            break;
-        }
-        items.push(p.item()?);
-    }
+    parse_program_loading(toks, None)
+}
+
+/// Parse the main file; `mod name;` files are read through `load` as they are
+/// met, so `macro_rules!` scope flows into them (and out with `#[macro_use]`).
+pub fn parse_program_loading<'a>(toks: Vec<Token>, load: Option<&'a mut ModLoader<'a>>) -> PResult<(Program, NodeId)> {
+    let mut p = Parser::new(toks, 0);
+    p.load = load;
+    let (mut items, _) = p.items_body(false)?;
     items.append(&mut p.hoisted);
     Ok((Program { items, files: vec![], sources: vec![] }, p.next_id))
 }
 
 /// Parse the items of a module file; node ids continue from `first_id`.
 pub fn parse_items(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Vec<bool>, NodeId)> {
-    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false, hoisted: vec![] };
-    let mut items = Vec::new();
-    let mut vis = Vec::new();
-    while !p.at_eof() {
-        p.skip_attrs_inner()?;
-        if p.at_eof() {
-            break;
-        }
-        let (it, v) = p.item_vis()?;
-        items.push(it);
-        vis.push(v);
-    }
+    let mut p = Parser::new(toks, first_id);
+    let (mut items, mut vis) = p.items_body(false)?;
     for h in p.hoisted.drain(..) {
         items.push(h);
         vis.push(false);
@@ -57,7 +102,7 @@ pub fn parse_items(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Ve
 
 /// Parse REPL input: either items or statements. Returns (items, stmts-as-block).
 pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Option<Block>, NodeId)> {
-    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false, hoisted: vec![] };
+    let mut p = Parser::new(toks, first_id);
     if p.looks_like_item() {
         let mut items = Vec::new();
         while !p.at_eof() {
@@ -70,7 +115,83 @@ pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Opt
     Ok((vec![], Some(Block { stmts, tail, pos }), p.next_id))
 }
 
-impl Parser {
+/// Tokens of `ts` a fragment of kind `f` takes from the start, if it matches.
+fn parse_frag(macros: &[Rc<MacroDef>], f: Frag, ts: &[Token]) -> Option<usize> {
+    let first = &ts.first()?.tok;
+    let lit = |t: &Tok| matches!(t, Tok::Int(..) | Tok::Float(..) | Tok::Str(_) | Tok::Char(_) | Tok::Byte(_));
+    match f {
+        Frag::Tt => match first {
+            Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("{") => group_end(ts, 0).map(|e| e + 1),
+            Tok::Punct(")") | Tok::Punct("]") | Tok::Punct("}") | Tok::Eof => None,
+            _ => Some(1),
+        },
+        Frag::Ident => matches!(first, Tok::Ident(n) if n != "_").then_some(1),
+        Frag::Lifetime => matches!(first, Tok::Lifetime(_)).then_some(1),
+        Frag::Literal => match first {
+            Tok::Punct("-") if matches!(ts.get(1).map(|t| &t.tok), Some(Tok::Int(..) | Tok::Float(..))) => Some(2),
+            Tok::Ident(n) if n == "true" || n == "false" => Some(1),
+            t if lit(t) => Some(1),
+            _ => None,
+        },
+        Frag::Vis => match first {
+            Tok::Ident(n) if n == "pub" => match ts.get(1).map(|t| &t.tok) {
+                Some(Tok::Punct("(")) => group_end(ts, 1).map(|e| e + 1),
+                _ => Some(1),
+            },
+            _ => Some(0),
+        },
+        _ => {
+            if f == Frag::Block && *first != Tok::Punct("{") {
+                return None;
+            }
+            let mut toks = ts.to_vec();
+            let last = ts.last().unwrap();
+            toks.push(Token { tok: Tok::Eof, pos: last.pos, gen: last.gen, orig: last.orig });
+            let n = toks.len();
+            let mut p = Parser::new(toks, 0);
+            p.macros = macros.to_vec();
+            let ok = match f {
+                Frag::Expr => p.expr().is_ok(),
+                Frag::Ty => p.ty().is_ok(),
+                Frag::Pat => p.pattern().is_ok(),
+                Frag::PatParam => p.pattern_no_alt().is_ok(),
+                Frag::Path => p.path(false).is_ok(),
+                Frag::Block => p.block().is_ok(),
+                Frag::Item => p.item().is_ok(),
+                Frag::Stmt => {
+                    if p.is_kw("let") {
+                        p.bump();
+                        p.pattern().is_ok() && (!p.eat_punct(":") || p.ty().is_ok()) && (!p.eat_punct("=") || p.expr().is_ok())
+                    } else if p.looks_like_item() {
+                        p.item().is_ok()
+                    } else {
+                        p.expr().is_ok()
+                    }
+                }
+                _ => false,
+            };
+            // tokens left in `p` were not taken (expansions inside only grow the taken part)
+            ok.then(|| n - (p.toks.len() - p.i))
+        }
+    }
+}
+
+impl<'a> Parser<'a> {
+    fn new(toks: Vec<Token>, first_id: NodeId) -> Parser<'a> {
+        Parser {
+            toks,
+            i: 0,
+            next_id: first_id,
+            no_struct: false,
+            hoisted: vec![],
+            macros: vec![],
+            macro_use: false,
+            fresh: 0,
+            load: None,
+            mod_path: vec![],
+        }
+    }
+
     fn id(&mut self) -> NodeId {
         self.next_id += 1;
         self.next_id
@@ -124,7 +245,8 @@ impl Parser {
         }
     }
     fn err<T>(&self, msg: impl Into<String>) -> PResult<T> {
-        Err(Diag::new("H001", msg, self.pos()))
+        // where the token is written (inside a macro body: the body)
+        Err(Diag::new("H001", msg, self.toks[self.i].orig))
     }
     fn describe(&self) -> String {
         match self.peek() {
@@ -161,15 +283,15 @@ impl Parser {
                 Ok(())
             }
             Tok::Punct(">>") => {
-                self.toks[self.i] = Token { tok: Tok::Punct(">"), pos: Pos { col: pos.col + 1, ..pos } };
+                self.toks[self.i] = Token { tok: Tok::Punct(">"), pos: Pos { col: pos.col + 1, ..pos }, ..self.toks[self.i].clone() };
                 Ok(())
             }
             Tok::Punct(">=") => {
-                self.toks[self.i] = Token { tok: Tok::Punct("="), pos: Pos { col: pos.col + 1, ..pos } };
+                self.toks[self.i] = Token { tok: Tok::Punct("="), pos: Pos { col: pos.col + 1, ..pos }, ..self.toks[self.i].clone() };
                 Ok(())
             }
             Tok::Punct(">>=") => {
-                self.toks[self.i] = Token { tok: Tok::Punct(">="), pos: Pos { col: pos.col + 1, ..pos } };
+                self.toks[self.i] = Token { tok: Tok::Punct(">="), pos: Pos { col: pos.col + 1, ..pos }, ..self.toks[self.i].clone() };
                 Ok(())
             }
             _ => self.err(format!("expected `>`, found {}", self.describe())),
@@ -257,7 +379,13 @@ impl Parser {
                 }
                 self.expect_punct(")")?;
                 self.expect_punct("]")?;
-            } else if matches!(name.as_str(), "allow" | "warn" | "deny" | "inline" | "must_use" | "rustfmt" | "doc" | "cfg_attr") {
+            } else if name == "macro_use" {
+                self.macro_use = true;
+                self.expect_punct("]")?;
+            } else if matches!(
+                name.as_str(),
+                "allow" | "warn" | "deny" | "inline" | "must_use" | "rustfmt" | "doc" | "cfg_attr" | "macro_export"
+            ) {
                 while !self.is_punct("]") {
                     if self.at_eof() {
                         return self.err("unclosed attribute");
@@ -280,6 +408,156 @@ impl Parser {
         Ok(self.item_vis()?.0)
     }
 
+    /// Items up to `}` (with `braces`) or the end of input; macro definitions
+    /// and item-position invocations are handled here.
+    fn items_body(&mut self, braces: bool) -> PResult<(Vec<Item>, Vec<bool>)> {
+        let mut items = Vec::new();
+        let mut vis = Vec::new();
+        loop {
+            self.skip_attrs_inner()?;
+            if braces && self.is_punct("}") {
+                break;
+            }
+            if self.at_eof() {
+                if braces {
+                    return self.err("unclosed module");
+                }
+                break;
+            }
+            if self.macro_here(Ctx::Item)? {
+                continue;
+            }
+            let (it, v) = self.item_vis()?;
+            items.push(it);
+            vis.push(v);
+        }
+        Ok((items, vis))
+    }
+
+    // ---------------------------------------------------------------- macro_rules!
+
+    fn find_macro(&self, name: &str) -> Option<Rc<MacroDef>> {
+        self.macros.iter().rev().find(|m| m.name == name).cloned()
+    }
+
+    /// Index after the outer attributes `#[..]` starting at the current token.
+    fn after_attrs(&self) -> usize {
+        let mut k = self.i;
+        while matches!(self.toks[k].tok, Tok::Punct("#")) && matches!(self.toks.get(k + 1).map(|t| &t.tok), Some(Tok::Punct("["))) {
+            match group_end(&self.toks, k + 1) {
+                Some(e) => k = e + 1,
+                None => break,
+            }
+        }
+        k
+    }
+
+    /// A `macro_rules!` definition or an invocation of a user macro in item or
+    /// statement position: define / expand it and return true.
+    fn macro_here(&mut self, ctx: Ctx) -> PResult<bool> {
+        let k = self.after_attrs();
+        if !matches!(self.toks.get(k + 1).map(|t| &t.tok), Some(Tok::Punct("!"))) {
+            return Ok(false);
+        }
+        let name = match &self.toks[k].tok {
+            Tok::Ident(n) => n.clone(),
+            _ => return Ok(false),
+        };
+        if name == "macro_rules" {
+            if k > self.i {
+                self.attrs()?;
+            }
+            self.define_macro()?;
+            return Ok(true);
+        }
+        if self.find_macro(&name).is_none() {
+            return Ok(false);
+        }
+        if ctx == Ctx::Stmt {
+            // `m!(..)` followed by an operator is an expression statement
+            let open = &self.toks[k + 2].tok;
+            if *open != Tok::Punct("{") {
+                let after = group_end(&self.toks, k + 2).map(|e| e + 1).unwrap_or(k + 2);
+                if !matches!(self.toks.get(after).map(|t| &t.tok), Some(Tok::Punct(";")) | Some(Tok::Punct("}")) | Some(Tok::Eof)) {
+                    return Ok(false);
+                }
+            }
+        }
+        if k > self.i {
+            self.attrs()?;
+        }
+        self.expand_at(ctx)?;
+        Ok(true)
+    }
+
+    fn define_macro(&mut self) -> PResult<()> {
+        self.bump(); // macro_rules
+        self.bump(); // !
+        let (name, _) = self.ident()?;
+        let open = self.i;
+        let close = match (&self.toks[open].tok, group_end(&self.toks, open)) {
+            (Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("{"), Some(e)) => e,
+            _ => return self.err("expected `{` after the macro name"),
+        };
+        let braces = self.toks[open].tok == Tok::Punct("{");
+        let body: Vec<Token> = self.toks[open + 1..close].to_vec();
+        let end = self.toks[close].clone();
+        self.i = close + 1;
+        if !braces {
+            self.expect_punct(";")?;
+        }
+        let def = MacroDef::parse(name, &body, &end)?;
+        self.macros.push(Rc::new(def));
+        Ok(())
+    }
+
+    /// Expand the user macro invoked at the current token, splicing the result
+    /// into the token stream (wrapped in parentheses in expression position).
+    fn expand_at(&mut self, ctx: Ctx) -> PResult<()> {
+        let start = self.i;
+        let name_tok = self.toks[start].clone();
+        let name = match &name_tok.tok {
+            Tok::Ident(n) => n.clone(),
+            _ => return self.err("expected a macro name"),
+        };
+        let def = self.find_macro(&name).unwrap();
+        if name_tok.gen >= RECURSION_LIMIT {
+            return Err(Diag::new("H001", format!("recursion limit reached while expanding `{}!`", name), name_tok.orig));
+        }
+        let open = start + 2;
+        let close = match (&self.toks[open].tok, group_end(&self.toks, open)) {
+            (Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("{"), Some(e)) => e,
+            _ => {
+                self.i = open;
+                return self.err("expected one of `(`, `[`, or `{` after the macro name");
+            }
+        };
+        let args: Vec<Token> = self.toks[open + 1..close].to_vec();
+        let close_tok = self.toks[close].clone();
+        self.fresh += 1;
+        let fresh = self.fresh;
+        let macros = self.macros.clone();
+        let mut parse = |f: Frag, ts: &[Token]| parse_frag(&macros, f, ts);
+        let mut exp = def.expand(&args, &close_tok, name_tok.pos, name_tok.gen, fresh, &mut parse)?;
+        let mut end = close + 1;
+        match ctx {
+            Ctx::Item => {
+                if self.toks[open].tok != Tok::Punct("{") && self.toks[end].tok == Tok::Punct(";") {
+                    end += 1;
+                }
+            }
+            Ctx::Stmt => {}
+            Ctx::Expr => {
+                let g = name_tok.gen + 1;
+                exp.insert(0, Token { tok: Tok::Punct("("), pos: name_tok.pos, gen: g, orig: name_tok.orig });
+                exp.push(Token { tok: Tok::Punct(")"), pos: name_tok.pos, gen: g, orig: close_tok.orig });
+            }
+        }
+        self.toks.splice(start..end, exp);
+        self.i = start;
+        Ok(())
+    }
+
     /// An item and whether it is `pub` (any `pub(..)` counts as visible in the crate).
     fn item_vis(&mut self) -> PResult<(Item, bool)> {
         let derives = self.attrs()?;
@@ -290,25 +568,37 @@ impl Parser {
         }
         let pos = self.pos();
         if self.is_kw("mod") {
+            let macro_use = std::mem::take(&mut self.macro_use);
             self.bump();
             let (name, npos) = self.ident()?;
-            if self.eat_punct(";") {
+            let file_mod = self.is_punct(";");
+            if file_mod && self.load.is_none() {
+                self.bump();
                 return Ok((Item::Mod(ModDecl { name, pos: npos, items: None, vis: vec![], file: pos.file }), is_pub));
             }
-            self.expect_punct("{")?;
+            let scope = self.macros.len();
             let saved = std::mem::take(&mut self.hoisted);
-            let mut items = Vec::new();
-            let mut vis = Vec::new();
-            self.skip_attrs_inner()?;
-            while !self.is_punct("}") {
-                if self.at_eof() {
-                    return self.err("unclosed module");
-                }
-                let (it, v) = self.item_vis()?;
-                items.push(it);
-                vis.push(v);
+            self.mod_path.push(name.clone());
+            let (mut items, mut vis) = if file_mod {
+                self.bump();
+                let load = self.load.as_mut().unwrap();
+                let toks = load(&self.mod_path[..self.mod_path.len() - 1], &name, npos)?;
+                let outer = (std::mem::replace(&mut self.toks, toks), self.i);
+                self.i = 0;
+                let r = self.items_body(false);
+                self.toks = outer.0;
+                self.i = outer.1;
+                r?
+            } else {
+                self.expect_punct("{")?;
+                let r = self.items_body(true)?;
+                self.expect_punct("}")?;
+                r
+            };
+            self.mod_path.pop();
+            if !macro_use {
+                self.macros.truncate(scope);
             }
-            self.expect_punct("}")?;
             for h in std::mem::replace(&mut self.hoisted, saved) {
                 items.push(h);
                 vis.push(false);
@@ -629,6 +919,9 @@ impl Parser {
         let mut consts = Vec::new();
         let mut assoc_types = Vec::new();
         while !self.is_punct("}") {
+            if self.macro_here(Ctx::Item)? {
+                continue;
+            }
             self.attrs()?;
             self.eat_kw("pub");
             if self.is_punct("(") {
@@ -736,7 +1029,7 @@ impl Parser {
         }
         if self.is_punct("&&") {
             // split
-            self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { col: pos.col + 1, ..pos } };
+            self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { col: pos.col + 1, ..pos }, ..self.toks[self.i].clone() };
             let inner = self.ty()?;
             return Ok(TypeExpr::Ref(false, Box::new(inner), pos, None));
         }
@@ -909,6 +1202,13 @@ impl Parser {
     }
 
     fn block_body(&mut self, top: bool) -> PResult<(Vec<Stmt>, Option<Box<Expr>>)> {
+        let scope = self.macros.len();
+        let r = self.block_body_inner(top);
+        self.macros.truncate(scope);
+        r
+    }
+
+    fn block_body_inner(&mut self, top: bool) -> PResult<(Vec<Stmt>, Option<Box<Expr>>)> {
         let mut stmts = Vec::new();
         let mut tail = None;
         loop {
@@ -919,6 +1219,9 @@ impl Parser {
                 break;
             }
             if self.eat_punct(";") {
+                continue;
+            }
+            if self.macro_here(Ctx::Stmt)? {
                 continue;
             }
             if self.looks_like_item() && !(self.is_kw("use")) {
@@ -1155,9 +1458,9 @@ impl Parser {
             if prec < min {
                 break;
             }
-            self.bump();
+            let op_tok = self.bump();
             let rhs = self.bin_expr(prec + 1)?;
-            let pos = lhs.pos;
+            let pos = self.site(lhs.pos, &op_tok);
             lhs = self.mk(pos, ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)));
             if prec == 3 && self.bin_prec().map(|x| x.1) == Some(3) {
                 return self.err("comparison operators cannot be chained");
@@ -1207,19 +1510,32 @@ impl Parser {
         self.postfix(e)
     }
 
+    /// Position of an expression built from `lhs` and the operator `op`: an
+    /// operator written in a macro body puts it at the invocation, as rustc
+    /// reports panics of expressions that mix body and argument tokens.
+    fn site(&self, lhs: Pos, op: &Token) -> Pos {
+        if op.gen > 0 {
+            op.pos
+        } else {
+            lhs
+        }
+    }
+
     fn postfix(&mut self, mut e: Expr) -> PResult<Expr> {
         loop {
+            let op_tok = self.toks[self.i].clone();
+            let base = self.site(e.pos, &op_tok);
             if self.is_punct("?") {
                 let pos = self.bump().pos;
                 let _ = pos;
-                let p = e.pos;
+                let p = base;
                 e = self.mk(p, ExprKind::Try(Box::new(e)));
             } else if self.is_punct(".") {
                 self.bump();
                 match self.peek().clone() {
                     Tok::Int(n, None) => {
                         self.bump();
-                        let p = e.pos;
+                        let p = base;
                         e = self.mk(p, ExprKind::TupleField(Box::new(e), n as usize));
                     }
                     Tok::Float(_, None) => {
@@ -1242,10 +1558,10 @@ impl Parser {
                         }
                         if self.is_punct("(") {
                             let args = self.call_args()?;
-                            let p = e.pos;
+                            let p = base;
                             e = self.mk(p, ExprKind::MethodCall { recv: Box::new(e), name, name_pos, generics, args });
                         } else {
-                            let p = e.pos;
+                            let p = base;
                             e = self.mk(p, ExprKind::Field(Box::new(e), name));
                         }
                     }
@@ -1253,13 +1569,13 @@ impl Parser {
                 }
             } else if self.is_punct("(") {
                 let args = self.call_args()?;
-                let p = e.pos;
+                let p = base;
                 e = self.mk(p, ExprKind::Call(Box::new(e), args));
             } else if self.is_punct("[") {
                 let bpos = self.bump().pos;
                 let idx = self.expr_ns(false)?;
                 self.expect_punct("]")?;
-                let p = e.pos;
+                let p = base;
                 e = self.mk(p, ExprKind::Index(Box::new(e), Box::new(idx), bpos));
             } else {
                 break;
@@ -1445,8 +1761,14 @@ impl Parser {
                     if KEYWORDS.contains(&k.as_str()) && k != "self" && k != "Self" && k != "crate" && k != "super" {
                         return self.err(format!("expected expression, found keyword `{}`", k));
                     }
+                    let start = self.i;
                     let path = self.path(true)?;
                     if self.is_punct("!") && path.segs.len() == 1 && !self.is_punct_at(1, "=") {
+                        if self.find_macro(&path.segs[0].name).is_some() && self.i == start + 1 {
+                            self.i = start;
+                            self.expand_at(Ctx::Expr)?;
+                            return self.primary();
+                        }
                         self.bump();
                         return self.macro_call(path.segs[0].name.clone(), pos);
                     }
@@ -1624,7 +1946,8 @@ impl Parser {
                 self.eat_punct(",");
                 Ok(MacroCall::Matches(Box::new(e), p, g))
             }
-            _ => Err(Diag::new("H010", format!("macro `{}!` is not supported in v0", name), pos)),
+            _ if STD_MACROS.contains(&name) => Err(Diag::new("H010", format!("macro `{}!` is not supported in v0", name), pos)),
+            _ => Err(Diag::new("H002", format!("cannot find macro `{}` in this scope", name), pos)),
         }
     }
 
@@ -1632,15 +1955,32 @@ impl Parser {
     fn tokens_text(&self, a: usize, b: usize) -> String {
         let mut s = String::new();
         let mut prev: Option<&Token> = None;
-        for t in &self.toks[a..b] {
+        // parentheses a macro put around an `expr` fragment are not in the text
+        let mut skip = vec![false; b - a];
+        for k in a..b {
+            let t = &self.toks[k];
+            if t.gen > 0 && t.tok == Tok::Punct("(") {
+                if let Some(e) = group_end(&self.toks, k) {
+                    if e < b && self.toks[e].gen == t.gen && self.toks[e].orig == t.orig {
+                        skip[k - a] = true;
+                        skip[e - a] = true;
+                    }
+                }
+            }
+        }
+        for (k, t) in self.toks[a..b].iter().enumerate() {
+            if skip[k] {
+                continue;
+            }
+            // where the tokens are written (a macro body's own text)
             if let Some(p) = prev {
-                let p_end_same_line = p.pos.line == t.pos.line;
+                let p_end_same_line = p.orig.line == t.orig.line && p.orig.file == t.orig.file;
                 let p_len = tok_len(&p.tok);
-                if !p_end_same_line || p.pos.col + p_len < t.pos.col {
+                if !p_end_same_line || p.orig.col + p_len < t.orig.col {
                     s.push(' ');
                 }
             }
-            s.push_str(&tok_text(&t.tok));
+            s.push_str(&crate::macros::strip_marks(&tok_text(&t.tok)));
             prev = Some(t);
         }
         s
@@ -2129,7 +2469,7 @@ fn tok_text(t: &Tok) -> String {
 }
 
 fn tok_len(t: &Tok) -> u32 {
-    tok_text(t).chars().count() as u32
+    crate::macros::strip_marks(&tok_text(t)).chars().count() as u32
 }
 
 /// Replace `impl Trait` in a parameter type with a fresh generic parameter.

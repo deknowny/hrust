@@ -1,0 +1,10 @@
+// ERROR H001 8:24
+macro_rules! pair {
+    ($a:expr, $b:expr) => {
+        ($a, $b)
+    };
+}
+fn main() {
+    let p = pair!(1, 2 3);
+    println!("{:?}", p);
+}
