@@ -278,7 +278,10 @@ which operands' borrows may flow into the result. The borrow checker
   E0503); assignment or move while borrowed (H022, E0506 / E0505).
   Method receivers taken by `&mut` are borrowed after the arguments are
   evaluated (two-phase borrows: `v.push(v.len())`); a `&mut` receiver that is
-  already a reference is reborrowed.
+  already a reference is reborrowed. Arguments of `format!`-family macros and
+  `assert_eq!` / `assert_ne!` are borrowed (`&arg`) where they are evaluated,
+  as `format_args!` does: a later argument that moves, assigns or mutably
+  borrows the same place conflicts (`println!("{} {}", s, take(s))` is H022).
 - **Outlives.** A loan on a local still live when the local's storage ends
   (H023, E0597; E0716 for temporaries, which end with their statement unless a
   `let x = &temp` extends them to the block); returning a loan on a local

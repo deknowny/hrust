@@ -1,0 +1,7 @@
+// rustc: E0505 6
+struct P { name: String }
+fn take(s: String) -> String { s }
+fn main() {
+    let p = P { name: String::from("x") };
+    println!("{} {}", p.name, take(p.name));
+}

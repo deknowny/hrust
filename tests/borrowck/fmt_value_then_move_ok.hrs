@@ -1,0 +1,10 @@
+// rustc: ok
+fn take(v: Vec<i32>) -> usize {
+    v.len()
+}
+fn main() {
+    let v = vec![1];
+    assert_eq!(v.len(), take(v));
+    let w = vec![2];
+    println!("{} {}", w.len(), take(w));
+}

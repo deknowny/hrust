@@ -1,0 +1,6 @@
+// rustc: E0505 5
+fn take(v: Vec<i32>) -> usize { v.len() }
+fn main() {
+    let v = vec![1];
+    assert_eq!(v, vec![take(v) as i32]);
+}

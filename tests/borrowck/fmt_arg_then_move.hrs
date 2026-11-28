@@ -1,0 +1,6 @@
+// rustc: E0505 5
+fn take(s: String) -> String { s }
+fn main() {
+    let s = String::from("x");
+    println!("{} {}", s, take(s));
+}
