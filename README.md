@@ -72,8 +72,8 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 | mode | flag | fuel / memory | checks | I/O | goal |
 |---|---|---|---|---|---|
 | sandbox (default) | — | fuel and memory limits (`--fuel`, `--mem-limit`) | all VM checks, deterministic | none; capabilities only when granted by flag or config | run untrusted code: bounded, reproducible |
-| trusted | `--trusted` | no fuel accounting, no memory limit | Rust's panics stay (overflow, bounds, unwrap); VM checks proven when the bytecode is loaded are skipped | fs, net, env, time, threads available | your own scripts, 1.5–2× faster than sandbox |
-| native | `hrust build` | none | rustc's | full std | the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+| trusted | `--trusted` | no fuel accounting, no memory limit | Rust's panics stay (overflow, bounds, unwrap); VM checks proven when the bytecode is loaded are skipped | fs, net, env, time, threads available | your own scripts: about 10–20% faster than sandbox, plus I/O |
+| native | `hrust build` | none | rustc's | full std | Rust speed: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
 
 ## Sandbox
 
@@ -115,7 +115,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Modes
 
 - [x] sandbox (default): fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
-- [ ] trusted (`--trusted`): no fuel/memory accounting, load-time verified bytecode, I/O and threads enabled; 1.5–2× faster than sandbox
+- [ ] trusted (`--trusted`): no fuel/memory accounting, load-time verified bytecode, I/O and threads enabled (`#![forbid(unsafe_code)]` holds in every mode)
 - [ ] native (`hrust build`): generated crate (`main.rs` + pure-Rust stubs of the batteries) → rustc → native binary; `--eject` writes the crate only; differential test "run == build" on all tests/programs (after traits and generics)
 
 ### Performance
