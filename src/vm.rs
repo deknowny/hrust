@@ -199,6 +199,40 @@ pub fn int_wrap(op: IntOp, t: IntTy, a: i64, b: i64) -> i64 {
     }
 }
 
+/// Inline fast path for the most common integer operations; None means
+/// "take the general path" (other ops/types, or overflow → panic there).
+#[inline(always)]
+fn int_fast(op: IntOp, t: IntTy, a: i64, b: i64) -> Option<i64> {
+    match t {
+        IntTy::I64 | IntTy::Isize => match op {
+            IntOp::Add => a.checked_add(b),
+            IntOp::Sub => a.checked_sub(b),
+            IntOp::Mul => a.checked_mul(b),
+            _ => None,
+        },
+        IntTy::U64 | IntTy::Usize => {
+            let (x, y) = (a as u64, b as u64);
+            match op {
+                IntOp::Add => x.checked_add(y).map(|v| v as i64),
+                IntOp::Sub => x.checked_sub(y).map(|v| v as i64),
+                IntOp::Mul => x.checked_mul(y).map(|v| v as i64),
+                IntOp::Rem if y != 0 => Some((x % y) as i64),
+                _ => None,
+            }
+        }
+        IntTy::I32 => {
+            let (x, y) = (a as i32, b as i32);
+            match op {
+                IntOp::Add => x.checked_add(y).map(|v| v as i64),
+                IntOp::Sub => x.checked_sub(y).map(|v| v as i64),
+                IntOp::Mul => x.checked_mul(y).map(|v| v as i64),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Compare canonical integer representations of type `t`.
 #[inline(always)]
 fn cmp_int(t: IntTy, x: i64, y: i64) -> std::cmp::Ordering {
@@ -703,9 +737,9 @@ impl<'p> Vm<'p> {
                 }};
             }
             loop {
-                let op = code[pc];
                 pc += 1;
-                match op {
+                // match on the instruction in place: binds only the fields, no copy of the whole op
+                match code[pc - 1] {
                     Op::Fuel(n) => {
                         match self.fuel.checked_sub(n as u64) {
                             Some(f) => self.fuel = f,
@@ -734,12 +768,18 @@ impl<'p> Vm<'p> {
                     Op::IBin(o, t, d, a, b) => {
                         let x = int!(r!(a));
                         let y = int!(r!(b));
-                        let v = tr!(int_bin(o, t, x, y));
+                        let v = match int_fast(o, t, x, y) {
+                            Some(v) => v,
+                            None => tr!(int_bin(o, t, x, y)),
+                        };
                         put!(r!(d), Int, v);
                     }
                     Op::IBinK(o, t, d, a, k) => {
                         let x = int!(r!(a));
-                        let v = tr!(int_bin(o, t, x, k as i64));
+                        let v = match int_fast(o, t, x, k as i64) {
+                            Some(v) => v,
+                            None => tr!(int_bin(o, t, x, k as i64)),
+                        };
                         put!(r!(d), Int, v);
                     }
                     Op::IBinW(o, t, d, a, b) => {
@@ -910,9 +950,9 @@ impl<'p> Vm<'p> {
                             None => pc = target as usize,
                         }
                     }
-                    other => {
+                    _ => {
                         self.frames[fi].pc = pc;
-                        with_self!(self.exec_cold(other, base));
+                        with_self!(self.exec_cold(code[pc - 1], base));
                     }
                 }
             }
