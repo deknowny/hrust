@@ -1,0 +1,5 @@
+// rustc: E0506 4
+fn main() {
+    let mut x = 1;
+    println!("{} {}", x, { x = 5; x });
+}

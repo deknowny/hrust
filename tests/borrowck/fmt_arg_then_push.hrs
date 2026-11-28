@@ -1,0 +1,5 @@
+// rustc: E0502 4
+fn main() {
+    let mut s = String::from("x");
+    println!("{} {}", s, { s.push('a'); 1 });
+}

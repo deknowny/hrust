@@ -585,6 +585,21 @@ impl<'a> Builder<'a> {
         Place::local(t)
     }
 
+    /// An argument of `format_args!` / `assert_eq!`: both take `&arg` where the
+    /// argument is evaluated, so a later argument that moves, assigns or
+    /// mutably borrows the same place conflicts with that borrow (E0505,
+    /// E0506, E0502), as in rustc.
+    fn borrowed_arg(&mut self, e: &Expr) -> Use {
+        if !self.ck.t.coerce.contains_key(&e.id) {
+            if let Some(place) = self.place_expr(e) {
+                let r = self.temp(Ty::Ref(false, Box::new(self.ty(e.id))));
+                self.assign(&Place::local(r), Rvalue::Ref { mutable: false, place, pos: e.pos }, e.pos);
+                return Use { op: Operand::Move(Place::local(r)), pos: e.pos };
+            }
+        }
+        self.operand(e, true)
+    }
+
     fn use_of(&self, p: Place, e: &Expr, read: bool) -> Use {
         let copy = read || self.is_copy(&self.ty(e.id));
         Use { op: if copy { Operand::Copy(p) } else { Operand::Move(p) }, pos: e.pos }
@@ -1090,7 +1105,7 @@ impl<'a> Builder<'a> {
         let pos = e.pos;
         let fmt_ops = |b: &mut Self, f: &Option<FormatArgs>| -> Vec<Use> {
             match f {
-                Some(f) => f.args.iter().map(|a| b.operand(a, true)).collect(),
+                Some(f) => f.args.iter().map(|a| b.borrowed_arg(a)).collect(),
                 None => vec![],
             }
         };
@@ -1136,7 +1151,7 @@ impl<'a> Builder<'a> {
                 self.konst(dst, pos);
             }
             MacroCall::AssertCmp { left, right, fmt, .. } => {
-                let mut ops = vec![self.operand(left, true), self.operand(right, true)];
+                let mut ops = vec![self.borrowed_arg(left), self.borrowed_arg(right)];
                 ops.extend(fmt_ops(self, fmt));
                 self.op(dst, ops, false, pos);
             }

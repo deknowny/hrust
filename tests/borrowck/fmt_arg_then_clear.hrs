@@ -1,0 +1,6 @@
+// rustc: E0502 4
+fn main() {
+    let mut v = vec![1];
+    let x = format!("{:?} {}", v, { v.clear(); 0 });
+    println!("{}", x);
+}
