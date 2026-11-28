@@ -1,0 +1,8 @@
+// ERROR H003 7:25
+fn take(v: &Vec<i32>) -> usize {
+    v.len()
+}
+fn main() {
+    let v = vec![1];
+    println!("{}", take(v));
+}

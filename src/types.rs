@@ -1,7 +1,9 @@
 //! Static types of the hrust subset.
 //!
 //! References are kept in the types only as annotations (`Ty::Ref`); the unifier
-//! looks through them (see spec §1: `check` is lenient about reference levels).
+//! looks through them when comparing; inferred types keep their reference levels
+//! (`Tables::raw_ty`) and mismatches are reported where the expected type is
+//! declared by the program (spec §1).
 
 use std::fmt;
 
