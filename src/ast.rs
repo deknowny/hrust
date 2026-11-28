@@ -11,6 +11,9 @@ pub struct Program {
     pub files: Vec<String>,
     /// source text of each file in `files` (kept for snapshots)
     pub sources: Vec<String>,
+    /// host modules of an embedding (`crate::host`): name and file id; visible
+    /// from every module like an extern crate
+    pub externs: Vec<(String, u32)>,
 }
 
 #[derive(Clone, Debug)]

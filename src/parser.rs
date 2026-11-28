@@ -20,6 +20,15 @@ const KEYWORDS: &[&str] = &[
     "async", "await",
 ];
 
+/// Macros the language itself provides; any other `name!` is a host macro.
+const BUILTIN_MACROS: &[&str] = &[
+    "println", "print", "eprintln", "eprint", "format", "panic", "unreachable", "todo", "unimplemented", "write", "writeln", "vec",
+    "assert", "debug_assert", "assert_eq", "assert_ne", "debug_assert_eq", "debug_assert_ne", "matches",
+];
+
+/// A host macro `name!` is the function `__macro_<name>` of its module.
+pub const MACRO_FN_PREFIX: &str = "__macro_";
+
 pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
     let mut p = Parser { toks, i: 0, next_id: 0, no_struct: false, hoisted: vec![] };
     let mut items = Vec::new();
@@ -31,7 +40,7 @@ pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
         items.push(p.item()?);
     }
     items.append(&mut p.hoisted);
-    Ok((Program { items, files: vec![], sources: vec![] }, p.next_id))
+    Ok((Program { items, files: vec![], sources: vec![], externs: vec![] }, p.next_id))
 }
 
 /// Parse the items of a module file; node ids continue from `first_id`.
@@ -1442,9 +1451,12 @@ impl Parser {
                         return self.err(format!("expected expression, found keyword `{}`", k));
                     }
                     let path = self.path(true)?;
-                    if self.is_punct("!") && path.segs.len() == 1 && !self.is_punct_at(1, "=") {
+                    if self.is_punct("!") && !self.is_punct_at(1, "=") {
                         self.bump();
-                        return self.macro_call(path.segs[0].name.clone(), pos);
+                        if path.segs.len() == 1 {
+                            return self.macro_call(path.segs[0].name.clone(), pos);
+                        }
+                        return self.host_macro_call(path, pos);
                     }
                     if self.is_punct("{") && !self.no_struct && self.looks_like_struct_lit(&path) {
                         return self.struct_lit(path);
@@ -1544,6 +1556,10 @@ impl Parser {
     // ---------------------------------------------------------------- macros
 
     fn macro_call(&mut self, name: String, pos: Pos) -> PResult<Expr> {
+        if !BUILTIN_MACROS.contains(&name.as_str()) {
+            let seg = PathSeg { name, generics: vec![], assoc: vec![], pos };
+            return self.host_macro_call(Path { segs: vec![seg], pos }, pos);
+        }
         let close = match self.peek() {
             Tok::Punct("(") => ")",
             Tok::Punct("[") => "]",
@@ -1619,6 +1635,60 @@ impl Parser {
             }
             _ => Err(Diag::new("H010", format!("macro `{}!` is not supported in v0", name), pos)),
         }
+    }
+
+    /// A macro of a host module (`crate::host`): `name!("text {x}", y)` is
+    /// format arguments, and it becomes the call
+    /// `name::__macro_<name>(vec!["text ", ...], vec![format!("{}", x), ...])` —
+    /// the literal pieces and each argument formatted on its own. The checker
+    /// resolves it like a function (an unknown macro is an error there).
+    fn host_macro_call(&mut self, mut path: Path, pos: Pos) -> PResult<Expr> {
+        let close = match self.peek() {
+            Tok::Punct("(") => ")",
+            Tok::Punct("[") => "]",
+            Tok::Punct("{") => "}",
+            _ => return self.err("expected macro delimiter"),
+        };
+        self.bump();
+        let save = self.no_struct;
+        self.no_struct = false;
+        let r = if self.is_punct(close) { Ok(None) } else { self.format_args(close).map(Some) };
+        self.no_struct = save;
+        let fmt = r?;
+        self.expect_punct(close)?;
+        let lit_pos = fmt.as_ref().map(|f| f.pos).unwrap_or(pos);
+        let (pieces, args) = match fmt {
+            Some(f) => (f.pieces, f.args),
+            None => (vec![], vec![]),
+        };
+        // literal pieces between the holes (one more than holes)
+        let mut lits: Vec<String> = vec![String::new()];
+        let mut holes: Vec<Expr> = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Lit(s) => lits.last_mut().unwrap().push_str(&s),
+                Piece::Arg(i, mut spec) => {
+                    // the hole's own argument first, then width/precision arguments
+                    let mut own = vec![args[i].clone()];
+                    for c in [&mut spec.width, &mut spec.prec].into_iter().flatten() {
+                        if let Count::Arg(k) = c {
+                            own.push(args[*k].clone());
+                            *c = Count::Arg(own.len() - 1);
+                        }
+                    }
+                    let fa = FormatArgs { pieces: vec![Piece::Arg(0, spec)], args: own, pos: args[i].pos };
+                    holes.push(self.mk(args[i].pos, ExprKind::Macro(MacroCall::Fmt { name: "format".into(), fmt: Some(fa) })));
+                    lits.push(String::new());
+                }
+            }
+        }
+        let lit_exprs: Vec<Expr> = lits.into_iter().map(|s| self.mk(lit_pos, ExprKind::Lit(Lit::Str(s)))).collect();
+        let lits_e = self.mk(lit_pos, ExprKind::Macro(MacroCall::Vec(lit_exprs)));
+        let holes_e = self.mk(lit_pos, ExprKind::Macro(MacroCall::Vec(holes)));
+        let last = path.segs.last_mut().unwrap();
+        last.name = format!("{}{}", MACRO_FN_PREFIX, last.name);
+        let callee = self.mk(pos, ExprKind::Path(path));
+        Ok(self.mk(pos, ExprKind::Call(Box::new(callee), vec![lits_e, holes_e])))
     }
 
     /// Reconstruct source text of tokens (for assert! messages), rustc-style spacing.
