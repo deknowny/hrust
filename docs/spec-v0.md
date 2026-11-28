@@ -36,14 +36,32 @@ register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
 ## 2. Syntax subset (v0)
 
 Items
-- `fn` (no generics, except closure parameters: `impl Fn(A) -> B`,
-  `impl FnMut(..)`, `F: Fn(..)` bounds/`where`, `&dyn Fn(..)`, `Box<dyn Fn(..)>`).
+- `fn`, generic `fn<T: Bound + .., U>` with `where` clauses, turbofish
+  `f::<T>()`, `impl Trait` in argument position (an anonymous type parameter),
+  `impl Iterator<Item = T>` and `impl Fn(..)` in return position. Closure
+  parameters: `impl Fn(A) -> B`, `impl FnMut(..)`, `F: Fn(..)` bounds,
+  `&dyn Fn(..)`, `Box<dyn Fn(..)>`.
 - `struct` (named, tuple, unit), `enum` (unit, tuple and struct variants,
-  explicit discriminants on unit-only enums for `as` casts).
-- `impl Type { .. }` — methods (`self`, `&self`, `&mut self`, `mut self`) and
-  associated functions; `Self`.
-- Trait impls of std traits only: `fmt::Display`, `Default`, `From<T>`
-  (used by `?`, `T::from`, `.into()`).
+  explicit discriminants on unit-only enums for `as` casts), both optionally
+  generic: `struct Stack<T> { .. }`, `enum Tree<T> { .. }`, bounds and `where`.
+- `impl Type { .. }`, `impl<T: Bound> Type<T> { .. }`, `impl Type<i32> { .. }` —
+  methods (`self`, `&self`, `&mut self`, `mut self`), associated functions,
+  generic methods; `Self`.
+- User traits (§3.1): `trait Name: Super { fn required(&self); fn provided(&self) { .. } type Item; }`,
+  `impl Trait for Type` (user types and built-in types like `i64`, `String`),
+  `impl<T: Bound> Trait for Wrapper<T>`, blanket `impl<T: Display> Trait for T`,
+  default methods, supertraits, static trait methods (`T::new()`), calls as
+  `x.m()`, `Type::m(..)`, `Trait::m(&x)`, `T::m()`; trait objects `Box<dyn Trait>`,
+  `&dyn Trait`, `&mut dyn Trait`.
+- Trait bounds: user traits and `Display`, `Debug`, `Clone`, `Copy`, `PartialEq`,
+  `Eq`, `PartialOrd`, `Ord`, `Hash`, `Default`, `ToString`,
+  `Iterator<Item = T>`, `Fn*`; `Sized`, `Send`, `Sync`, `?Sized` and lifetime
+  bounds are accepted and need no check.
+- Std trait impls: `fmt::Display`, `Default`, `From<T>` (used by `?`, `T::from`,
+  `.into()`; non-generic target types), `Iterator` (`type Item`, `fn next`; the
+  type then works with `for`, every adapter and consumer, and as
+  `impl Iterator`). `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`,
+  `Ord`, `Hash` come from `#[derive]` only.
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
   other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
 - `const NAME: T = expr;` (global and in impls).
@@ -78,8 +96,10 @@ tuples, `[T; N]`, `[T]`, `&T`, `&mut T`, `Vec<T>`, `Option<T>`, `Result<T, E>`,
 `Box<T>`, `std::cmp::Ordering`, `ParseIntError`, `ParseFloatError`, user
 structs/enums, closure types above. `i128`/`u128` are rejected (H010).
 
-Not in v0 (rejected by `check`): user generics and traits, lifetimes in
-user signatures (accepted and ignored: `'a` on references), modules, `unsafe`,
+Not in v0 (rejected by `check`): generic traits (`trait Foo<T>`), const
+generics, default type parameters, associated consts in traits, qualified paths
+`<T as Trait>::f`, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`, operator
+traits (`Add`, ...), formatting a `dyn Trait` value, modules, `unsafe`,
 `static`, threads, async, `macro_rules!`, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
 
@@ -120,6 +140,32 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
   depend on the order of equal elements).
 - `{:?}` of `f32`/`f64`, `Display` of numbers and `char`/`str` escaping
   follow Rust's std (implemented by the host's std formatting).
+
+### 3.1 Traits and generics
+
+- **Generics are monomorphized.** The checker type-checks a generic body once,
+  with its type parameters as opaque types (`T` has only the methods of its
+  bounds, as in Rust). The compiler emits one bytecode function per concrete
+  instance (`largest::<i32>`, `largest::<char>`) and one runtime type per
+  generic type instance (`Stack<i32>`), so typed opcodes, `Copy` moves and
+  formatting are resolved statically, the VM knows nothing about generics, and
+  the result maps 1:1 onto what rustc generates. Dictionary passing was rejected:
+  it would need runtime type descriptors for every operator and formatter and
+  would diverge from Rust's static dispatch.
+- **Trait method calls** on concrete types resolve to the impl (or the trait's
+  default method instantiated with `Self` = the type); on a type parameter they
+  are resolved per instance.
+- **`dyn Trait`** is the only dynamic dispatch, as in Rust: coercing a value
+  (`Box::new(x)`, `&x`, `&mut x`) to `dyn Trait` pairs it with a type tag, and a
+  call goes through a per-method dispatcher that switches on the tag. Only
+  methods with `&self`/`&mut self` and no type parameters can be called on
+  `dyn Trait` (object safety).
+- **User iterators.** A value of a type implementing `Iterator` used where the
+  built-in iterator machinery is needed (`for`, adapters, `impl Iterator`
+  returns, `I: Iterator` parameters) is wrapped into a built-in iterator that
+  calls the type's `next`.
+- Coherence is not checked beyond duplicate impls of the same trait for the
+  same type (H011); the first matching impl wins.
 
 ## 4. VM model
 
@@ -217,6 +263,7 @@ error[H003]: mismatched types: expected `i32`, found `String`
 | H011 | duplicate definition |
 | H012 | missing `use` for a std item |
 | H013 | capability used without permission (`--allow-*`) |
+| H014 | trait impl does not match the trait (missing or extra items, incompatible signature) |
 | H900 | internal VM error (bug in hrust) |
 
 ## 9. Tests

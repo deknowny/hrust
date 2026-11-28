@@ -1,0 +1,14 @@
+// ERROR H010 13:7
+trait Visit {
+    fn visit<T>(&self, x: T) -> u32;
+}
+struct A;
+impl Visit for A {
+    fn visit<T>(&self, x: T) -> u32 {
+        1
+    }
+}
+fn main() {
+    let v: Box<dyn Visit> = Box::new(A);
+    v.visit(3);
+}

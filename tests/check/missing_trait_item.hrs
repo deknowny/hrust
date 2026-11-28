@@ -1,0 +1,12 @@
+// ERROR H014 7:1
+trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> String;
+}
+struct Sq;
+impl Shape for Sq {
+    fn area(&self) -> f64 {
+        1.0
+    }
+}
+fn main() {}

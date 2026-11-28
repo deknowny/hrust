@@ -66,6 +66,18 @@ pub struct Compiler<'a> {
     native_ids: HashMap<String, u32>,
     wrappers: HashMap<String, u32>,
     st: FnState,
+    /// monomorphized user types: templates first (same ids), then instances
+    adts: Vec<AdtDef>,
+    mono_adts: HashMap<(AdtId, Vec<Ty>), u32>,
+    /// generic parameters of the function being compiled -> concrete types (checker form)
+    subst: HashMap<ParamId, Ty>,
+    instances: HashMap<(FnId, Vec<Ty>), u32>,
+    work: Vec<(FnId, Vec<Ty>, u32)>,
+    /// runtime tags of `dyn` values: (concrete type, holds a `&mut`)
+    dyn_tags: Vec<(Ty, bool)>,
+    dispatchers: Vec<((TraitId, String), u32)>,
+    dispatch_dirty: bool,
+    iter_wrappers: HashMap<u32, u32>,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -222,6 +234,15 @@ impl<'a> Compiler<'a> {
             native_ids: HashMap::new(),
             wrappers: HashMap::new(),
             st: FnState::default(),
+            adts: ck.adts.clone(),
+            mono_adts: HashMap::new(),
+            subst: HashMap::new(),
+            instances: HashMap::new(),
+            work: vec![],
+            dyn_tags: vec![],
+            dispatchers: vec![],
+            dispatch_dirty: false,
+            iter_wrappers: HashMap::new(),
         }
     }
 
@@ -230,7 +251,20 @@ impl<'a> Compiler<'a> {
             self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![] });
         }
         for i in 0..self.ck.fns.len() {
-            self.compile_fn(i as u32)?;
+            let f = &self.ck.fns[i];
+            if f.generics.is_empty() && f.has_body {
+                self.compile_fn(i as u32, i as u32, vec![])?;
+            }
+        }
+        loop {
+            while let Some((f, args, idx)) = self.work.pop() {
+                self.compile_fn(f, idx, args)?;
+            }
+            if !self.dispatch_dirty {
+                break;
+            }
+            self.dispatch_dirty = false;
+            self.build_dispatchers()?;
         }
         let main = self.ck.main;
         let mret = self.ck.fns[main as usize].ret.clone();
@@ -244,7 +278,7 @@ impl<'a> Compiler<'a> {
             fmts: self.fmts,
             types: self.types,
             natives: self.natives,
-            adts: self.ck.adts.clone(),
+            adts: self.adts,
             main,
             main_returns_result,
             main_err_ty,
@@ -298,6 +332,7 @@ impl<'a> Compiler<'a> {
             Aux::Float(FloatTy::F32) => 0,
             Aux::Float(FloatTy::F64) => 1,
             Aux::Ty(t) => {
+                let t = &self.rt(t);
                 if key.starts_with("int.") {
                     if let Ty::Int(i) = t {
                         return i.code();
@@ -313,8 +348,274 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn ty(&self, id: NodeId) -> Ty {
-        self.ck.t.ty.get(&id).cloned().unwrap_or(Ty::unit())
+    /// Runtime type of a node in the current instance.
+    fn ty(&mut self, id: NodeId) -> Ty {
+        match self.ck.t.ty.get(&id) {
+            Some(t) => {
+                let t = t.clone();
+                self.rt(&t)
+            }
+            None => Ty::unit(),
+        }
+    }
+
+    /// Checker type with the current instance's parameters substituted.
+    fn concrete(&self, t: &Ty) -> Ty {
+        subst(t, &self.subst)
+    }
+
+    /// Runtime type: parameters substituted, generic user types monomorphized.
+    fn rt(&mut self, t: &Ty) -> Ty {
+        let c = self.concrete(t);
+        self.lower(&c)
+    }
+
+    fn lower(&mut self, t: &Ty) -> Ty {
+        match t {
+            Ty::Inst(a, args) => Ty::Adt(self.mono_adt(*a, args)),
+            Ty::Dyn(_) | Ty::Param(_) => Ty::Tuple(vec![Ty::unit(), Ty::Int(IntTy::I64)]),
+            Ty::Ref(m, i) => Ty::Ref(*m, Box::new(self.lower(i))),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|x| self.lower(x)).collect()),
+            Ty::Array(e, n) => Ty::Array(Box::new(self.lower(e)), *n),
+            Ty::App(c, ts) => Ty::App(*c, ts.iter().map(|x| self.lower(x)).collect()),
+            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|x| self.lower(x)).collect(), Box::new(self.lower(r))),
+            _ => t.clone(),
+        }
+    }
+
+    /// Runtime id of a generic user type instance (concrete checker-form args).
+    fn mono_adt(&mut self, a: AdtId, args: &[Ty]) -> u32 {
+        let key = (a, args.to_vec());
+        if let Some(&id) = self.mono_adts.get(&key) {
+            return id;
+        }
+        let id = self.adts.len() as u32;
+        let mut def = self.ck.adts[a as usize].clone();
+        def.generics.clear();
+        def.display = None;
+        def.default_fn = None;
+        def.from.clear();
+        self.adts.push(def);
+        self.mono_adts.insert(key, id);
+        let m: HashMap<ParamId, Ty> = self.ck.adts[a as usize].generics.iter().cloned().zip(args.iter().cloned()).collect();
+        for vi in 0..self.adts[id as usize].variants.len() {
+            for fi in 0..self.adts[id as usize].variants[vi].fields.len() {
+                let ft = subst(&self.ck.adts[a as usize].variants[vi].fields[fi].1, &m);
+                let lt = self.lower(&ft);
+                self.adts[id as usize].variants[vi].fields[fi].1 = lt;
+            }
+        }
+        let inst = Ty::Inst(a, args.to_vec());
+        for (tr, meth) in [("Display", "fmt"), ("Default", "default")] {
+            if let Some((ii, iargs)) = find_impl(&self.ck.impls, &TraitRef::Std(tr.into()), &inst) {
+                if let Some(&f) = self.ck.impls[ii as usize].methods.get(meth) {
+                    let fi = self.instance(f, iargs);
+                    if tr == "Display" {
+                        self.adts[id as usize].display = Some(fi);
+                    } else {
+                        self.adts[id as usize].default_fn = Some(fi);
+                    }
+                }
+            }
+        }
+        id
+    }
+
+    /// Function index of an instance of `f` (concrete checker-form args).
+    fn instance(&mut self, f: FnId, args: Vec<Ty>) -> u32 {
+        if self.ck.fns[f as usize].generics.is_empty() {
+            return f;
+        }
+        let key = (f, args.clone());
+        if let Some(&i) = self.instances.get(&key) {
+            return i;
+        }
+        let fd = &self.ck.fns[f as usize];
+        let i = self.new_func(format!("{}<{}>", fd.name, args.len()), fd.params.len() as u32);
+        self.instances.insert(key, i);
+        self.work.push((f, args, i));
+        i
+    }
+
+    /// Function index for a reference to `f` at `node` (generic: the node's instance).
+    fn fn_at(&mut self, f: FnId, node: NodeId) -> u32 {
+        if self.ck.fns[f as usize].generics.is_empty() {
+            return f;
+        }
+        let args: Vec<Ty> = self.ck.t.inst.get(&node).cloned().unwrap_or_default().iter().map(|t| self.concrete(t)).collect();
+        self.instance(f, args)
+    }
+
+    /// Resolve trait method `name` of trait `tid` for concrete `self_ty`.
+    fn trait_method(&mut self, tid: TraitId, name: &str, self_ty: &Ty, method_args: &[Ty], pos: Pos) -> CResult<u32> {
+        let tr = TraitRef::User(tid);
+        let st = crate::check::strip_all(self_ty);
+        let found = find_impl(&self.ck.impls, &tr, &st).or_else(|| {
+            // blanket impls `impl<T: ..> Tr for T` match any type
+            self.ck.impls.iter().position(|im| im.trait_.as_ref() == Some(&tr) && matches!(im.self_ty, Ty::Param(_))).map(|ii| {
+                let args = vec![st.clone()];
+                (ii as u32, args)
+            })
+        });
+        let (ii, iargs) = match found {
+            Some(x) => x,
+            None => return Err(Diag::new("H900", format!("internal: no impl of trait for `{:?}`", st), pos)),
+        };
+        if let Some(&f) = self.ck.impls[ii as usize].methods.get(name) {
+            let mut args = iargs;
+            args.extend(method_args.iter().cloned());
+            return Ok(self.instance(f, args));
+        }
+        let decl = match self.ck.traits[tid as usize].methods.iter().find(|m| m.name == name) {
+            Some(m) => m.fn_id,
+            None => return Err(Diag::new("H900", "internal: unknown trait method", pos)),
+        };
+        let mut args = vec![st];
+        args.extend(method_args.iter().cloned());
+        Ok(self.instance(decl, args))
+    }
+
+    /// Function index of a method call target at `node`.
+    fn target_fn(&mut self, target: &MethodTarget, node: NodeId, pos: Pos) -> CResult<Option<u32>> {
+        Ok(match target {
+            MethodTarget::User(f) => Some(self.fn_at(*f, node)),
+            MethodTarget::Trait(tid, name) => {
+                let args: Vec<Ty> = self.ck.t.inst.get(&node).cloned().unwrap_or_default().iter().map(|t| self.concrete(t)).collect();
+                Some(self.trait_method(*tid, name, &args[0], &args[1..], pos)?)
+            }
+            MethodTarget::Dyn(tid, name) => Some(self.dispatcher(*tid, name, node)),
+            MethodTarget::Native(..) => None,
+        })
+    }
+
+    fn dispatcher(&mut self, tid: TraitId, name: &str, node: NodeId) -> u32 {
+        let key = (tid, name.to_string());
+        if let Some((_, f)) = self.dispatchers.iter().find(|d| d.0 == key) {
+            return *f;
+        }
+        let decl = self.ck.traits[tid as usize].methods.iter().find(|m| m.name == name).map(|m| m.fn_id).unwrap_or(0);
+        let n = self.ck.fns[decl as usize].params.len() as u32;
+        let _ = node;
+        let f = self.new_func(format!("<dyn {}::{}>", self.ck.traits[tid as usize].name, name), n);
+        self.dispatchers.push((key, f));
+        self.dispatch_dirty = true;
+        f
+    }
+
+    /// (Re)build the bodies of `dyn` dispatchers over all tags known so far.
+    fn build_dispatchers(&mut self) -> CResult<()> {
+        let ds = self.dispatchers.clone();
+        for ((tid, name), f) in ds {
+            let decl = self.ck.traits[tid as usize].methods.iter().find(|m| m.name == name).map(|m| m.fn_id).unwrap_or(0);
+            let sk = self.ck.fns[decl as usize].self_kind.unwrap_or(SelfKind::Ref);
+            let n = self.ck.fns[decl as usize].params.len() as u32;
+            let pos = self.ck.traits[tid as usize].pos;
+            let tags = self.dyn_tags.clone();
+            let mut targets = Vec::new();
+            for (k, (src, mut_ref)) in tags.iter().enumerate() {
+                let implements = find_impl(&self.ck.impls, &TraitRef::User(tid), src).is_some()
+                    || self.ck.impls.iter().any(|im| im.trait_ == Some(TraitRef::User(tid)) && matches!(im.self_ty, Ty::Param(_)));
+                if implements {
+                    let fi = self.trait_method(tid, &name, src, &[], pos)?;
+                    targets.push((k, *mut_ref, fi));
+                }
+            }
+            let saved = self.begin_fn(n, pos);
+            let tag = self.alloc();
+            self.emit(Op::Field(tag, 0, 1));
+            for (k, mut_ref, fi) in targets {
+                let j = self.emit(Op::JmpICmpKNot(CmpOp::Eq, IntTy::I64, tag, k as i32, 0));
+                let base = self.alloc_n(n.max(1));
+                match (sk, mut_ref) {
+                    (SelfKind::RefMut, false) => self.emit(Op::RefField(base, 0, 0)),
+                    (SelfKind::RefMut, true) => self.emit(Op::Field(base, 0, 0)),
+                    (_, false) => self.emit(Op::Field(base, 0, 0)),
+                    (_, true) => {
+                        self.emit(Op::Field(base, 0, 0));
+                        self.emit(Op::Load(base, base))
+                    }
+                };
+                for i in 1..n {
+                    self.emit(Op::Move(base + i, i));
+                }
+                let d = self.alloc();
+                self.emit(Op::Call(fi, base, n, d));
+                self.emit(Op::Ret(d));
+                let l = self.label();
+                self.patch(j, l);
+            }
+            self.emit(Op::Unreachable);
+            self.end_fn(f, saved);
+        }
+        Ok(())
+    }
+
+    fn dyn_tag(&mut self, src: Ty, mut_ref: bool) -> u32 {
+        if let Some(i) = self.dyn_tags.iter().position(|t| t.0 == src && t.1 == mut_ref) {
+            return i as u32;
+        }
+        self.dyn_tags.push((src, mut_ref));
+        self.dispatch_dirty = true;
+        self.dyn_tags.len() as u32 - 1
+    }
+
+    /// Apply a coercion recorded on node `id` to the value in `dst`.
+    fn coerce(&mut self, id: NodeId, dst: Reg, pos: Pos) -> CResult<()> {
+        let c = match self.ck.t.coerce.get(&id) {
+            Some(c) => c.clone(),
+            None => return Ok(()),
+        };
+        match c {
+            Coerce::Dyn { src, mut_ref, .. } => {
+                let src = self.concrete(&src);
+                let tag = self.dyn_tag(src, mut_ref);
+                let b = self.alloc_n(2);
+                self.emit(Op::Move(b, dst));
+                self.emit(Op::Int(b + 1, tag as i64));
+                self.emit(Op::MakeTuple(dst, b, 2));
+            }
+            Coerce::Iter { src } => {
+                let src = self.concrete(&src);
+                match &src {
+                    Ty::App(Con::Iter, _) => return Ok(()),
+                    Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) => {
+                        let rt = self.lower(&src);
+                        let kind = self.iter_kind(&rt);
+                        self.emit(Op::IntoIter(dst, dst, kind));
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                let (ii, iargs) = match find_impl(&self.ck.impls, &TraitRef::Std("Iterator".into()), &src) {
+                    Some(x) => x,
+                    None => return Err(Diag::new("H900", "internal: no Iterator impl", pos)),
+                };
+                let next = self.ck.impls[ii as usize].methods["next"];
+                let nf = self.instance(next, iargs);
+                let cf = match self.iter_wrappers.get(&nf) {
+                    Some(&c) => c,
+                    None => {
+                        let c = self.new_func("<iterator>".to_string(), 0);
+                        let saved = self.begin_fn(0, pos);
+                        self.st.next = 1;
+                        self.st.max = 1;
+                        let r = self.alloc();
+                        self.emit(Op::RefLocal(r, 0));
+                        let d = self.alloc();
+                        self.emit(Op::Call(nf, r, 1, d));
+                        self.emit(Op::Ret(d));
+                        self.end_fn(c, saved);
+                        self.iter_wrappers.insert(nf, c);
+                        c
+                    }
+                };
+                let cl = self.alloc();
+                self.emit(Op::MakeClosure(cl, cf, dst, 1, true));
+                let id = self.nat("iter.from_fn", pos)?;
+                self.emit(Op::Native(id, cl, 1, dst, 0));
+            }
+        }
+        Ok(())
     }
 
     fn konst(&mut self, v: Value) -> u32 {
@@ -411,7 +712,7 @@ impl<'a> Compiler<'a> {
                         return false;
                     }
                     seen.push(*id);
-                    c.ck.adts[*id as usize].variants.iter().any(|v| v.fields.iter().any(|f| go(c, &f.1, seen)))
+                    c.adts[*id as usize].variants.iter().any(|v| v.fields.iter().any(|f| go(c, &f.1, seen)))
                 }
                 _ => false,
             }
@@ -440,7 +741,7 @@ impl<'a> Compiler<'a> {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Never | Ty::Str => true,
             Ty::Tuple(ts) => ts.iter().all(|x| self.is_copy(x)),
             Ty::Array(e, _) => self.is_copy(e),
-            Ty::Adt(a) => self.ck.adts[*a as usize].derives.contains("Copy"),
+            Ty::Adt(a) => self.adts[*a as usize].derives.contains("Copy"),
             Ty::App(Con::Option, a) => self.is_copy(&a[0]),
             Ty::App(Con::Ordering, _) => true,
             Ty::Fn(..) => true,
@@ -473,9 +774,11 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn compile_fn(&mut self, id: u32) -> CResult<()> {
+    fn compile_fn(&mut self, id: u32, out: u32, args: Vec<Ty>) -> CResult<()> {
         let f = &self.ck.fns[id as usize];
         let np = f.params.len() as u32;
+        let new_subst: HashMap<ParamId, Ty> = f.generics.iter().cloned().zip(args).collect();
+        let saved_subst = std::mem::replace(&mut self.subst, new_subst);
         let saved = self.begin_fn(np, f.decl.pos);
         let mut pi = 0;
         if f.decl.self_param.is_some() {
@@ -509,7 +812,8 @@ impl<'a> Compiler<'a> {
         self.block(&body, dst)?;
         self.emit_drops_to(0, Some(dst));
         self.emit(Op::Ret(dst));
-        self.end_fn(id, saved);
+        self.end_fn(out, saved);
+        self.subst = saved_subst;
         Ok(())
     }
 
@@ -567,7 +871,8 @@ impl<'a> Compiler<'a> {
                 let saved = self.st.discard.replace(t);
                 self.expr(e, t)?;
                 self.st.discard = saved;
-                if self.owned_temp(e) || (matches!(e.kind, ExprKind::Struct { .. }) && self.needs_drop(&self.ty(e.id))) {
+                let et = self.ty(e.id);
+                if self.owned_temp(e) || (matches!(e.kind, ExprKind::Struct { .. }) && self.needs_drop(&et)) {
                     self.emit(Op::Drop(t));
                 }
                 self.st.next = mark;
@@ -740,7 +1045,7 @@ impl<'a> Compiler<'a> {
     fn field_index(&self, t: &Ty, name: &str) -> u32 {
         match t {
             Ty::App(Con::Rc, a) => self.field_index(&a[0], name),
-            Ty::Adt(a) => self.ck.adts[*a as usize].variants[0].fields.iter().position(|f| f.0 == name).unwrap_or(0) as u32,
+            Ty::Adt(a) => self.adts[*a as usize].variants[0].fields.iter().position(|f| f.0 == name).unwrap_or(0) as u32,
             Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) if name == "end" => 1,
             _ => 0,
         }
@@ -750,7 +1055,7 @@ impl<'a> Compiler<'a> {
 
     /// Value of `e` in some register (a local's own register when possible).
     fn expr_tmp(&mut self, e: &Expr) -> CResult<Reg> {
-        if let ExprKind::Path(_) = &e.kind {
+        if let (ExprKind::Path(_), false) = (&e.kind, self.ck.t.coerce.contains_key(&e.id)) {
             if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
                 if let Slot::Reg(r) = self.local_slot(*lid) {
                     return Ok(r);
@@ -765,14 +1070,16 @@ impl<'a> Compiler<'a> {
     /// Evaluate in a move context: owned non-Copy locals are moved out.
     fn expr_move(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
         if let ExprKind::Path(_) = &e.kind {
-            if let Some(Res::Local(lid)) = self.ck.t.res.get(&e.id) {
-                let info = &self.ck.t.locals[*lid as usize];
-                let owns = info.owned && !self.is_copy(&info.ty);
-                if let Slot::Reg(r) = self.local_slot(*lid) {
+            if let Some(&Res::Local(lid)) = self.ck.t.res.get(&e.id) {
+                let info = &self.ck.t.locals[lid as usize];
+                let (owned, lty) = (info.owned, info.ty.clone());
+                let lty = self.rt(&lty);
+                let owns = owned && !self.is_copy(&lty);
+                if let Slot::Reg(r) = self.local_slot(lid) {
                     // pattern bindings that own Rc/cells (registered for drop) move too
                     if owns || self.st.drops.iter().any(|sc| sc.contains(&r)) {
                         self.emit(Op::Take(dst, r));
-                        return Ok(());
+                        return self.coerce(e.id, dst, e.pos);
                     }
                 }
             }
@@ -784,6 +1091,7 @@ impl<'a> Compiler<'a> {
         let saved = self.st.pos;
         self.st.pos = e.pos;
         let r = self.expr_inner(e, dst);
+        let r = r.and_then(|_| self.coerce(e.id, dst, e.pos));
         self.st.pos = saved;
         r
     }
@@ -856,7 +1164,8 @@ impl<'a> Compiler<'a> {
                         | ExprKind::MethodCall { .. }
                         | ExprKind::Macro(_)
                 );
-                let drop_old = self.needs_drop(&self.ty(l.id));
+                let lt = self.ty(l.id);
+                let drop_old = self.needs_drop(&lt);
                 if let Some((base, idx)) = self.field_of_local(l) {
                     let t = self.alloc();
                     self.expr_move(r, t)?;
@@ -1326,7 +1635,8 @@ impl<'a> Compiler<'a> {
                 }
             },
             Res::Fn(f) => {
-                self.emit(Op::FuncRef(dst, f));
+                let fi = self.fn_at(f, e.id);
+                self.emit(Op::FuncRef(dst, fi));
             }
             Res::Const(c) => {
                 let ex = self.ck.consts[c as usize].expr.clone();
@@ -1368,11 +1678,12 @@ impl<'a> Compiler<'a> {
                     _ => 1,
                 };
                 match target {
-                    MethodTarget::User(f) => {
-                        self.emit(Op::FuncRef(dst, f));
-                    }
                     MethodTarget::Native(key, aux) => {
                         let f = self.native_wrapper(&key, &aux, n, e.pos)?;
+                        self.emit(Op::FuncRef(dst, f));
+                    }
+                    t => {
+                        let f = self.target_fn(&t, e.id, e.pos)?.unwrap();
                         self.emit(Op::FuncRef(dst, f));
                     }
                 }
@@ -1430,12 +1741,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn native_wrapper(&mut self, key: &str, aux: &Aux, n: u32, pos: Pos) -> CResult<u32> {
-        let wkey = format!("n:{}:{:?}:{}", key, aux, n);
+        let ax = self.aux(key, aux);
+        let wkey = format!("n:{}:{}:{}", key, ax, n);
         if let Some(&f) = self.wrappers.get(&wkey) {
             return Ok(f);
         }
         let nid = self.nat(key, pos)?;
-        let ax = self.aux(key, aux);
         let id = self.new_func(format!("<native {}>", key), n);
         let saved = self.begin_fn(n, pos);
         let d = self.alloc();
@@ -1517,7 +1828,8 @@ impl<'a> Compiler<'a> {
             Some(Res::Fn(f)) => {
                 let base = self.alloc_n(n.max(1));
                 self.args_into(args, base)?;
-                self.emit_at(Op::Call(f, base, n, dst), pos);
+                let fi = self.fn_at(f, callee.id);
+                self.emit_at(Op::Call(fi, base, n, dst), pos);
             }
             Some(Res::Variant(VariantRef::Adt(_, i))) | Some(Res::Variant(VariantRef::Builtin(_, i))) => {
                 let base = self.alloc_n(n.max(1));
@@ -1541,13 +1853,15 @@ impl<'a> Compiler<'a> {
             }
             Some(Res::Default(t)) => {
                 let id = self.nat("default", pos)?;
+                let t = self.rt(&t);
                 let ax = self.tyid(&t);
                 self.emit_at(Op::Native(id, dst, 0, dst, ax), pos);
             }
             Some(Res::Method { target, self_kind, .. }) => {
                 // UFCS: Type::method(recv, args..)
                 let base = self.alloc_n(n.max(1));
-                if self_kind == SelfKind::RefMut {
+                if args.is_empty() {
+                } else if self_kind == SelfKind::RefMut {
                     let r = self.place_ref(&args[0])?;
                     self.emit(Op::Move(base, r));
                 } else {
@@ -1557,13 +1871,14 @@ impl<'a> Compiler<'a> {
                     self.expr_move(a, base + i as u32)?;
                 }
                 match target {
-                    MethodTarget::User(f) => {
-                        self.emit_at(Op::Call(f, base, n, dst), pos);
-                    }
                     MethodTarget::Native(key, aux) => {
                         let id = self.nat(&key, pos)?;
                         let ax = self.aux(&key, &aux);
                         self.emit_at(Op::Native(id, base, n, dst, ax), pos);
+                    }
+                    t => {
+                        let f = self.target_fn(&t, callee.id, pos)?.unwrap();
+                        self.emit_at(Op::Call(f, base, n, dst), pos);
                     }
                 }
             }
@@ -1596,14 +1911,16 @@ impl<'a> Compiler<'a> {
                     self.expr(recv, base)?;
                 }
                 if recv_iter {
-                    let kind = self.iter_kind(&self.ty(recv.id));
+                    let rty = self.ty(recv.id);
+                    let kind = self.iter_kind(&rty);
                     self.emit(Op::IntoIter(base, base, kind));
                 }
                 for (i, a) in args.iter().enumerate() {
                     self.expr_move(a, base + 1 + i as u32)?;
                 }
                 match target {
-                    MethodTarget::User(f) => {
+                    MethodTarget::User(_) | MethodTarget::Trait(..) | MethodTarget::Dyn(..) => {
+                        let f = self.target_fn(&target, e.id, name_pos)?.unwrap();
                         self.emit_at(Op::Call(f, base, n, dst), name_pos);
                     }
                     MethodTarget::Native(key, aux) => {
@@ -1639,6 +1956,7 @@ impl<'a> Compiler<'a> {
             }
             Res::Default(t) => {
                 let id = self.nat("default", name_pos)?;
+                let t = self.rt(&t);
                 let ax = self.tyid(&t);
                 self.emit_at(Op::Native(id, base, 0, dst, ax), name_pos);
             }
@@ -1887,15 +2205,18 @@ impl<'a> Compiler<'a> {
     }
 
     /// A call result that owns Rc/cells (not a reference into something else).
-    fn owned_temp(&self, e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Call(..) | ExprKind::MethodCall { .. })
-            && !self.ck.t.borrowed.contains(&e.id)
-            && self.needs_drop(&self.ty(e.id))
+    fn owned_temp(&mut self, e: &Expr) -> bool {
+        if !matches!(e.kind, ExprKind::Call(..) | ExprKind::MethodCall { .. }) || self.ck.t.borrowed.contains(&e.id) {
+            return false;
+        }
+        let t = self.ty(e.id);
+        self.needs_drop(&t)
     }
 
     /// Scrutinee that owns Rc/cells: a temporary from a call, or an owned local.
-    fn owned_scrutinee(&self, scrut: &Expr) -> bool {
-        if !self.needs_drop(&self.ty(scrut.id)) {
+    fn owned_scrutinee(&mut self, scrut: &Expr) -> bool {
+        let t = self.ty(scrut.id);
+        if !self.needs_drop(&t) {
             return false;
         }
         match &scrut.kind {
@@ -2102,7 +2423,7 @@ impl<'a> Compiler<'a> {
         let t = self.ty(p.id);
         match res {
             Res::Variant(VariantRef::Adt(_, i)) | Res::Variant(VariantRef::Builtin(_, i)) => {
-                let single = matches!(&t, Ty::Adt(a) if self.ck.adts[*a as usize].variants.len() == 1);
+                let single = matches!(&t, Ty::Adt(a) if self.adts[*a as usize].variants.len() == 1);
                 if !single {
                     self.test_tag(src, *i, fail);
                 }

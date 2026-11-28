@@ -1,0 +1,7 @@
+// ERROR H004 6:12
+struct Stack<T> {
+    items: Vec<T>,
+}
+fn main() {
+    let s: Stack = Stack { items: vec![1] };
+}

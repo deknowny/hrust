@@ -1,0 +1,164 @@
+// User traits: required and default methods, impls for user and built-in
+// types, supertraits, static trait methods, trait bounds on generics.
+use std::fmt;
+
+trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> String;
+    fn describe(&self) -> String {
+        format!("{} with area {:.2}", self.name(), self.area())
+    }
+    fn scaled_area(&self, k: f64) -> f64 {
+        self.area() * k * k
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Circle {
+    r: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rect {
+    w: f64,
+    h: f64,
+}
+
+impl Shape for Circle {
+    fn area(&self) -> f64 {
+        3.0 * self.r * self.r
+    }
+    fn name(&self) -> String {
+        String::from("circle")
+    }
+}
+
+impl Shape for Rect {
+    fn area(&self) -> f64 {
+        self.w * self.h
+    }
+    fn name(&self) -> String {
+        "rect".to_string()
+    }
+    fn describe(&self) -> String {
+        format!("a {}x{} rectangle", self.w, self.h)
+    }
+}
+
+trait Named {
+    fn label(&self) -> String;
+}
+
+trait Greeter: Named {
+    fn greet(&self) -> String {
+        format!("Hello, {}!", self.label())
+    }
+}
+
+struct Person {
+    first: String,
+    last: String,
+}
+
+impl Named for Person {
+    fn label(&self) -> String {
+        format!("{} {}", self.first, self.last)
+    }
+}
+
+impl Greeter for Person {}
+
+trait Double {
+    fn double(&self) -> Self;
+}
+
+impl Double for i32 {
+    fn double(&self) -> i32 {
+        *self * 2
+    }
+}
+
+impl Double for String {
+    fn double(&self) -> String {
+        format!("{}{}", self, self)
+    }
+}
+
+trait Zero {
+    fn zero() -> Self;
+    fn is_zero(&self) -> bool;
+}
+
+impl Zero for i64 {
+    fn zero() -> i64 {
+        0
+    }
+    fn is_zero(&self) -> bool {
+        *self == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V2 {
+    x: i64,
+    y: i64,
+}
+
+impl Zero for V2 {
+    fn zero() -> Self {
+        V2 { x: 0, y: 0 }
+    }
+    fn is_zero(&self) -> bool {
+        self.x == 0 && self.y == 0
+    }
+}
+
+impl fmt::Display for V2 {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+
+fn total_area<T: Shape>(items: &[T]) -> f64 {
+    let mut s = 0.0;
+    for it in items {
+        s += it.area();
+    }
+    s
+}
+
+fn print_all<T>(items: &[T])
+where
+    T: Shape + fmt::Debug,
+{
+    for it in items.iter() {
+        println!("{:?} -> {}", it, it.describe());
+    }
+}
+
+fn zeros<T: Zero + fmt::Display>() -> String {
+    let z = T::zero();
+    format!("{} zero={}", z, z.is_zero())
+}
+
+fn welcome(g: &impl Greeter) -> String {
+    g.greet()
+}
+
+fn main() {
+    let c = Circle { r: 2.0 };
+    let r = Rect { w: 3.0, h: 4.5 };
+    println!("{}", c.describe());
+    println!("{}", r.describe());
+    println!("{:.1}", c.scaled_area(2.0));
+    println!("{}", Shape::area(&r));
+    let cs = vec![Circle { r: 1.0 }, Circle { r: 0.5 }];
+    println!("total {:.3}", total_area(&cs));
+    print_all(&[r.clone(), Rect { w: 1.0, h: 1.0 }]);
+    let p = Person { first: "Ada".to_string(), last: "Lovelace".to_string() };
+    println!("{}", p.greet());
+    println!("{}", welcome(&p));
+    println!("{} {}", 21.double(), "ab".to_string().double());
+    println!("{}", zeros::<V2>());
+    println!("{} {}", i64::zero().is_zero(), V2::zero());
+}

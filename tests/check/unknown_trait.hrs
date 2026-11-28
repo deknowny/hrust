@@ -1,0 +1,4 @@
+// ERROR H002 3:6
+struct Sq;
+impl Shapely for Sq {}
+fn main() {}
