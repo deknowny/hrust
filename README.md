@@ -82,7 +82,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `vec!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` — full format specs (`{:>8.2}`, `{:#?}`, `{:08b}`, `{name}`, …)
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
-Not yet: generic traits, operator traits, lifetimes on structs, async, `macro_rules!`, I/O beyond stdout/stderr.
+Not yet: lifetimes checked in signatures, async, `macro_rules!`, I/O beyond stdout/stderr.
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
 ## Modes

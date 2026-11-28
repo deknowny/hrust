@@ -650,9 +650,11 @@ impl<'a> Builder<'a> {
                 }
                 _ => {
                     // `String + &str` consumes the left operand; the rest only read
-                    let consume = matches!(op, BinOp::Add) && !self.is_copy(&self.ty(l.id));
+                    // overloaded operators take both operands by value; `String + &str` the left one
+                    let overloaded = self.ck.t.res.contains_key(&e.id);
+                    let consume = overloaded || (matches!(op, BinOp::Add) && !self.is_copy(&self.ty(l.id)));
                     let a = self.operand(l, !consume);
-                    let b = self.operand(r, true);
+                    let b = self.operand(r, !overloaded);
                     self.op(dst, vec![a, b], false, pos);
                 }
             },

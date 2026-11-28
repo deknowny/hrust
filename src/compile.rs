@@ -497,18 +497,49 @@ impl<'a> Compiler<'a> {
             Some(x) => x,
             None => return Err(Diag::new("H900", format!("internal: no impl of trait for `{:?}`", st), pos)),
         };
+        // `method_args` = the trait's own generic arguments, then the method's
+        let ntrait = self.ck.traits[tid as usize].generics.len();
+        let own = &method_args[ntrait.min(method_args.len())..];
         if let Some(&f) = self.ck.impls[ii as usize].methods.get(name) {
             let mut args = iargs;
-            args.extend(method_args.iter().cloned());
+            args.extend(own.iter().cloned());
             return Ok(self.instance(f, args));
         }
+        let targs: Vec<Ty> = if method_args.len() >= ntrait {
+            method_args[..ntrait].to_vec()
+        } else {
+            let im = &self.ck.impls[ii as usize];
+            let m: HashMap<ParamId, Ty> = im.generics.iter().cloned().zip(iargs.iter().cloned()).collect();
+            im.trait_args.iter().map(|t| subst(t, &m)).collect()
+        };
         let decl = match self.ck.traits[tid as usize].methods.iter().find(|m| m.name == name) {
             Some(m) => m.fn_id,
             None => return Err(Diag::new("H900", "internal: unknown trait method", pos)),
         };
         let mut args = vec![st];
-        args.extend(method_args.iter().cloned());
+        args.extend(targs);
+        args.extend(own.iter().cloned());
         Ok(self.instance(decl, args))
+    }
+
+    /// The operator method recorded on an operator expression.
+    fn op_fn(&mut self, e: &Expr) -> CResult<u32> {
+        match self.ck.t.res.get(&e.id).cloned() {
+            Some(Res::Method { target, .. }) => Ok(self.target_fn(&target, e.id, e.pos)?.unwrap()),
+            _ => Err(Diag::new("H900", "internal: unresolved operator", e.pos)),
+        }
+    }
+
+    /// `IndexMut::index_mut` for the indexed value's type.
+    fn index_mut_fn(&mut self, b: &Expr, pos: Pos) -> CResult<u32> {
+        let bt = self.ck.t.ty.get(&b.id).cloned().unwrap_or_else(Ty::unit);
+        let bt = self.concrete(&bt);
+        let (ii, args) = match find_impl(&self.ck.impls, &TraitRef::Std("IndexMut".into()), &bt) {
+            Some(x) => x,
+            None => return Err(Diag::new("H006", "cannot assign through an index: the type does not implement `IndexMut`", pos)),
+        };
+        let f = self.ck.impls[ii as usize].methods["index_mut"];
+        Ok(self.instance(f, args))
     }
 
     /// Function index of a method call target at `node`.
@@ -1022,6 +1053,17 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Index(b, i, bpos) => {
                 let bt = self.ty(b.id);
+                if self.ck.t.res.contains_key(&e.id) {
+                    // `IndexMut::index_mut(&mut b, i)` returns the place
+                    let f = self.index_mut_fn(b, e.pos)?;
+                    let base = self.alloc_n(2);
+                    let br = self.place_ref(b)?;
+                    self.emit(Op::Move(base, br));
+                    self.expr_move(i, base + 1)?;
+                    let r = self.alloc();
+                    self.emit_at(Op::Call(f, base, 2, r), *bpos);
+                    return Ok(PlaceC::Ref(r));
+                }
                 if matches!(bt, Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _)) {
                     return Err(Diag::new("H006", "cannot assign through an index of a map (use `get_mut` or `entry`)", e.pos));
                 }
@@ -1187,6 +1229,12 @@ impl<'a> Compiler<'a> {
                 self.lit(l, &t, false, dst);
             }
             ExprKind::Path(_) => self.path_value(e, dst)?,
+            ExprKind::Unary(UnOp::Neg | UnOp::Not, x) if self.ck.t.res.contains_key(&e.id) => {
+                let base = self.alloc();
+                self.expr_move(x, base)?;
+                let f = self.op_fn(e)?;
+                self.emit_at(Op::Call(f, base, 1, dst), pos);
+            }
             ExprKind::Unary(op, x) => {
                 let t = self.ty(e.id);
                 match op {
@@ -1289,6 +1337,17 @@ impl<'a> Compiler<'a> {
                 }
                 self.unit(dst);
             }
+            ExprKind::AssignOp(_, l, r) if self.ck.t.res.contains_key(&e.id) => {
+                // `AddAssign::add_assign(&mut l, r)`
+                let base = self.alloc_n(2);
+                let lr = self.place_ref(l)?;
+                self.emit(Op::Move(base, lr));
+                self.expr_move(r, base + 1)?;
+                let f = self.op_fn(e)?;
+                let t = self.alloc();
+                self.emit_at(Op::Call(f, base, 2, t), pos);
+                self.unit(dst);
+            }
             ExprKind::AssignOp(op, l, r) => {
                 let lt = self.ty(l.id);
                 let imm = match lt {
@@ -1383,6 +1442,14 @@ impl<'a> Compiler<'a> {
             ExprKind::TupleField(x, i) => {
                 let r = self.expr_tmp(x)?;
                 self.emit(Op::Field(dst, r, *i as u32));
+            }
+            ExprKind::Index(b, i, bpos) if self.ck.t.res.contains_key(&e.id) => {
+                let base = self.alloc_n(2);
+                self.expr(b, base)?;
+                self.expr_move(i, base + 1)?;
+                let f = self.op_fn(e)?;
+                self.emit_at(Op::Call(f, base, 2, dst), *bpos);
+                self.emit(Op::Load(dst, dst));
             }
             ExprKind::Index(b, i, bpos) => {
                 let bt = self.ty(b.id);
@@ -1854,6 +1921,30 @@ impl<'a> Compiler<'a> {
                 return Ok(());
             }
             _ => {}
+        }
+        if self.ck.t.res.contains_key(&e.id) {
+            // operator overloading: `Add::add(l, r)`
+            let base = self.alloc_n(2);
+            self.expr_move(l, base)?;
+            self.expr_move(r, base + 1)?;
+            let f = self.op_fn(e)?;
+            self.emit_at(Op::Call(f, base, 2, dst), pos);
+            return Ok(());
+        }
+        // a generic operand (`T: Add`) instantiated with a user type: its impl
+        if let (Ty::Adt(_), Some(tr)) = (self.ty(l.id), crate::check::bin_trait_name(op)) {
+            let lt0 = self.ck.t.ty.get(&l.id).cloned().unwrap_or_else(Ty::unit);
+            let lc = self.concrete(&lt0);
+            if let Some((ii, args)) = find_impl(&self.ck.impls, &TraitRef::Std(tr.into()), &lc) {
+                if let Some(&f) = self.ck.impls[ii as usize].methods.get(crate::check::op_method(tr).unwrap_or("")) {
+                    let fi = self.instance(f, args);
+                    let base = self.alloc_n(2);
+                    self.expr_move(l, base)?;
+                    self.expr_move(r, base + 1)?;
+                    self.emit_at(Op::Call(fi, base, 2, dst), pos);
+                    return Ok(());
+                }
+            }
         }
         let mut lt = self.ty(l.id);
         if let Ty::App(Con::Duration, _) = lt {
