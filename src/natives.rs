@@ -1824,6 +1824,36 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
 
         // ---------------------------------------------------------- maps & sets
+        // `*m.entry(k).or_insert(d) op= x` on an integer HashMap value, fused
+        // by the compiler: args [map (moved in), k, d, x], aux = op << 8 | int type
+        "hmap.entry_op" => n(|vm, a, x| {
+            let k = vm.arg(a, 1)?;
+            let d = vm.arg(a, 2)?;
+            let rhs = int(&vm.arg(a, 3)?)?;
+            let t = IntTy::from_code(x & 0xff);
+            let op = match x >> 8 {
+                0 => IntOp::Add,
+                1 => IntOp::Sub,
+                _ => IntOp::Mul,
+            };
+            match &mut vm.stack[a.base] {
+                Value::Map(m) => {
+                    let m = Rc::make_mut(m);
+                    if m.get(&k).is_none() {
+                        m.insert(k.clone(), d);
+                    }
+                    match m.get_mut(&k) {
+                        Some(slot) => {
+                            let old = int(slot)?;
+                            *slot = Value::Int(int_bin(op, t, old, rhs)?);
+                            Ok(Value::Unit)
+                        }
+                        None => Err(Trap::internal("entry vanished")),
+                    }
+                }
+                v => Err(type_err("map", v)),
+            }
+        }),
         k if k.starts_with("map.") || k.starts_with("bmap.") => map_native(k.split_once('.').unwrap().1),
         k if k.starts_with("set.") || k.starts_with("bset.") => set_native(k.split_once('.').unwrap().1),
         k if k.starts_with("entry.") => entry_native(&k[6..]),

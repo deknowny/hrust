@@ -1400,6 +1400,7 @@ impl<'a> Compiler<'a> {
                 self.emit_at(Op::Call(f, base, 2, t), pos);
                 self.unit(dst);
             }
+            ExprKind::AssignOp(op, l, r) if self.try_entry_op(*op, l, r, pos)? => self.unit(dst),
             ExprKind::AssignOp(op, l, r) => {
                 let lt = self.ty(l.id);
                 let imm = match lt {
@@ -2245,6 +2246,59 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
         }
         Ok(())
+    }
+
+    /// `*m.entry(k).or_insert(d) op= x` with `m` an owned local `HashMap` of
+    /// integers: one native call on the map moved into its argument register
+    /// (no reference, no `Entry`, one hash lookup when the key exists).
+    /// Rust evaluates `x` first for primitive compound assignment, then `k`, `d`.
+    fn try_entry_op(&mut self, op: BinOp, l: &Expr, r: &Expr, pos: Pos) -> CResult<bool> {
+        let code = match op {
+            BinOp::Add => 0,
+            BinOp::Sub => 1,
+            BinOp::Mul => 2,
+            _ => return Ok(false),
+        };
+        let call = match &l.kind {
+            ExprKind::Unary(UnOp::Deref, c) => c,
+            _ => return Ok(false),
+        };
+        let (entry, d) = match &call.kind {
+            ExprKind::MethodCall { recv, name, args, .. } if name == "or_insert" && args.len() == 1 => (recv, &args[0]),
+            _ => return Ok(false),
+        };
+        let (m, k) = match &entry.kind {
+            ExprKind::MethodCall { recv, name, args, .. } if name == "entry" && args.len() == 1 => (recv, &args[0]),
+            _ => return Ok(false),
+        };
+        if self.native_method(call).as_deref() != Some("entry.or_insert") || self.native_method(entry).as_deref() != Some("map.entry") {
+            return Ok(false);
+        }
+        let m_lid = match self.local_of(m) {
+            Some(x) => x,
+            None => return Ok(false),
+        };
+        let it = match self.ck.t.raw_locals.get(m_lid as usize).cloned().map(|t| self.rt(&t)) {
+            Some(Ty::App(Con::HashMap, a)) if self.ck.t.locals[m_lid as usize].owned => match a.get(1) {
+                Some(Ty::Int(it)) => *it,
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let mreg = match self.st.locals.get(&m_lid) {
+            Some(Slot::Reg(r)) => *r,
+            _ => return Ok(false),
+        };
+        let base = self.alloc_n(4);
+        self.expr(r, base + 3)?;
+        self.expr_move(k, base + 1)?;
+        self.expr_move(d, base + 2)?;
+        self.emit(Op::Take(base, mreg));
+        let id = self.nat("hmap.entry_op", pos)?;
+        let t = self.alloc();
+        self.emit_at(Op::Native(id, base, 4, t, (code << 8) | it.code()), pos);
+        self.emit(Op::Take(mreg, base));
+        Ok(true)
     }
 
     /// Native iterator method behind a method call (`"iter.map"`, ...).
