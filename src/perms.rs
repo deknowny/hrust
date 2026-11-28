@@ -95,6 +95,26 @@ impl Permissions {
         Err(format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(",")))
     }
 
+    /// Check that `host:port` may be connected to (`--allow-net[=HOST[:PORT],..]`).
+    pub fn check_host(&self, host: &str, port: u16) -> Result<(), String> {
+        let list = match &self.net {
+            None => return Err(format!("hrust: connecting to \"{}:{}\" requires --allow-net", host, port)),
+            Some(l) => l,
+        };
+        if list.is_empty() {
+            return Ok(());
+        }
+        let h = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+        let hp = format!("{}:{}", h, port);
+        if list.iter().any(|x| {
+            let x = x.to_ascii_lowercase();
+            x == h || x == hp
+        }) {
+            return Ok(());
+        }
+        Err(format!("hrust: host \"{}:{}\" is outside --allow-net=\"{}\"", host, port, list.join(",")))
+    }
+
     /// Parse one command-line flag; returns false if it is not a permission flag.
     pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
         let (name, value) = match flag.split_once('=') {

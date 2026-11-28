@@ -14,12 +14,17 @@ pub const BATTERIES: &[(&str, &str, &str)] = &[
     ("regex", "<batteries>/regex.hrs", include_str!("../batteries/regex.hrs")),
     ("humantime", "<batteries>/humantime.hrs", include_str!("../batteries/humantime.hrs")),
     ("std_process", "<batteries>/std_process.hrs", include_str!("../batteries/std_process.hrs")),
+    ("std_net", "<batteries>/std_net.hrs", include_str!("../batteries/std_net.hrs")),
+    ("ureq", "<batteries>/ureq.hrs", include_str!("../batteries/ureq.hrs")),
 ];
+
+/// Batteries whose mention needs a capability (`ureq::get` needs `--allow-net`).
+pub const BATTERY_CAPS: &[(&str, &str)] = &[("ureq", "net")];
 
 /// Parts of std implemented as batteries: `std::<module>::Item` paths (all
 /// items but `except`) are rewritten to the battery, which needs `--allow-<cap>`.
 /// (std module, battery, capability, items that stay native)
-pub const STD_OVERLAYS: &[(&str, &str, &str, &[&str])] = &[("process", "std_process", "run", &["exit"])];
+pub const STD_OVERLAYS: &[(&str, &str, &str, &[&str])] = &[("process", "std_process", "run", &["exit"]), ("net", "std_net", "net", &[])];
 
 /// The battery a std path is served by: `std::process::Command` -> `std_process::Command`.
 pub fn std_overlay(path: &[String]) -> Option<Vec<String>> {
@@ -53,13 +58,14 @@ pub fn std_mentions(toks: &[Token], out: &mut Vec<(&'static str, &'static str, c
     }
 }
 
-/// Battery crates named in a token stream (`name ::`).
-pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>) {
+/// Battery crates named in a token stream (`name ::`), with the first mention.
+pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>, at: &mut Vec<(&'static str, crate::diag::Pos)>) {
     for w in toks.windows(2) {
         if let (Tok::Ident(n), Tok::Punct("::")) = (&w[0].tok, &w[1].tok) {
             if let Some((name, _, _)) = BATTERIES.iter().find(|b| b.0 == n) {
                 if !out.contains(name) {
                     out.push(name);
+                    at.push((name, w[0].pos));
                 }
             }
         }

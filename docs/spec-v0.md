@@ -120,6 +120,8 @@ Statements and expressions
   sign, `#`, `0`, width, precision (incl. `$` and `*` forms), `x X o b e`.
 - `macro_rules!` (§2.1).
 
+Byte literals `b'a'` and byte strings `b"GET /\r\n"` (`&[u8; N]`).
+
 Patterns: `_`, bindings (`mut`, `ref`, `ref mut`, `x @ p`), literals (incl.
 negative numbers, chars, strings), ranges `a..=b`, tuples, structs (`..`),
 tuple structs/variants, paths, or-patterns, `&p`, slice patterns
@@ -453,6 +455,23 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   child's output through the program's own stdout/stderr, after the text
   printed so far (Rust's line-buffered stdout may still hold a partial line).
   Not in v0: `spawn` / `Child`, writing to a child's stdin.
+- `std::net` (std overlay, battery `std_net`): `TcpStream::connect`
+  (`"host:port"`, `(host, port)`), `read`, `read_to_end`, `read_to_string`,
+  `write`, `write_all`, `flush`, `shutdown(Shutdown::..)`,
+  `set_read_timeout`; client side only (no listeners in v0). Naming
+  `std::net` needs `--allow-net` (H013); `--allow-net=HOST[:PORT],...` limits
+  connections, others fail with `io::Error` PermissionDenied (`hrust: host
+  "x:80" is outside --allow-net="y"`). Leaf primitives `hrust_rt::tcp_*`
+  (blocking: a fiber waiting on the network blocks the VM).
+- `ureq` (HTTP/1.1 client, the ureq 2.x API, on `std::net`; needs
+  `--allow-net`): `get`, `post`, `put`, `delete`, `head`, `patch`, `request`;
+  `Request::set`, `query` (form-encoded), `call`, `send_string`, `send_bytes`;
+  `Response::status`, `status_text`, `header`, `headers_names`,
+  `content_type`, `charset`, `get_url`, `into_string`; 4xx/5xx are
+  `Error::Status(code, response)`, transport errors `Error::Transport` with
+  `kind()`. Redirects of GET/HEAD (and 303) are followed; bodies by
+  `Content-Length`, chunked or until close. `http://` only: there is no TLS in
+  the VM (an `https://` URL is a transport error `UnknownScheme`).
 - `humantime` (time formatting on std time): `format_rfc3339`,
   `format_rfc3339_seconds/millis/micros/nanos` (UTC, `Display`),
   `parse_rfc3339`, `parse_rfc3339_weak`, `TimestampError`; `format_duration`

@@ -152,6 +152,48 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             toks.push(Token::new(Tok::Byte(ch as u32 as u8), pos));
             continue;
         }
+        if c == 'b' && i + 1 < chars.len() && chars[i + 1] == '"' {
+            // byte string `b"..."`: the tokens of `&[b'.', ..]` (type `&[u8; N]`)
+            adv!();
+            adv!();
+            let mut bytes = Vec::new();
+            loop {
+                if i >= chars.len() {
+                    return Err(Diag::new("H001", "unterminated byte string literal", pos));
+                }
+                if chars[i] == '"' {
+                    adv!();
+                    break;
+                }
+                if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+                    adv!();
+                    while i < chars.len() && chars[i].is_whitespace() {
+                        adv!();
+                    }
+                    continue;
+                }
+                let ch = lex_char_body(&chars, &mut i, &mut line, &mut col, pos)?;
+                if (ch as u32) > 255 || (!ch.is_ascii() && chars.get(i.wrapping_sub(1)) == Some(&ch)) {
+                    return Err(Diag::new("H001", "non-ASCII character in byte string literal", pos));
+                }
+                bytes.push(ch as u32 as u8);
+            }
+            toks.push(Token::new(Tok::Punct("&"), pos));
+            toks.push(Token::new(Tok::Punct("["), pos));
+            if bytes.is_empty() {
+                toks.push(Token::new(Tok::Int(0, Some("u8".to_string())), pos));
+                toks.push(Token::new(Tok::Punct(";"), pos));
+                toks.push(Token::new(Tok::Int(0, None), pos));
+            }
+            for (k, b) in bytes.iter().enumerate() {
+                if k > 0 {
+                    toks.push(Token::new(Tok::Punct(","), pos));
+                }
+                toks.push(Token::new(Tok::Byte(*b), pos));
+            }
+            toks.push(Token::new(Tok::Punct("]"), pos));
+            continue;
+        }
         if c.is_alphabetic() || c == '_' {
             let mut s = String::new();
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {

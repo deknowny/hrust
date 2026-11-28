@@ -86,7 +86,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
 - type aliases (`type Result<T> = std::result::Result<T, E>;`), manual `impl Debug`
-- batteries — crates written in the hrust subset, under the real crates' names and with their output: `serde_json`, `regex`, `humantime` ([spec §6.1](docs/spec-v0.md#61-batteries))
+- batteries — crates written in the hrust subset, under the real crates' names and with their output: `serde_json`, `regex`, `humantime`, `ureq`, and `std::process` / `std::net` ([spec §6.1](docs/spec-v0.md#61-batteries))
 
 - `macro_rules!`: several rules, fragments (`expr`, `ident`, `ty`, `tt`, `literal`, `block`, `pat`, …), repetitions, recursion, hygiene, textual scope through modules and `#[macro_use]`
 
@@ -152,7 +152,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Permissions
 
 - [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path outside → `io::Error` PermissionDenied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs); `use std::fs` without the flag is H013
-- [ ] `--allow-net[=HOST]`: networking limited to HOST
+- [x] `--allow-net[=HOST]`: `std::net::TcpStream` and the `ureq` HTTP client limited to HOST (`http://` only in v0); without it H013, another host is `io::Error` PermissionDenied — [http_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/http_basics.hrs) (identical to std + ureq against a local server), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-run[=PROG]`: `std::process::Command` (`output`, `status`, args, env, `current_dir`, `Stdio`) limited to PROG; without it `std::process` (but `process::exit`) is H013, a program outside the list is `io::Error` PermissionDenied — [process_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/process_basics.hrs) (identical to std), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
 - [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it both run on the deterministic virtual clock (`SystemTime` starts at `--epoch`, default 0) and move only with `sleep`

@@ -1083,7 +1083,9 @@ impl Checker {
 
     pub fn check_program(mut self, prog: &Program) -> CResult<Checked> {
         // std overlays need their capability by mention (`use std::process::Command`)
-        for (cap, what, pos) in &prog.caps {
+        let mut caps = prog.caps.clone();
+        caps.sort_by_key(|c| (c.2.file, c.2.line, c.2.col));
+        for (cap, what, pos) in &caps {
             self.require(cap, what, *pos)?;
         }
         self.battery_files = prog.battery_files.clone();
@@ -4450,25 +4452,14 @@ impl Checker {
                 self.native_call(callee, "identity_unit", Aux::None);
                 return Ok(Some(Ty::App(if full == "io::stdin" { Con::Stdin } else { Con::Stdout }, vec![])));
             }
-            "hrust_rt::process_run" if self.battery_files.contains(&pos.file) => {
-                // (program, args, env set, env removed, env clear, dir, stdin, modes) ->
-                // (raw wait status, code or -1, stdout, stderr)
-                let s = Ty::string;
-                let bytes = || Ty::vec(Ty::Int(IntTy::U8));
-                let params = vec![
-                    s(),
-                    Ty::vec(s()),
-                    Ty::vec(Ty::Tuple(vec![s(), s()])),
-                    Ty::vec(s()),
-                    Ty::Bool,
-                    s(),
-                    bytes(),
-                    Ty::Tuple(vec![Ty::Int(IntTy::U8), Ty::Int(IntTy::U8), Ty::Int(IntTy::U8)]),
-                ];
-                self.check_args(args, &params, pos, "`hrust_rt::process_run`")?;
-                self.native_call(callee, "rt.process_run", Aux::None);
-                let out = Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32), bytes(), bytes()]);
-                return Ok(Some(Ty::result(out, Ty::App(Con::IoError, vec![]))));
+            f if f.starts_with("hrust_rt::") && self.battery_files.contains(&pos.file) => {
+                let (params, ret) = match rt_sig(&f["hrust_rt::".len()..]) {
+                    Some(x) => x,
+                    None => return Err(Diag::new("H002", format!("cannot find function `{}`", f), callee.pos)),
+                };
+                self.check_args(args, &params, pos, &format!("`{}`", f))?;
+                self.native_call(callee, &format!("rt.{}", &f["hrust_rt::".len()..]), Aux::None);
+                return Ok(Some(ret));
             }
             "process::exit" => {
                 self.check_args(args, &[Ty::Int(IntTy::I32)], pos, "`process::exit`")?;
@@ -7171,6 +7162,48 @@ pub fn variant_field_tys(adts: &[AdtDef], a: AdtId, i: u32, args: &[Ty]) -> Vec<
 
 /// Find an impl of `tr` whose self type matches the concrete type `t`; returns the
 /// impl and its generic arguments.
+/// Signatures of the leaf primitives batteries call (`hrust_rt::NAME`, VM
+/// natives `rt.NAME`; `batteries/hrust_rt.rs` on std for native builds).
+fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
+    let s = Ty::string;
+    let bytes = || Ty::vec(Ty::Int(IntTy::U8));
+    let io = |t: Ty| Ty::result(t, Ty::App(Con::IoError, vec![]));
+    let u64t = || Ty::Int(IntTy::U64);
+    Some(match name {
+        // (program, args, env set, env removed, env clear, dir, stdin, (stdin, stdout, stderr) modes)
+        // -> (raw wait status, exit code or i32::MIN, stdout, stderr)
+        "process_run" => (
+            vec![
+                s(),
+                Ty::vec(s()),
+                Ty::vec(Ty::Tuple(vec![s(), s()])),
+                Ty::vec(s()),
+                Ty::Bool,
+                s(),
+                bytes(),
+                Ty::Tuple(vec![Ty::Int(IntTy::U8), Ty::Int(IntTy::U8), Ty::Int(IntTy::U8)]),
+            ],
+            io(Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32), bytes(), bytes()])),
+        ),
+        // (host, port, timeout ms or 0) -> socket handle
+        "tcp_connect" => (vec![s(), Ty::Int(IntTy::U16), u64t()], io(u64t())),
+        // (handle, bytes) -> bytes written (all of them)
+        "tcp_write" => (vec![u64t(), bytes()], io(Ty::Int(IntTy::Usize))),
+        // (handle, at most) -> bytes read (empty at the end of the stream)
+        "tcp_read" => (vec![u64t(), Ty::Int(IntTy::Usize)], io(bytes())),
+        // (handle, 0 read / 1 write / 2 both)
+        "tcp_shutdown" => (vec![u64t(), Ty::Int(IntTy::U8)], io(Ty::unit())),
+        // (handle, read timeout ms or 0 for none)
+        "tcp_timeout" => (vec![u64t(), u64t()], io(Ty::unit())),
+        "tcp_close" => (vec![u64t()], Ty::unit()),
+        // (ErrorKind name, message) -> an `io::Error`
+        "io_error" => (vec![s(), s()], Ty::App(Con::IoError, vec![])),
+        // (handle) -> "ip:port" of the peer
+        "tcp_peer" => (vec![u64t()], io(s())),
+        _ => return None,
+    })
+}
+
 pub fn find_impl(impls: &[ImplDef], tr: &TraitRef, t: &Ty) -> Option<(ImplId, Vec<Ty>)> {
     for (i, im) in impls.iter().enumerate() {
         if im.trait_.as_ref() != Some(tr) {

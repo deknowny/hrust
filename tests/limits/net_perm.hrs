@@ -1,0 +1,12 @@
+use std::net::TcpStream;
+
+fn main() {
+    match TcpStream::connect("example.com:80") {
+        Ok(_) => println!("connected"),
+        Err(e) => println!("{}", e),
+    }
+    match ureq::get("http://example.com/").call() {
+        Ok(_) => println!("fetched"),
+        Err(e) => println!("{}", e),
+    }
+}

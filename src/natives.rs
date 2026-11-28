@@ -208,6 +208,24 @@ fn io_err(e: &std::io::Error) -> Value {
     Value::tuple(vec![Value::str(e.to_string()), Value::str(format!("{:?}", e))])
 }
 
+/// `io::ErrorKind` by name (`hrust_rt::io_error`).
+pub fn io_kind(name: &str) -> std::io::ErrorKind {
+    use std::io::ErrorKind as K;
+    match name {
+        "NotFound" => K::NotFound,
+        "PermissionDenied" => K::PermissionDenied,
+        "ConnectionRefused" => K::ConnectionRefused,
+        "ConnectionReset" => K::ConnectionReset,
+        "NotConnected" => K::NotConnected,
+        "InvalidInput" => K::InvalidInput,
+        "InvalidData" => K::InvalidData,
+        "TimedOut" => K::TimedOut,
+        "UnexpectedEof" => K::UnexpectedEof,
+        "Unsupported" => K::Unsupported,
+        _ => K::Other,
+    }
+}
+
 fn io_res(r: std::io::Result<Value>) -> Value {
     match r {
         Ok(v) => Value::ok(v),
@@ -1083,6 +1101,115 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let raw = out.status.code().unwrap_or(1) << 8;
             let code = out.status.code().unwrap_or(i32::MIN);
             Ok(Value::ok(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64), bytes(so), bytes(se)])))
+        }),
+        "rt.tcp_connect" => n(|vm, a, _| {
+            let host = sv(&vm.arg(a, 0)?)?.s.clone();
+            let port = int(&vm.arg(a, 1)?)? as u16;
+            let ms = int(&vm.arg(a, 2)?)? as u64;
+            if let Err(m) = vm.perms.check_host(&host, port) {
+                return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
+            }
+            vm.charge(10_000)?;
+            use std::net::ToSocketAddrs;
+            let r = (host.as_str(), port).to_socket_addrs().and_then(|addrs| {
+                let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve to any address");
+                for addr in addrs {
+                    let c = if ms > 0 {
+                        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(ms))
+                    } else {
+                        std::net::TcpStream::connect(addr)
+                    };
+                    match c {
+                        Ok(s) => return Ok(s),
+                        Err(e) => last = e,
+                    }
+                }
+                Err(last)
+            });
+            Ok(match r {
+                Ok(s) => {
+                    let id = vm.next_socket;
+                    vm.next_socket += 1;
+                    vm.sockets.insert(id, s);
+                    Value::ok(Value::Int(id as i64))
+                }
+                Err(e) => Value::err(io_err(&e)),
+            })
+        }),
+        "rt.tcp_write" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            let data: Vec<u8> = vv(&vm.arg(a, 1)?)?.v.iter().map(|x| int(x).map(|b| b as u8)).collect::<VResult<_>>()?;
+            vm.charge(data.len() as u64 / 16 + 100)?;
+            use std::io::Write;
+            let r = match vm.sockets.get_mut(&id) {
+                Some(s) => s.write_all(&data).map(|_| data.len()),
+                None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
+            };
+            Ok(io_res(r.map(|n| Value::Int(n as i64))))
+        }),
+        "rt.tcp_read" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            let max = (int(&vm.arg(a, 1)?)? as usize).min(1 << 20);
+            vm.charge(max as u64 / 16 + 100)?;
+            use std::io::Read;
+            let r = match vm.sockets.get_mut(&id) {
+                Some(s) => {
+                    let mut buf = vec![0u8; max];
+                    s.read(&mut buf).map(|n| {
+                        buf.truncate(n);
+                        buf
+                    })
+                }
+                None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
+            };
+            match r {
+                Ok(b) => {
+                    charge_mem((b.len() * SLOT) as u64)?;
+                    Ok(Value::ok(Value::vec(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+                }
+                Err(e) => Ok(Value::err(io_err(&e))),
+            }
+        }),
+        "rt.tcp_shutdown" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            let how = match int(&vm.arg(a, 1)?)? {
+                0 => std::net::Shutdown::Read,
+                1 => std::net::Shutdown::Write,
+                _ => std::net::Shutdown::Both,
+            };
+            let r = match vm.sockets.get(&id) {
+                Some(s) => s.shutdown(how),
+                None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
+            };
+            Ok(io_res(r.map(|_| Value::Unit)))
+        }),
+        "rt.tcp_timeout" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            let ms = int(&vm.arg(a, 1)?)? as u64;
+            let t = if ms == 0 { None } else { Some(std::time::Duration::from_millis(ms)) };
+            let r = match vm.sockets.get(&id) {
+                Some(s) => s.set_read_timeout(t).and_then(|_| s.set_write_timeout(t)),
+                None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
+            };
+            Ok(io_res(r.map(|_| Value::Unit)))
+        }),
+        "rt.io_error" => n(|vm, a, _| {
+            let kind = sv(&vm.arg(a, 0)?)?.s.clone();
+            let msg = sv(&vm.arg(a, 1)?)?.s.clone();
+            Ok(io_err(&std::io::Error::new(io_kind(&kind), msg)))
+        }),
+        "rt.tcp_close" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            vm.sockets.remove(&id);
+            Ok(Value::Unit)
+        }),
+        "rt.tcp_peer" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            let r = match vm.sockets.get(&id) {
+                Some(s) => s.peer_addr().map(|p| p.to_string()),
+                None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
+            };
+            Ok(io_res(r.map(Value::str)))
         }),
         "process::exit" => n(|vm, a, _| {
             let c = int(&vm.arg(a, 0)?)? as i32;
