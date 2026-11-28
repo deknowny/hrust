@@ -256,3 +256,26 @@ fn fused_iterator_loop_is_a_safe_point() {
         assert_eq!(r.stdout, full.stdout);
     })
 }
+
+#[test]
+fn iter_mut_loop_snapshot_resumes() {
+    big(|| {
+        // a lowered `iter_mut` loop holds the element in a register while
+        // the vector has a hole: a snapshot must carry both
+        let src = "#[derive(Debug)] struct P { x: f64, n: u64 } impl P { fn step(&mut self) { self.x += 0.5; self.n += 1; } } \
+                   fn main() { let mut ps: Vec<P> = (0..50).map(|i| P { x: i as f64, n: 0 }).collect(); \
+                   for _ in 0..200 { for p in ps.iter_mut() { p.step(); if p.x > 60.0 { p.x -= 60.0; } } } \
+                   let s: f64 = ps.iter().map(|p| p.x).sum(); println!(\"{} {:?}\", s, ps[7]); }";
+        let prog = hrust::compile_source(src, "itermut.hrs").unwrap();
+        let full = hrust::run_program(&prog, &Limits::default(), true);
+        assert_eq!(full.code, 0, "{}", full.stderr);
+        for at_step in [1_000u64, 7_777, 33_333] {
+            let limits = Limits { snapshot: at(at_step), ..Default::default() };
+            let out = hrust::run_program(&prog, &limits, true);
+            assert_eq!(out.code, EXIT_SNAPSHOT, "{}", out.stderr);
+            let r = hrust::resume_program(out.snapshot.as_ref().unwrap(), &ResumeOptions::default(), true).unwrap();
+            assert_eq!(r.code, 0);
+            assert_eq!(r.stdout, full.stdout);
+        }
+    })
+}

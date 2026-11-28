@@ -4,7 +4,7 @@
 //! change (jump targets, spans and fuel stay valid).
 
 use crate::bytecode::{CmpOp, IntOp, Op, Program};
-use crate::types::IntTy;
+use crate::types::{FloatTy, IntTy};
 
 fn is_s64(t: IntTy) -> bool {
     matches!(t, IntTy::I64 | IntTy::Isize)
@@ -39,6 +39,13 @@ fn op(o: Op) -> Op {
             IntOp::Add => AddU(d, a, b),
             IntOp::Sub => SubU(d, a, b),
             IntOp::Mul => MulU(d, a, b),
+            _ => o,
+        },
+        FBin(fo, FloatTy::F64, d, a, b) => match fo {
+            IntOp::Add => FAdd(d, a, b),
+            IntOp::Sub => FSub(d, a, b),
+            IntOp::Mul => FMul(d, a, b),
+            IntOp::Div => FDiv(d, a, b),
             _ => o,
         },
         IBin(IntOp::Add, IntTy::I32, d, a, b) => Add32(d, a, b),
@@ -123,6 +130,7 @@ fn write_of(o: &Op) -> Option<Write> {
         AddS(d, _, _) | SubS(d, _, _) | MulS(d, _, _) | AddU(d, _, _) | SubU(d, _, _) | MulU(d, _, _) => Scalar(d),
         AddSK(d, _, _) | SubSK(d, _, _) | AddUK(d, _, _) | SubUK(d, _, _) | RemUK(d, _, _) | MulSK(d, _, _) | MulUK(d, _, _) => Scalar(d),
         WAdd64(d, _, _) | WSub64(d, _, _) | WMul64(d, _, _) => Scalar(d),
+        FAdd(d, _, _) | FSub(d, _, _) | FMul(d, _, _) | FDiv(d, _, _) => Scalar(d),
         Add32(d, _, _) | Sub32(d, _, _) | Add32K(d, _, _) | Sub32K(d, _, _) => Scalar(d),
         Move(d, s) | Take(d, s) => Copy(d, s),
         Const(d, _) | Load(d, _) | StrAdd(d, _, _) | Variant(d, _) | FuncRef(d, _) => Any(d),
@@ -130,10 +138,11 @@ fn write_of(o: &Op) -> Option<Write> {
         MakeTuple(d, _, _) | MakeVec(d, _, _) | MakeEnum(d, _, _, _) | MakeClosure(d, _, _, _, _) => Any(d),
         Field(d, _, _) | Proj(d, _, _) | ProjDeref(d, _) | Unref(d, _) | Index(d, _, _) => Any(d),
         ProjIndex(d, _, _, _) | ProjSlice(d, _, _, _) | RefLocal(d, _) | RefField(d, _, _) | RefIndex(d, _, _) => Any(d),
+        TakeElem(d, _, _) => Any(d),
         Format(d, _, _) | IntoIter(d, _, _) | IterNext(d, _, _) | SetField(d, _, _) => Any(d),
         // no register written (Drop only resets to Unit)
-        Fuel(_) | Jmp(_) | JmpIf(..) | JmpIfNot(..) | JmpICmpNot(..) | JmpICmpKNot(..) | Ret(_) | Print(..) | Panic(_) | Drop(_)
-        | StoreRef(..) | Unreachable => return None,
+        Fuel(_) | Jmp(_) | JmpIf(..) | JmpIfNot(..) | JmpICmpNot(..) | JmpICmpKNot(..) | JmpFCmp(..) | JmpFCmpK(..) | Ret(_)
+        | Print(..) | Panic(_) | Drop(_) | StoreRef(..) | PutElem(..) | Unreachable => return None,
         JmpEq(..) | JmpNe(..) | JmpLtS(..) | JmpLeS(..) | JmpGtS(..) | JmpGeS(..) | JmpLtU(..) | JmpLeU(..) | JmpGtU(..) | JmpGeU(..) => {
             return None
         }

@@ -1473,6 +1473,47 @@ impl<'p> Vm<'p> {
                         };
                         put!(r!(d), Bool, res);
                     }
+                    Op::FAdd(d, a, b) => {
+                        let v = float!(r!(a)) + float!(r!(b));
+                        put!(r!(d), Float, v);
+                    }
+                    Op::FSub(d, a, b) => {
+                        let v = float!(r!(a)) - float!(r!(b));
+                        put!(r!(d), Float, v);
+                    }
+                    Op::FMul(d, a, b) => {
+                        let v = float!(r!(a)) * float!(r!(b));
+                        put!(r!(d), Float, v);
+                    }
+                    Op::FDiv(d, a, b) => {
+                        let v = float!(r!(a)) / float!(r!(b));
+                        put!(r!(d), Float, v);
+                    }
+                    Op::FNeg(d, s) => {
+                        let v = -float!(r!(s));
+                        put!(r!(d), Float, v);
+                    }
+                    Op::JmpFCmp(o, when, a, b, t) => {
+                        let x = float!(r!(a));
+                        let y = float!(r!(b));
+                        let res = match x.partial_cmp(&y) {
+                            Some(ord) => cmp_holds(o, ord),
+                            None => o == CmpOp::Ne,
+                        };
+                        jmp_if!(res == when, t);
+                    }
+                    Op::JmpFCmpK(o, when, a, k, t) => {
+                        let x = float!(r!(a));
+                        let y = match prog.consts[k as usize] {
+                            Value::Float(y) => y,
+                            _ => tr!(Err(Trap::internal("bad float constant"))),
+                        };
+                        let res = match x.partial_cmp(&y) {
+                            Some(ord) => cmp_holds(o, ord),
+                            None => o == CmpOp::Ne,
+                        };
+                        jmp_if!(res == when, t);
+                    }
                     Op::Jmp(t) => pc = t as usize,
                     Op::JmpIf(c, t) => {
                         if boolean!(r!(c)) {
@@ -1672,7 +1713,15 @@ impl<'p> Vm<'p> {
                     }
                     Op::SetField(b, i, s) => {
                         let v = std::mem::take(&mut st[r!(s)]);
-                        with_self!(self.set_field(r!(b), i, v));
+                        // fast path: the local holds the struct itself
+                        let slot = match &mut st[r!(b)] {
+                            Value::Tuple(h) | Value::Enum(_, h) => Rc::make_mut(h).v.get_mut(i as usize),
+                            _ => None,
+                        };
+                        match slot {
+                            Some(x) => *x = v,
+                            None => with_self!(self.set_field(r!(b), i, v)),
+                        }
                     }
                     Op::IterNext(d, it, target) => {
                         self.frames[fi].pc = pc as u32;
@@ -1908,6 +1957,35 @@ impl<'p> Vm<'p> {
                     v => tr!(Err(type_err("reference", v))),
                 };
                 self.stack[r!(d)] = v;
+            }
+            Op::TakeElem(d, v, i) => {
+                let idx = match self.stack[r!(i)] {
+                    Value::Int(x) => x as usize,
+                    _ => usize::MAX,
+                };
+                let e = match &mut self.stack[r!(v)] {
+                    Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx).map(std::mem::take),
+                    _ => None,
+                };
+                match e {
+                    Some(e) => self.stack[r!(d)] = e,
+                    None => return Err(Trap::internal("bad element take")),
+                }
+            }
+            Op::PutElem(v, i, s) => {
+                let e = std::mem::take(&mut self.stack[r!(s)]);
+                let idx = match self.stack[r!(i)] {
+                    Value::Int(x) => x as usize,
+                    _ => usize::MAX,
+                };
+                let slot = match &mut self.stack[r!(v)] {
+                    Value::Vec(h) => Rc::make_mut(h).v.get_mut(idx),
+                    _ => None,
+                };
+                match slot {
+                    Some(x) => *x = e,
+                    None => return Err(Trap::internal("bad element put")),
+                }
             }
             Op::RefIndex(d, s, i) => {
                 let idx = tr!(self.int_at(r!(i))) as u64 as usize;

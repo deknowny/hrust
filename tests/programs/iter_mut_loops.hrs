@@ -1,0 +1,164 @@
+// `for p in v.iter_mut()` over a local Vec or array (lowered to an index
+// loop that holds the element in p's register) and near misses that take
+// the general path.
+
+#[derive(Debug, Clone)]
+struct Item {
+    name: String,
+    hits: u32,
+    tags: Vec<u32>,
+    pos: (i32, i32),
+}
+
+impl Item {
+    fn bump(&mut self, by: u32) {
+        self.hits += by;
+    }
+    fn rename(&mut self, s: &str) -> String {
+        let old = self.name.clone();
+        self.name = s.to_string();
+        old
+    }
+    fn score(&self) -> u32 {
+        self.hits * 10 + self.tags.len() as u32
+    }
+}
+
+fn mk(n: u32) -> Vec<Item> {
+    (0..n).map(|i| Item { name: format!("i{}", i), hits: i, tags: vec![i], pos: (i as i32, -(i as i32)) }).collect()
+}
+
+fn bump_all(v: &mut Vec<Item>) {
+    // through a reference: general path
+    for it in v.iter_mut() {
+        it.hits += 100;
+    }
+}
+
+fn find(v: &mut Vec<u32>, x: u32) -> Option<usize> {
+    let mut k = 0;
+    for e in v.iter_mut() {
+        if *e == x {
+            return Some(k);
+        }
+        *e += 1;
+        k += 1;
+    }
+    None
+}
+
+fn main() {
+    // scalars
+    let mut xs = vec![1, 2, 3, 4, 5];
+    for x in xs.iter_mut() {
+        *x *= 2;
+        *x += 1;
+    }
+    let mut arr = [1.5f64, 2.5, 3.5];
+    for a in arr.iter_mut() {
+        *a = *a * 2.0 - 1.0;
+    }
+    println!("{:?} {:?}", xs, arr);
+
+    // struct elements: fields, nested fields, methods (swap, non-swap, &self)
+    let mut items = mk(4);
+    let mut olds = vec![];
+    let mut total = 0;
+    for it in items.iter_mut() {
+        it.bump(2);
+        it.hits += 1;
+        it.pos.0 += 10;
+        it.tags.push(it.hits);
+        it.tags[0] += 7;
+        total += it.score();
+        if it.hits % 2 == 0 {
+            olds.push(it.rename("even"));
+        }
+        it.name.push('!');
+    }
+    println!("{:?}", items);
+    println!("{:?} {}", olds, total);
+
+    // whole-element assignment and reads through *
+    let mut words = vec![String::from("a"), String::from("bb"), String::from("ccc")];
+    let mut lens = 0;
+    for w in words.iter_mut() {
+        lens += (*w).len();
+        *w = format!("<{}>", w);
+    }
+    println!("{:?} {}", words, lens);
+
+    // break, continue, labels, nested loops
+    let mut ys = vec![0u64; 10];
+    let mut steps = 0;
+    'outer: for y in ys.iter_mut() {
+        steps += 1;
+        if steps == 3 {
+            continue;
+        }
+        for k in 0..5u64 {
+            if k == 3 {
+                break;
+            }
+            *y += k;
+        }
+        if steps == 5 {
+            continue 'outer;
+        }
+        *y += 100;
+        if steps == 8 {
+            break;
+        }
+    }
+    println!("{:?} {}", ys, steps);
+    let mut zs = vec![5, 6, 7];
+    let mut n = 0;
+    'lbl: for z in zs.iter_mut() {
+        *z += 1;
+        n += 1;
+        if n == 2 {
+            break 'lbl;
+        }
+    }
+    println!("{:?}", zs);
+
+    // general path: bare uses, closures, references, return, refs out
+    let mut items2 = mk(3);
+    for it in items2.iter_mut() {
+        let q = it;
+        q.hits += 5;
+    }
+    for it in items2.iter_mut() {
+        let mut f = |d: u32| it.hits += d;
+        f(1);
+        f(2);
+    }
+    for it in items2.iter_mut() {
+        it.tags[0] += 50;
+        std::mem::swap(&mut it.pos.0, &mut it.pos.1);
+    }
+    bump_all(&mut items2);
+    println!("{:?}", items2);
+    let mut v = vec![1u32, 2, 3, 4];
+    println!("{:?} {:?}", find(&mut v, 3), v);
+    let mut grid = vec![vec![1, 2], vec![3, 4]];
+    for row in grid.iter_mut() {
+        for c in row.iter_mut() {
+            *c *= 10;
+        }
+        row.push(0);
+    }
+    println!("{:?}", grid);
+
+    // empty and single-element vectors, and reuse after the loop
+    let mut e: Vec<i32> = vec![];
+    for x in e.iter_mut() {
+        *x += 1;
+    }
+    let mut one = vec![41];
+    for x in one.iter_mut() {
+        *x += 1;
+    }
+    one.push(1);
+    println!("{:?} {:?} {}", e, one, one.iter().sum::<i32>());
+}
