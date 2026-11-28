@@ -64,6 +64,8 @@ pub struct ImplDef {
     pub header_args: Vec<Ty>,
     pub generics: Vec<ParamId>,
     pub self_ty: Ty,
+    /// the self type is written `Box<T>` (`self_ty` is `T`)
+    pub boxed: bool,
     pub methods: HashMap<String, FnId>,
     pub assoc: Vec<(String, Ty)>,
     pub pos: Pos,
@@ -335,6 +337,10 @@ pub struct Checker {
     cur_nodes: Vec<NodeId>,
     /// lifetime arguments of the impl's self type (`impl<'a> Parser<'a>`)
     impl_lts: Vec<String>,
+    /// orphan-rule errors of trait impls: (impl index, overlaps a std impl, error)
+    orphan_errs: Vec<(usize, bool, Diag)>,
+    /// inherent impls on types of std (E0116, E0390)
+    inherent_errs: Vec<Diag>,
     /// type errors of function bodies (checking continues with the next body)
     body_errors: Vec<Diag>,
     /// expected result of the method call being resolved (picks among impls of a generic trait)
@@ -595,6 +601,8 @@ impl Checker {
             strict_args: false,
             cur_nodes: vec![],
             impl_lts: vec![],
+            orphan_errs: vec![],
+            inherent_errs: vec![],
             body_errors: vec![],
             method_expected: None,
             fns: vec![],
@@ -1166,7 +1174,7 @@ impl Checker {
                 self.declare_impl(im)?;
             }
         }
-        if let Some(d) = Diag::many(self.coherence_errors()) {
+        if let Some(d) = Diag::many(self.coherence_and_orphan_errors()) {
             return Err(d);
         }
         // consts bodies
@@ -1591,6 +1599,49 @@ impl Checker {
                 trait_args.push(t);
             }
         }
+        let header_args = match (&trait_name, &im.trait_) {
+            (Some(TraitRef::Std(n)), Some(tp)) => {
+                let mut v = Vec::new();
+                for g in &tp.segs.last().unwrap().generics {
+                    v.push(self.ty_of(g)?);
+                }
+                if v.is_empty() && op_method(n).is_some() && !matches!(n.as_str(), "Neg" | "Not") {
+                    v.push(self_ty.clone());
+                }
+                v
+            }
+            _ => trait_args.clone(),
+        };
+        // the orphan rule and inherent impls on std types, all reported as rustc does
+        let foreign = match &trait_name {
+            Some(TraitRef::Std(n)) => self
+                .orphan_error(im, &gs, &self_ty, &header_args)
+                .map(|d| (d, self.overlaps_std_impl(n, &self_ty, is_box(&im.ty), &header_args))),
+            Some(TraitRef::User(_)) => None,
+            None => self.inherent_error(im, &self_ty).map(|d| (d, false)),
+        };
+        if let Some((d, early)) = foreign {
+            if trait_name.is_some() {
+                // kept (without items) for the overlap check
+                self.orphan_errs.push((self.impls.len(), early, d));
+                self.impls.push(ImplDef {
+                    trait_: trait_name,
+                    trait_args,
+                    header_args,
+                    generics: gs,
+                    self_ty,
+                    boxed: is_box(&im.ty),
+                    methods: HashMap::new(),
+                    assoc: vec![],
+                    pos: im.pos,
+                });
+            } else {
+                self.inherent_errs.push(d);
+            }
+            self.impl_lts.clear();
+            self.generic_env = saved_env;
+            return Ok(());
+        }
         let adt_inherent = match (adt, &trait_name) {
             (Some(a), None) => a,
             (None, None) => {
@@ -1695,20 +1746,17 @@ impl Checker {
             }
             _ => {}
         }
-        let header_args = match (&trait_name, &im.trait_) {
-            (Some(TraitRef::Std(n)), Some(tp)) => {
-                let mut v = Vec::new();
-                for g in &tp.segs.last().unwrap().generics {
-                    v.push(self.ty_of(g)?);
-                }
-                if v.is_empty() && op_method(n).is_some() && !matches!(n.as_str(), "Neg" | "Not") {
-                    v.push(self_ty.clone());
-                }
-                v
-            }
-            _ => trait_args.clone(),
-        };
-        self.impls.push(ImplDef { trait_: trait_name, trait_args, header_args, generics: gs, self_ty, methods, assoc, pos: im.pos });
+        self.impls.push(ImplDef {
+            trait_: trait_name,
+            trait_args,
+            header_args,
+            generics: gs,
+            self_ty,
+            boxed: is_box(&im.ty),
+            methods,
+            assoc,
+            pos: im.pos,
+        });
         self.self_ty = None;
         self.assoc_env.clear();
         self.impl_lts.clear();
@@ -5524,7 +5572,7 @@ impl Checker {
     /// types. A bound can be ruled out only as rustc does it: a local trait
     /// with no matching impl, or a std trait on a local type that lacks it;
     /// a std trait on a std type may gain an impl upstream, so it may hold.
-    fn coherence_errors(&self) -> Vec<Diag> {
+    fn coherence_errors(&self) -> Vec<(usize, Diag)> {
         let mut errs = Vec::new();
         for j in 0..self.impls.len() {
             for i in 0..j {
@@ -5533,6 +5581,10 @@ impl Checker {
                     (Some(x), Some(y)) if x == y => x,
                     _ => continue,
                 };
+                // `Box<T>` (seen as `T`) meets an unboxed self type only in a blanket impl
+                if a.boxed != b.boxed && !matches!(if a.boxed { &b.self_ty } else { &a.self_ty }, Ty::Param(_)) {
+                    continue;
+                }
                 let mut m = HashMap::new();
                 if a.header_args.len() != b.header_args.len()
                     || !unify_params(&a.self_ty, &b.self_ty, &mut m)
@@ -5541,6 +5593,8 @@ impl Checker {
                     continue;
                 }
                 let holds = |g: &ParamId| match m.get(g) {
+                    // a type parameter is `Sized`
+                    Some(Ty::Str | Ty::App(Con::Slice, _)) => false,
                     Some(t) => {
                         let t = subst_deep(t, &m);
                         self.params[*g as usize].bounds.iter().all(|bd| self.bound_may_hold(&t, bd))
@@ -5552,6 +5606,8 @@ impl Checker {
                 }
                 let mut name = match tr {
                     TraitRef::User(t) => self.traits[*t as usize].name.clone(),
+                    // rustc trims a std path unless the name is ambiguous (`std::path::Display`)
+                    TraitRef::Std(n) if n == "Display" => "std::fmt::Display".to_string(),
                     TraitRef::Std(n) => n.clone(),
                 };
                 // rustc elides a defaulted `Rhs = Self`
@@ -5565,11 +5621,139 @@ impl Checker {
                     Ty::Param(_) => format!("conflicting implementations of trait `{}`", name),
                     _ => format!("conflicting implementations of trait `{}` for type `{}`", name, self.show_holes(&t)),
                 };
-                errs.push(Diag::new("H011", msg, b.pos));
+                errs.push((j, Diag::new("H011", msg, b.pos)));
                 break;
             }
         }
         errs
+    }
+
+    /// Coherence errors in rustc's order: trait by trait (in the order of their
+    /// first impl), the orphan errors of impls that overlap a std impl (rustc
+    /// meets them while checking that overlap), the conflicts between the
+    /// program's impls, the other orphan errors; then inherent impls on std types.
+    fn coherence_and_orphan_errors(&self) -> Vec<Diag> {
+        let overlaps = self.coherence_errors();
+        let mut traits: Vec<&TraitRef> = Vec::new();
+        for im in &self.impls {
+            if let Some(t) = &im.trait_ {
+                if !traits.contains(&t) {
+                    traits.push(t);
+                }
+            }
+        }
+        let of = |i: usize, t: &TraitRef| self.impls[i].trait_.as_ref() == Some(t);
+        let mut errs = Vec::new();
+        for t in traits {
+            errs.extend(self.orphan_errs.iter().filter(|(i, early, _)| *early && of(*i, t)).map(|x| x.2.clone()));
+            for (j, d) in &overlaps {
+                // rustc does not report the overlap of an orphan impl with a std impl
+                if of(*j, t) && !self.orphan_errs.iter().any(|(i, early, _)| i == j && *early) {
+                    errs.push(d.clone());
+                }
+            }
+            errs.extend(self.orphan_errs.iter().filter(|(i, early, _)| !*early && of(*i, t)).map(|x| x.2.clone()));
+        }
+        errs.extend(self.inherent_errs.iter().cloned());
+        errs
+    }
+
+    /// The orphan rule (RFC 2451) for an impl of a std trait: among the self
+    /// type and the trait's arguments, in order, the first type that is not
+    /// foreign must be a program type; `&T`, `&mut T` and `Box<T>` are
+    /// fundamental (looked through). E0117 when there is none, E0210 when a
+    /// type parameter comes first.
+    fn orphan_error(&self, im: &ImplDecl, gs: &[ParamId], self_ty: &Ty, header_args: &[Ty]) -> Option<Diag> {
+        fn peel(t: &Ty) -> &Ty {
+            match t {
+                Ty::Ref(_, x) => peel(x),
+                _ => t,
+            }
+        }
+        let is_local = |t: &Ty| matches!(t, Ty::Adt(_) | Ty::Inst(..) | Ty::Dyn(_));
+        let mut inputs = vec![self_ty];
+        inputs.extend(header_args.iter());
+        for (k, t) in inputs.iter().enumerate() {
+            let t = peel(t);
+            if is_local(t) {
+                return None;
+            }
+            if let Ty::Param(p) = t {
+                if !gs.contains(p) {
+                    continue;
+                }
+                let name = self.params[*p as usize].name.clone();
+                let pos = im.generics.iter().find(|g| g.name == name).map(|g| g.pos).unwrap_or(im.pos);
+                let later = inputs[k + 1..].iter().map(|x| peel(x)).find(|x| is_local(x));
+                let msg = match later {
+                    Some(l) => format!(
+                        "type parameter `{}` must be covered by another type when it appears before the first local type (`{}`)",
+                        name,
+                        self.show_holes(l)
+                    ),
+                    None => {
+                        format!("type parameter `{}` must be used as an argument to some local type (e.g., `MyStruct<{}>`)", name, name)
+                    }
+                };
+                return Some(Diag::new("H016", msg, pos));
+            }
+        }
+        let what = match &im.ty {
+            TypeExpr::Path(_) if matches!(self_ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) && !is_box(&im.ty) => "primitive types",
+            TypeExpr::Path(_) if is_box(&im.ty) || !matches!(self_ty, Ty::Str) => "types defined outside of the crate",
+            _ => "arbitrary types",
+        };
+        Some(Diag::new("H016", format!("only traits defined in the current crate can be implemented for {}", what), im.pos))
+    }
+
+    /// An inherent impl on a type the program does not define (E0116; E0390 for
+    /// primitive types, tuples, arrays and references).
+    fn inherent_error(&self, im: &ImplDecl, self_ty: &Ty) -> Option<Diag> {
+        let primitive = "cannot define inherent `impl` for primitive types";
+        let msg = match &im.ty {
+            TypeExpr::Path(_) if is_box(&im.ty) => {
+                "cannot define inherent `impl` for a type outside of the crate where the type is defined"
+            }
+            TypeExpr::Path(_) => match self_ty {
+                Ty::Adt(_) | Ty::Inst(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Fn(..) => return None,
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => primitive,
+                _ => "cannot define inherent `impl` for a type outside of the crate where the type is defined",
+            },
+            TypeExpr::Ref(..) | TypeExpr::Tuple(..) | TypeExpr::Array(..) | TypeExpr::Slice(..) => primitive,
+            _ => return None,
+        };
+        Some(Diag::new("H016", msg, im.pos))
+    }
+
+    /// Does an impl of std trait `tr` overlap a generic impl of std (modelled
+    /// for the traits v0 lets a program implement)? rustc meets the orphan
+    /// error of such an impl first; an overlap with a non-generic std impl
+    /// (`Display for str`, `Add for i64`) does not change its order.
+    fn overlaps_std_impl(&self, tr: &str, self_ty: &Ty, boxed: bool, header_args: &[Ty]) -> bool {
+        let unifies = |a: &Ty, b: &Ty| unify_params(a, b, &mut HashMap::new());
+        if boxed {
+            // `From<T> for Box<T>`, `Display`, `Default` and `Iterator` for `Box<T>`
+            return match tr {
+                "From" => unifies(&header_args[0], self_ty),
+                "Display" | "Default" | "Iterator" => true,
+                _ => false,
+            };
+        }
+        if let Ty::Param(_) = self_ty {
+            return true;
+        }
+        match tr {
+            // `impl<T> From<T> for T` and `From<T>` for the std wrappers of `T`
+            "From" => {
+                let a = &header_args[0];
+                unifies(a, self_ty)
+                    || matches!(self_ty, Ty::App(Con::Option | Con::Rc | Con::Cell | Con::RefCell | Con::Mutex | Con::RwLock, x) if unifies(a, &x[0]))
+            }
+            "Display" => matches!(self_ty, Ty::Ref(..) | Ty::App(Con::Rc, _)),
+            "Default" => !matches!(self_ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::App(Con::String, _)),
+            "Iterator" => matches!(self_ty, Ty::Ref(true, _) | Ty::App(Con::Range | Con::RangeInclusive | Con::Iter, _)),
+            _ => false,
+        }
     }
 
     /// Can `t: bd` hold for some choice of the generic parameters left in `t`?
@@ -6580,6 +6764,11 @@ pub fn match_ty(pat: &Ty, t: &Ty, binds: &mut HashMap<ParamId, Ty>) -> bool {
 }
 
 /// Unify two impl headers; generic parameters of both are variables.
+/// `Box<T>` as written (the checker sees `T`).
+fn is_box(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Path(p) if matches!(p.names().as_slice(), ["Box"] | ["std", "boxed", "Box"] | ["boxed", "Box"]))
+}
+
 fn unify_params(a: &Ty, b: &Ty, m: &mut HashMap<ParamId, Ty>) -> bool {
     let a = resolve_param(a, m);
     let b = resolve_param(b, m);
