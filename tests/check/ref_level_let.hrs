@@ -1,0 +1,5 @@
+// ERROR H003 3:19
+fn main() {
+    let r: &i32 = 5;
+    println!("{}", r);
+}

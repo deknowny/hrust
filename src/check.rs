@@ -218,6 +218,9 @@ pub struct Tables {
     pub locals: Vec<LocalInfo>,
     /// generic instance arguments of a call / path / method-call node
     pub inst: HashMap<NodeId, Vec<Ty>>,
+    /// final types with reference levels kept (`ty` and `locals` strip them for the compiler)
+    pub raw_ty: HashMap<NodeId, Ty>,
+    pub raw_locals: Vec<Ty>,
     pub coerce: HashMap<NodeId, Coerce>,
 }
 
@@ -299,6 +302,10 @@ pub struct Checker {
     trait_by_name: HashMap<String, TraitId>,
     /// associated types in scope (`Self::Item`)
     assoc_env: Vec<(String, Ty)>,
+    /// default binding mode inside a pattern: `Some(mutable)` = bind by reference
+    pat_ref: Option<bool>,
+    /// the next `check_args` checks reference levels (parameters declared by the program)
+    strict_args: bool,
     fns: Vec<FnDef>,
     consts: Vec<ConstDef>,
     adt_by_name: HashMap<String, AdtId>,
@@ -531,6 +538,8 @@ impl Checker {
             params: vec![],
             trait_by_name: HashMap::new(),
             assoc_env: vec![],
+            pat_ref: None,
+            strict_args: false,
             fns: vec![],
             consts: vec![],
             adt_by_name: HashMap::new(),
@@ -698,7 +707,16 @@ impl Checker {
 
     fn bind(&mut self, v: u32, t: &Ty) -> bool {
         let kind = self.vars[v as usize].kind;
-        let tt = strip_top(t);
+        let tt = match (kind, t) {
+            (VarKind::General, Ty::Ref(..)) => t.clone(),
+            _ => self.resolve(t),
+        };
+        let tt = if matches!(tt, Ty::Ref(..)) && self.occurs(v, &tt) { strip_top(&tt) } else { tt };
+        if let Ty::Var(w) = self.resolve(&tt) {
+            if w == v {
+                return true;
+            }
+        }
         match (&kind, &tt) {
             (VarKind::Int, Ty::Int(_)) | (VarKind::Float, Ty::Float(_)) | (VarKind::General, _) => {}
             (VarKind::Int, _) | (VarKind::Float, _) => return false,
@@ -711,6 +729,7 @@ impl Checker {
     }
 
     fn unify_inner(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (a0, b0) = (a, b);
         let a = self.resolve(a);
         let b = self.resolve(b);
         match (&a, &b) {
@@ -723,11 +742,19 @@ impl Checker {
                 let ky = self.vars[*y as usize].kind;
                 match (kx, ky) {
                     (VarKind::General, _) => {
-                        self.vars[*x as usize].bound = Some(b.clone());
+                        let kb = match self.resolve_keep_ref(b0) {
+                            r @ Ty::Ref(..) if !self.occurs(*x, &r) => r,
+                            _ => b.clone(),
+                        };
+                        self.vars[*x as usize].bound = Some(kb);
                         true
                     }
                     (_, VarKind::General) => {
-                        self.vars[*y as usize].bound = Some(a.clone());
+                        let ka = match self.resolve_keep_ref(a0) {
+                            r @ Ty::Ref(..) if !self.occurs(*y, &r) => r,
+                            _ => a.clone(),
+                        };
+                        self.vars[*y as usize].bound = Some(ka);
                         true
                     }
                     (k1, k2) if k1 == k2 => {
@@ -737,8 +764,15 @@ impl Checker {
                     _ => false,
                 }
             }
-            (Ty::Var(x), _) => self.bind(*x, &b),
-            (_, Ty::Var(y)) => self.bind(*y, &a),
+            // keep the reference level on the bound type (the borrow checker needs it)
+            (Ty::Var(x), _) => {
+                let kb = self.resolve_keep_ref(b0);
+                self.bind(*x, &kb)
+            }
+            (_, Ty::Var(y)) => {
+                let ka = self.resolve_keep_ref(a0);
+                self.bind(*y, &ka)
+            }
             (Ty::Int(x), Ty::Int(y)) => x == y,
             (Ty::Float(x), Ty::Float(y)) => x == y,
             (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) => true,
@@ -1093,9 +1127,13 @@ impl Checker {
                 let pos = self.node_pos.get(&k).cloned().unwrap_or_default();
                 return Err(Diag::new("H005", format!("type annotations needed: cannot infer type `{}`", self.show(&z)), pos));
             }
+            let raw = self.zonk(&self.t.ty[&k]);
+            self.t.raw_ty.insert(k, raw);
             self.t.ty.insert(k, z);
         }
         for l in 0..self.t.locals.len() {
+            let raw = self.zonk(&self.t.locals[l].ty);
+            self.t.raw_locals.push(raw);
             let z = self.final_ty(&self.t.locals[l].ty);
             self.t.locals[l].ty = z;
         }
@@ -2060,6 +2098,7 @@ impl Checker {
                         let it = self.check_expr(e, declared.as_ref())?;
                         match &declared {
                             Some(d) => {
+                                self.check_level(d, &it, e.pos)?;
                                 self.unify(d, &it, e.pos)?;
                                 d.clone()
                             }
@@ -2119,7 +2158,25 @@ impl Checker {
 
     // ------------------------------------------------------------ patterns
 
+    /// Patterns with Rust's default binding modes: matching a `&T` / `&mut T` value
+    /// against a non-reference pattern binds the parts by reference.
     fn check_pat(&mut self, p: &Pat, expected: &Ty, irrefutable: bool) -> CResult<()> {
+        let saved = self.pat_ref;
+        match &p.kind {
+            PatKind::Tuple(_) | PatKind::Slice(_) | PatKind::TupleStruct(..) | PatKind::Struct(..) => {
+                if let Ty::Ref(m, _) = self.resolve_keep_ref(expected) {
+                    self.pat_ref = Some(!matches!(saved, Some(false)) && m);
+                }
+            }
+            PatKind::Ref(..) => self.pat_ref = None,
+            _ => {}
+        }
+        let r = self.check_pat_inner(p, expected, irrefutable);
+        self.pat_ref = saved;
+        r
+    }
+
+    fn check_pat_inner(&mut self, p: &Pat, expected: &Ty, irrefutable: bool) -> CResult<()> {
         self.set_ty(p.id, expected, p.pos);
         let rt = self.resolve(expected);
         match &p.kind {
@@ -2140,7 +2197,11 @@ impl Checker {
                 }
                 let ty = match by_ref {
                     ByRef::RefMut => Ty::Ref(true, Box::new(expected.clone())),
-                    _ => expected.clone(),
+                    ByRef::Ref => Ty::Ref(false, Box::new(expected.clone())),
+                    ByRef::No => match (self.pat_ref, self.resolve_keep_ref(expected)) {
+                        (Some(m), t) if !matches!(t, Ty::Ref(..)) => Ty::Ref(m, Box::new(expected.clone())),
+                        _ => expected.clone(),
+                    },
                 };
                 let lid = self.new_local(name, ty, *mutable);
                 self.t.binds.insert(p.id, lid);
@@ -2202,7 +2263,13 @@ impl Checker {
                 }
                 Ok(())
             }
-            PatKind::Ref(inner, _) => self.check_pat(inner, expected, irrefutable),
+            PatKind::Ref(inner, _) => {
+                let inner_t = match self.resolve_keep_ref(expected) {
+                    Ty::Ref(_, x) => *x,
+                    other => other,
+                };
+                self.check_pat(inner, &inner_t, irrefutable)
+            }
             PatKind::Or(ps) => {
                 // all alternatives must bind the same names; bind in the first, re-resolve in others
                 let before: Vec<(String, LocalId)> = self.scopes.last().unwrap().clone();
@@ -3246,14 +3313,25 @@ impl Checker {
     /// Item type when iterating over a value of type `t` in a `for` loop / IntoIterator.
     fn iter_item_ty(&mut self, t: &Ty, by_mut_ref: bool, pos: Pos) -> CResult<Ty> {
         let r = self.resolve(t);
-        let wrap = |x: Ty| if by_mut_ref { Ty::Ref(true, Box::new(x)) } else { x };
-        let is_mut_ref = matches!(self.resolve_keep_ref(t), Ty::Ref(true, _));
-        let wrap2 = |x: Ty| if by_mut_ref || is_mut_ref { Ty::Ref(true, Box::new(x)) } else { x };
+        // iterating a reference yields references (`for x in &v` -> `&T`)
+        let level = match self.resolve_keep_ref(t) {
+            _ if by_mut_ref => Some(true),
+            Ty::Ref(m, _) => Some(m),
+            _ => None,
+        };
+        let wrap = |x: Ty| match level {
+            Some(m) => Ty::Ref(m, Box::new(x)),
+            None => x,
+        };
+        let shared = |x: Ty| match level {
+            Some(_) => Ty::Ref(false, Box::new(x)),
+            None => x,
+        };
         Ok(match r {
-            Ty::App(Con::Vec, a) | Ty::App(Con::Slice, a) | Ty::App(Con::Deque, a) => wrap2(a[0].clone()),
-            Ty::Array(el, _) => wrap2(*el),
-            Ty::App(Con::HashMap, a) | Ty::App(Con::BTreeMap, a) => Ty::Tuple(vec![a[0].clone(), wrap(a[1].clone())]),
-            Ty::App(Con::HashSet, a) | Ty::App(Con::BTreeSet, a) => a[0].clone(),
+            Ty::App(Con::Vec, a) | Ty::App(Con::Slice, a) | Ty::App(Con::Deque, a) => wrap(a[0].clone()),
+            Ty::Array(el, _) => wrap(*el),
+            Ty::App(Con::HashMap, a) | Ty::App(Con::BTreeMap, a) => Ty::Tuple(vec![shared(a[0].clone()), wrap(a[1].clone())]),
+            Ty::App(Con::HashSet, a) | Ty::App(Con::BTreeSet, a) => shared(a[0].clone()),
             Ty::App(Con::Iter, a) | Ty::App(Con::Receiver, a) => a[0].clone(),
             Ty::App(Con::Range, a) | Ty::App(Con::RangeInclusive, a) => {
                 let el = a[0].clone();
@@ -3612,6 +3690,28 @@ impl Checker {
         }
     }
 
+    /// `&T` where `T` is expected or the other way round (E0308); only when both
+    /// sides are known. `&U` for `&T` is left to deref coercions.
+    fn check_level(&self, expected: &Ty, got: &Ty, pos: Pos) -> CResult<()> {
+        let e = self.resolve_keep_ref(expected);
+        let g = self.resolve_keep_ref(got);
+        let known = |t: &Ty| match self.resolve(t) {
+            Ty::Var(_) => self.var_kind(t) != Some(VarKind::General),
+            Ty::Never | Ty::Param(_) => false,
+            _ => true,
+        };
+        let bad = match (&e, &g) {
+            (Ty::Ref(..), Ty::Ref(..)) => false,
+            (Ty::Ref(_, inner), g) => known(g) && known(inner) && !matches!(g, Ty::Never | Ty::Param(_) | Ty::Fn(..)),
+            (e, Ty::Ref(_, inner)) => known(e) && known(inner) && !matches!(e, Ty::Never | Ty::Param(_) | Ty::Fn(..) | Ty::Dyn(_)),
+            _ => false,
+        };
+        if bad {
+            return Err(Diag::new("H003", format!("mismatched types: expected `{}`, found `{}`", self.show(&e), self.show(&g)), pos));
+        }
+        Ok(())
+    }
+
     fn check_args(&mut self, args: &[Expr], params: &[Ty], pos: Pos, what: &str) -> CResult<()> {
         if args.len() != params.len() {
             return Err(Diag::new(
@@ -3627,8 +3727,12 @@ impl Checker {
                 pos,
             ));
         }
+        let strict = std::mem::replace(&mut self.strict_args, false);
         for (a, p) in args.iter().zip(params.iter()) {
             let t = self.check_expr(a, Some(p))?;
+            if strict {
+                self.check_level(p, &t, a.pos)?;
+            }
             // deref coercion `&Rc<T>` -> `&T`
             if !self.can_unify(p, &t) {
                 if let Ty::App(Con::Rc, inner) = self.resolve(&t) {
@@ -3674,6 +3778,7 @@ impl Checker {
                         }
                     }
                     let fname = self.fns[f as usize].name.clone();
+                    self.strict_args = true;
                     self.check_args(args, &ps, e.pos, &format!("function `{}`", fname))?;
                     self.set_ty(callee.id, &Ty::unit(), callee.pos);
                     return Ok(ret);
@@ -4422,6 +4527,7 @@ impl Checker {
                         let _ = self.unify_inner(ex, &ret);
                     }
                 }
+                self.strict_args = matches!(target, MethodTarget::User(_) | MethodTarget::Trait(..) | MethodTarget::Dyn(..));
                 self.check_args(args, &ps[1..], e.pos, &format!("method `{}`", name))?;
                 self.t.res.insert(e.id, Res::Method { target, self_kind: sk, recv_iter: false });
                 return Ok(ret);
@@ -5891,4 +5997,51 @@ fn parse_sigs(src: &str) -> Vec<MethodSig> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod ref_level_tests {
+    use crate::types::Ty;
+
+    /// Final type (with reference levels) of the local named `name`.
+    fn local(src: &str, name: &str) -> String {
+        let ck = crate::check_source(src).unwrap_or_else(|d| panic!("{}", d.render("t.hrs")));
+        let i = ck.t.locals.iter().position(|l| l.name == name).unwrap_or_else(|| panic!("no local {}", name));
+        let t = &ck.t.raw_locals[i];
+        let names = |id: u32| ck.adts[id as usize].name.clone();
+        let other = |_: char, _: u32| String::from("?");
+        crate::types::TyDisplay { ty: t, adt_names: &names, other_names: &other }.to_string()
+    }
+
+    #[test]
+    fn reference_levels_are_kept() {
+        let src = r#"
+fn main() {
+    let v = vec![1, 2, 3];
+    let r = &v;
+    let m = Some(String::from("x"));
+    let c = v.len() > 1;
+    let pick = if c { &v[0] } else { &v[1] };
+    for x in &v {
+        let y = x;
+        println!("{} {}", x, y);
+    }
+    if let Some(s) = &m {
+        println!("{}", s);
+    }
+    let evens: Vec<&i32> = v.iter().filter(|e| **e % 2 == 0).collect();
+    let (a, b) = &(1, 2);
+    println!("{:?} {} {:?} {} {}", r, pick, evens, a, b);
+}
+"#;
+        assert_eq!(local(src, "r"), "&Vec<i32>");
+        assert_eq!(local(src, "pick"), "&i32");
+        assert_eq!(local(src, "x"), "&i32");
+        assert_eq!(local(src, "y"), "&i32");
+        assert_eq!(local(src, "s"), "&String");
+        assert_eq!(local(src, "e"), "&&i32");
+        assert_eq!(local(src, "a"), "&i32");
+        assert_eq!(local(src, "v"), "Vec<i32>");
+        let _ = Ty::unit();
+    }
 }

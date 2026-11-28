@@ -29,9 +29,14 @@ register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
   for borrow/lifetime reasons may still run under hrust; its behaviour is
   deterministic and memory-safe, but it is outside the contract.
 - `check` is a type checker for the subset, not a full rustc. Where it is more
-  lenient than rustc (reference levels in operators, some coercions), the
-  program is outside the contract; such leniency is a bug to be closed, never a
-  feature to rely on.
+  lenient than rustc, the program is outside the contract; such leniency is a
+  bug to be closed, never a feature to rely on.
+- Reference levels: inferred types keep `&T` / `&mut T` (pattern default
+  binding modes and `for` over `&v` / `&mut v` included). A value where a
+  reference is declared, or a reference where a value is declared, is rejected
+  (H003) for arguments of the program's own functions and methods and for
+  annotated `let`s. Still lenient: operators on references (`&a + b`) and
+  arguments of built-in methods.
 
 ## 2. Syntax subset (v0)
 
