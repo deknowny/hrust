@@ -494,7 +494,23 @@ impl<'a> Compiler<'a> {
     fn trait_method(&mut self, tid: TraitId, name: &str, self_ty: &Ty, method_args: &[Ty], pos: Pos) -> CResult<u32> {
         let tr = TraitRef::User(tid);
         let st = crate::check::strip_all(self_ty);
-        let found = find_impl(&self.ck.impls, &tr, &st).or_else(|| {
+        // `impl Tr for &X` and `impl Tr for X` are told apart by the reference
+        // on `Self` (rustc); impls see types without references
+        let mref = match self_ty {
+            Ty::Ref(m, _) => Some(*m),
+            _ => None,
+        };
+        let exact = self.ck.impls.iter().enumerate().find_map(|(i, im)| {
+            if im.trait_.as_ref() != Some(&tr) || im.self_ref != mref || matches!(im.self_ty, Ty::Param(_)) {
+                return None;
+            }
+            let mut b = HashMap::new();
+            crate::check::match_ty(&im.self_ty, &st, &mut b).then(|| {
+                let args = im.generics.iter().map(|g| b.get(g).cloned().unwrap_or_else(Ty::unit)).collect();
+                (i as u32, args)
+            })
+        });
+        let found = exact.or_else(|| find_impl(&self.ck.impls, &tr, &st)).or_else(|| {
             // blanket impls `impl<T: ..> Tr for T` match any type
             self.ck.impls.iter().position(|im| im.trait_.as_ref() == Some(&tr) && matches!(im.self_ty, Ty::Param(_))).map(|ii| {
                 let args = vec![st.clone()];
@@ -524,7 +540,12 @@ impl<'a> Compiler<'a> {
             Some(m) => m.fn_id,
             None => return Err(Diag::new("H900", "internal: unknown trait method", pos)),
         };
-        let mut args = vec![st];
+        // a default method of `impl Tr for &X` sees `Self = &X`
+        let self_arg = match (mref, self.ck.impls[ii as usize].self_ref) {
+            (Some(m), Some(_)) => Ty::Ref(m, Box::new(st)),
+            _ => st,
+        };
+        let mut args = vec![self_arg];
         args.extend(targs);
         args.extend(own.iter().cloned());
         Ok(self.instance(decl, args))

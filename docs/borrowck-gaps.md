@@ -48,10 +48,12 @@ program of `tests/programs`. This file lists where it is known to differ.
   (`From<T> for T` and for `Option`/`Box`/`Rc`/cells, `Display` for `&T`,
   `Box<T>` and `Rc<T>`, `Default` for std containers, `Iterator` for
   `&mut I` and ranges); with others the order may differ.
-- **`impl Tr for &X` next to `impl Tr for X`** is accepted as by rustc, but a
-  call resolves to the `X` impl whenever `Self` is only known as `&X` at an
-  instance or through `Tr::f(&r)`, where rustc picks the `&X` impl (the
-  compiler sees types with references stripped).
+- **`impl Tr for &X` next to `impl Tr for X`**: the impl is chosen as rustc
+  does it for generic calls (`T = &X` when a parameter typed `T` gets `&X`),
+  `Tr::f(&r)` and method calls (rustc's probe order: by dereference steps of
+  the receiver, by value before by reference), for non-generic impls. A
+  generic `impl<T> Tr for &W<T>` next to `impl<T> Tr for W<T>` still resolves
+  by declaration order. Elsewhere instances see types without references.
 - **`macro_rules!`**: hygiene renames the locals a body binds in `let`, `for`,
   closure parameters and `match` arms (found by token shape); a body name that
   is not bound in the body resolves at the call site (rustc: at the

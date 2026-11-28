@@ -66,6 +66,9 @@ pub struct ImplDef {
     pub self_ty: Ty,
     /// the self type is written `Box<T>` (`self_ty` is `T`)
     pub boxed: bool,
+    /// the self type is a reference `&X` / `&mut X` (`Some(mutable)`); kept
+    /// after `self_ty` loses its references
+    pub self_ref: Option<bool>,
     pub methods: HashMap<String, FnId>,
     pub assoc: Vec<(String, Ty)>,
     pub pos: Pos,
@@ -341,6 +344,10 @@ pub struct Checker {
     orphan_errs: Vec<(usize, bool, Diag)>,
     /// inherent impls on types of std (E0116, E0390)
     inherent_errs: Vec<Diag>,
+    /// per generic call: for each generic `T`, the fewest references above a
+    /// parameter typed `T` (`&T` = 1); the unifier binds `T` to the argument's
+    /// whole type, references included
+    inst_ref_levels: HashMap<NodeId, Vec<Option<u32>>>,
     /// type errors of function bodies (checking continues with the next body)
     body_errors: Vec<Diag>,
     /// expected result of the method call being resolved (picks among impls of a generic trait)
@@ -603,6 +610,7 @@ impl Checker {
             impl_lts: vec![],
             orphan_errs: vec![],
             inherent_errs: vec![],
+            inst_ref_levels: HashMap::new(),
             body_errors: vec![],
             method_expected: None,
             fns: vec![],
@@ -1247,8 +1255,33 @@ impl Checker {
         }
         self.t.closures = closures;
         let ik: Vec<NodeId> = self.t.inst.keys().cloned().collect();
+        // with `impl Tr for &X` in the program, `T = &X` keeps its reference so
+        // the instance dispatches to that impl (rustc); otherwise instances
+        // see types without references
+        let ref_impls = self.impls.iter().any(|im| im.self_ref.is_some());
         for k in ik {
-            let z: Vec<Ty> = self.t.inst[&k].iter().map(|t| self.final_ty(t)).collect();
+            let levels = self.inst_ref_levels.get(&k).cloned().unwrap_or_default();
+            let z: Vec<Ty> = self.t.inst[&k]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let mut z = self.zonk(t);
+                    match levels.get(i).cloned().flatten() {
+                        Some(n) if ref_impls => {
+                            for _ in 0..n {
+                                if let Ty::Ref(_, x) = z {
+                                    z = *x;
+                                }
+                            }
+                            match z {
+                                Ty::Ref(m, inner) => Ty::Ref(m, Box::new(strip_all(&inner))),
+                                z => strip_all(&z),
+                            }
+                        }
+                        _ => strip_all(&z),
+                    }
+                })
+                .collect();
             if z.iter().any(has_var) {
                 let pos = self.node_pos.get(&k).cloned().unwrap_or_default();
                 return Err(Diag::new("H005", "type annotations needed: cannot infer a generic argument", pos));
@@ -1575,6 +1608,10 @@ impl Checker {
         let saved_env = std::mem::take(&mut self.generic_env);
         let gs = self.declare_generics(&im.generics)?;
         let self_ty = self.ty_of(&im.ty)?;
+        let self_ref = match &self_ty {
+            Ty::Ref(m, _) => Some(*m),
+            _ => None,
+        };
         self.impl_lts = match &im.ty {
             TypeExpr::Path(p) => p.segs.last().map(|s| s.lifetimes.clone()).unwrap_or_default(),
             _ => vec![],
@@ -1631,6 +1668,7 @@ impl Checker {
                     generics: gs,
                     self_ty,
                     boxed: is_box(&im.ty),
+                    self_ref,
                     methods: HashMap::new(),
                     assoc: vec![],
                     pos: im.pos,
@@ -1753,6 +1791,7 @@ impl Checker {
             generics: gs,
             self_ty,
             boxed: is_box(&im.ty),
+            self_ref,
             methods,
             assoc,
             pos: im.pos,
@@ -4126,6 +4165,7 @@ impl Checker {
             let rt = self.check_expr(&args[0], None)?;
             let r = self.resolve(&rt);
             if let Some((target, sk, ps, ret)) = self.resolve_user_method(&r, name, callee.id, pos, turbofish)? {
+                let target = self.ref_impl_method(owner[0], name, &rt, sk, target);
                 self.check_args(&args[1..], &ps[1.min(ps.len())..], pos, &format!("function `{}`", name))?;
                 self.t.res.insert(callee.id, Res::Method { target, self_kind: sk.unwrap_or(SelfKind::Value), recv_iter: false });
                 return Ok(Some(ret));
@@ -5420,6 +5460,27 @@ impl Checker {
         }
         if !fd.generics.is_empty() {
             let args: Vec<Ty> = fd.generics.iter().map(|g| m[g].clone()).collect();
+            let levels = fd
+                .generics
+                .iter()
+                .map(|g| {
+                    if fixed.iter().any(|x| x.0 == *g) {
+                        return None;
+                    }
+                    fd.params
+                        .iter()
+                        .filter_map(|p| {
+                            let (mut t, mut k) = (p, 0);
+                            while let Ty::Ref(_, x) = t {
+                                t = x;
+                                k += 1;
+                            }
+                            (*t == Ty::Param(*g)).then_some(k)
+                        })
+                        .min()
+                })
+                .collect();
+            self.inst_ref_levels.insert(node, levels);
             self.t.inst.insert(node, args);
             self.node_pos.insert(node, pos);
         }
@@ -5497,8 +5558,9 @@ impl Checker {
         // trait impls (and default methods); with several impls of a generic trait
         // for the type, the first pass picks one whose result fits the expected type
         let expected = self.method_expected.take();
+        let order = self.probe_order(rt, name);
         for pass in 0..2 {
-            for ii in 0..self.impls.len() {
+            for &ii in &order {
                 let (tr, fid, is_default) = {
                     let im = &self.impls[ii];
                     let tr = match &im.trait_ {
@@ -5565,6 +5627,75 @@ impl Checker {
             }
         }
         Ok(None)
+    }
+
+    /// Impls in the order rustc's method probe meets them for receiver type
+    /// `rt`: by dereference steps of the receiver, at each step a method whose
+    /// `self` takes the type as it is, then one taking a reference to it. Only
+    /// `impl Tr for &X` next to `impl Tr for X` makes the order matter (the
+    /// impls see types without references); otherwise declaration order.
+    fn probe_order(&self, rt: &Ty, name: &str) -> Vec<usize> {
+        let all: Vec<usize> = (0..self.impls.len()).collect();
+        if !self.impls.iter().any(|im| im.self_ref.is_some()) {
+            return all;
+        }
+        let mut depth = 0i32;
+        let mut t = self.zonk(rt);
+        while let Ty::Ref(_, x) = t {
+            depth += 1;
+            t = *x;
+        }
+        let rank = |ii: &usize| {
+            let im = &self.impls[*ii];
+            let f = match (im.methods.get(name), &im.trait_) {
+                (Some(&f), _) => f,
+                (None, Some(TraitRef::User(tid))) => match self.traits[*tid as usize].methods.iter().find(|m| m.name == name) {
+                    Some(m) => m.fn_id,
+                    None => return (i32::MAX, 0),
+                },
+                _ => return (i32::MAX, 0),
+            };
+            let by_ref = matches!(self.fns[f as usize].self_kind, Some(SelfKind::Ref | SelfKind::RefMut));
+            let p = im.self_ref.is_some() as i32 + by_ref as i32;
+            if p <= depth {
+                (depth - p, 0)
+            } else if p == depth + 1 {
+                (0, 1)
+            } else {
+                (i32::MAX, 0)
+            }
+        };
+        let mut order = all;
+        order.sort_by_key(rank);
+        order
+    }
+
+    /// `Tr::f(recv)` where `Self` is `&X` and the program has `impl Tr for &X`:
+    /// that impl's method (rustc), not the one of `impl Tr for X` that the
+    /// method lookup (which sees through references) finds.
+    fn ref_impl_method(&self, tr: &str, name: &str, recv: &Ty, sk: Option<SelfKind>, target: MethodTarget) -> MethodTarget {
+        let tid = match self.trait_by_name.get(tr) {
+            Some(t) => *t,
+            None => return target,
+        };
+        let recv = self.zonk(recv);
+        let self_ty = match (sk, &recv) {
+            (Some(SelfKind::Ref | SelfKind::RefMut), Ty::Ref(_, inner)) => (**inner).clone(),
+            (Some(SelfKind::Ref | SelfKind::RefMut), _) => return target,
+            _ => recv.clone(),
+        };
+        let (m, x) = match &self_ty {
+            Ty::Ref(m, x) => (*m, strip_all(x)),
+            _ => return target,
+        };
+        for im in &self.impls {
+            if im.trait_ == Some(TraitRef::User(tid)) && im.self_ref == Some(m) && im.generics.is_empty() && strip_all(&im.self_ty) == x {
+                if let Some(f) = im.methods.get(name) {
+                    return MethodTarget::User(*f);
+                }
+            }
+        }
+        target
     }
 
     /// Overlapping impls of one trait (E0119, every pair like rustc): the
