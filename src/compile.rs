@@ -248,7 +248,16 @@ impl<'a> Compiler<'a> {
 
     pub fn compile(mut self, file: &str) -> CResult<crate::bytecode::Program> {
         for f in &self.ck.fns {
-            self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![] });
+            self.funcs.push(Function {
+                name: f.name.clone(),
+                nparams: f.params.len() as u32,
+                nregs: 0,
+                code: vec![],
+                spans: vec![],
+                heap_regs: None,
+                scalar_params: 0,
+                scalar_ret: false,
+            });
         }
         for i in 0..self.ck.fns.len() {
             let f = &self.ck.fns[i];
@@ -791,6 +800,15 @@ impl<'a> Compiler<'a> {
         let np = f.params.len() as u32;
         let new_subst: HashMap<ParamId, Ty> = f.generics.iter().cloned().zip(args).collect();
         let saved_subst = std::mem::replace(&mut self.subst, new_subst);
+        // scalar signature: lets `specialize::heap_regs` skip these registers at `Ret`
+        let scalar = |t: &Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(t, Ty::Tuple(v) if v.is_empty());
+        let mut scalar_params = 0u64;
+        for (i, t) in f.params.iter().enumerate().take(64) {
+            if scalar(&self.concrete(t)) {
+                scalar_params |= 1 << i;
+            }
+        }
+        let scalar_ret = scalar(&self.concrete(&f.ret));
         let saved = self.begin_fn(np, f.decl.pos);
         let mut pi = 0;
         if f.decl.self_param.is_some() {
@@ -825,6 +843,8 @@ impl<'a> Compiler<'a> {
         self.emit_drops_to(0, Some(dst));
         self.emit(Op::Ret(dst));
         self.end_fn(out, saved);
+        self.funcs[out as usize].scalar_params = scalar_params;
+        self.funcs[out as usize].scalar_ret = scalar_ret;
         self.subst = saved_subst;
         Ok(())
     }
@@ -1730,7 +1750,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn new_func(&mut self, name: String, nparams: u32) -> u32 {
-        self.funcs.push(Function { name, nparams, nregs: 0, code: vec![], spans: vec![] });
+        self.funcs.push(Function {
+            name,
+            nparams,
+            nregs: 0,
+            code: vec![],
+            spans: vec![],
+            heap_regs: None,
+            scalar_params: 0,
+            scalar_ret: false,
+        });
         self.funcs.len() as u32 - 1
     }
 

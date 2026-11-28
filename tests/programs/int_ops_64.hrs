@@ -1,0 +1,41 @@
+// 64-bit integer ops on the specialized VM paths: unsigned compares above
+// i64::MAX, immediates, wrapping ops, remainder by constants.
+fn id_u(x: u64) -> u64 {
+    x
+}
+
+fn id_i(x: i64) -> i64 {
+    x
+}
+
+fn main() {
+    let big = id_u(u64::MAX - 7);
+    let small = id_u(5);
+    println!("{} {} {} {}", big > small, big < small, big >= 18_000_000_000_000_000_000, small <= 5);
+    let mut n = 0;
+    let mut i = id_u(u64::MAX - 3);
+    while i > 100 {
+        n += 1;
+        if i == u64::MAX {
+            break;
+        }
+        i += 1;
+    }
+    println!("n={} i={}", n, i);
+    let neg = id_i(-9);
+    println!("{} {} {} {}", neg < 0, neg > -10, neg * 3, neg - 2147483647);
+    println!("{} {} {}", big % 7, small * 3, big - small);
+    println!("{} {}", big.wrapping_add(10), big.wrapping_mul(3));
+    println!("{} {}", neg.wrapping_sub(i64::MAX), id_i(i64::MIN).wrapping_mul(-1));
+    let mut acc = 0u64;
+    for k in 0..1000u64 {
+        if k % 3 == 0 && k != 999 {
+            acc += k * 7;
+        }
+    }
+    println!("acc={}", acc);
+    let x: usize = 10;
+    println!("{}", x - 3);
+    let m = id_i(i64::MAX - 1);
+    println!("{}", m + 1);
+}

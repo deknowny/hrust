@@ -1,0 +1,10 @@
+fn id(x: u64) -> u64 {
+    x
+}
+
+fn main() {
+    let a = id(3);
+    println!("start");
+    let b = a - 5;
+    println!("{}", b);
+}

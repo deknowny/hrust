@@ -1,0 +1,9 @@
+fn id(x: i64) -> i64 {
+    x
+}
+
+fn main() {
+    let a = id(i64::MAX / 2 + 1);
+    let b = a * 2;
+    println!("{}", b);
+}

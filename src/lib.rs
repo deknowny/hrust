@@ -16,6 +16,7 @@ pub mod natives;
 pub mod parser;
 pub mod perms;
 pub mod snapshot;
+pub mod specialize;
 pub mod types;
 pub mod value;
 pub mod vm;
@@ -67,13 +68,20 @@ fn check_with_reader(src: &str, file: &str, perms: &perms::Permissions, read: &S
 /// Parse, check and compile with the given permissions.
 pub fn compile_source_with(src: &str, file: &str, perms: &perms::Permissions) -> Result<Program, Diag> {
     let ck = check_file_with(src, file, perms)?;
-    compile::Compiler::new(&ck).compile(file)
+    compile_checked(&ck, file)
 }
 
 /// Parse, check and compile to bytecode.
 pub fn compile_source(src: &str, file: &str) -> Result<Program, Diag> {
     let ck = check_file(src, file)?;
-    compile::Compiler::new(&ck).compile(file)
+    compile_checked(&ck, file)
+}
+
+/// Compile a checked program and run the bytecode passes.
+pub fn compile_checked(ck: &check::Checked, file: &str) -> Result<Program, Diag> {
+    let mut prog = compile::Compiler::new(ck).compile(file)?;
+    specialize::run(&mut prog);
+    Ok(prog)
 }
 
 /// Parse the main file and load the module files it declares.
@@ -203,7 +211,7 @@ pub fn resume_program(bytes: &[u8], opts: &ResumeOptions, capture: bool) -> Resu
     let read = |p: &std::path::Path| snap.source_of(&p.to_string_lossy());
     let (file, src) = (&snap.files[0].0, &snap.files[0].1);
     let ck = check_with_reader(src, file, &opts.perms, &read).map_err(|d| d.render(file))?;
-    let prog = compile::Compiler::new(&ck).compile(file).map_err(|d| d.render(file))?;
+    let prog = compile_checked(&ck, file).map_err(|d| d.render(file))?;
     let limits = Limits {
         fuel: opts.fuel.unwrap_or(snap.fuel),
         mem: opts.mem.unwrap_or(snap.mem),
