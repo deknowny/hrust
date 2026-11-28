@@ -20,6 +20,10 @@ pub enum TrapKind {
     Memory,
     StackOverflow,
     Internal(String),
+    /// the current fiber must wait (channel empty, thread not finished, sleep);
+    /// the blocking instruction is re-executed when the fiber is resumed
+    Block,
+    Deadlock,
 }
 
 #[derive(Clone, Debug)]
@@ -72,8 +76,40 @@ pub struct Vm<'p> {
     pub err_out: Vec<u8>,
     pub capture_err: bool,
     native_ret: Value,
-    native_depth: usize,
+    pub native_depth: usize,
     mem_tick: u32,
+    /// threads run as fibers; the running fiber's frames and stack live in
+    /// `frames`/`stack`, the others' in their slot here
+    pub fibers: Vec<Fiber>,
+    pub current: u32,
+    /// deterministic virtual clock (ns)
+    pub clock: u64,
+    /// bumped by every scheduling-relevant state change (progress detection)
+    pub events: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FiberState {
+    Ready,
+    Done(Value),
+    Panicked,
+    Joined,
+}
+
+#[derive(Debug)]
+pub struct Fiber {
+    frames: Vec<Frame>,
+    pub stack: Vec<Value>,
+    pub native_depth: usize,
+    pub state: FiberState,
+    pub wake_at: u64,
+    pub sleeping: bool,
+    /// `thread::scope` this fiber belongs to (joined at scope end)
+    pub scope: Option<u32>,
+    /// running somewhere up the host call stack: must not be resumed
+    pub active: bool,
+    /// the thread's closure (its captures are released when the thread ends)
+    closure: Option<Rc<Closure>>,
 }
 
 pub struct Limits {
@@ -295,6 +331,20 @@ impl<'p> Vm<'p> {
             native_ret: Value::Unit,
             native_depth: 0,
             mem_tick: 0,
+            fibers: vec![Fiber {
+                frames: vec![],
+                stack: vec![],
+                native_depth: 0,
+                state: FiberState::Ready,
+                wake_at: 0,
+                sleeping: false,
+                scope: None,
+                active: true,
+                closure: None,
+            }],
+            current: 0,
+            clock: 0,
+            events: 0,
         }
     }
 
@@ -336,6 +386,24 @@ impl<'p> Vm<'p> {
 
     // ------------------------------------------------------------------ places
 
+    #[inline]
+    fn stk(&self, fiber: u32) -> &Vec<Value> {
+        if fiber == self.current {
+            &self.stack
+        } else {
+            &self.fibers[fiber as usize].stack
+        }
+    }
+
+    #[inline]
+    fn stk_mut(&mut self, fiber: u32) -> &mut Vec<Value> {
+        if fiber == self.current {
+            &mut self.stack
+        } else {
+            &mut self.fibers[fiber as usize].stack
+        }
+    }
+
     /// Flatten references found at the root or inside the path of a place.
     fn flatten_place(&self, p: &Place) -> VResult<Place> {
         let mut place = p.clone();
@@ -343,7 +411,7 @@ impl<'p> Vm<'p> {
             if place.cell.is_some() {
                 return Ok(place);
             }
-            let mut cur = match self.stack.get(place.root) {
+            let mut cur = match self.stk(place.fiber).get(place.root) {
                 Some(v) => v,
                 None => return Err(Trap::panic("dangling reference")),
             };
@@ -383,7 +451,7 @@ impl<'p> Vm<'p> {
         if p.cell.is_some() {
             return None;
         }
-        let mut cur = self.stack.get(p.root)?;
+        let mut cur = self.stk(p.fiber).get(p.root)?;
         for el in &p.path {
             if let Value::Ref(_) = cur {
                 return None;
@@ -398,7 +466,7 @@ impl<'p> Vm<'p> {
         if p.cell.is_some() {
             return false;
         }
-        let mut cur = match self.stack.get(p.root) {
+        let mut cur = match self.stk(p.fiber).get(p.root) {
             Some(v) => v,
             None => return false,
         };
@@ -415,7 +483,7 @@ impl<'p> Vm<'p> {
     }
 
     pub fn load_place(&self, p: &Place) -> VResult<Value> {
-        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) {
+        if !matches!(self.stk(p.fiber).get(p.root), Some(Value::Ref(_))) {
             if let Some(v) = self.walk(p) {
                 return Ok(v.clone());
             }
@@ -429,7 +497,7 @@ impl<'p> Vm<'p> {
             }
             return Ok(cur.clone());
         }
-        let mut cur = &self.stack[place.root];
+        let mut cur = &self.stk(place.fiber)[place.root];
         for el in &place.path {
             cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
         }
@@ -438,7 +506,7 @@ impl<'p> Vm<'p> {
 
     /// Field `i` of the value behind a place (without cloning the whole value).
     fn load_place_field(&self, p: &Place, i: u32) -> VResult<Option<Value>> {
-        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) {
+        if !matches!(self.stk(p.fiber).get(p.root), Some(Value::Ref(_))) {
             if let Some(v) = self.walk(p) {
                 if !matches!(v, Value::Ref(_)) {
                     return Ok(v.fields().and_then(|f| f.get(i as usize).cloned()));
@@ -450,8 +518,8 @@ impl<'p> Vm<'p> {
     }
 
     pub fn with_place<R>(&mut self, p: &Place, f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
-        if !matches!(self.stack.get(p.root), Some(Value::Ref(_))) && self.is_flat(p) {
-            let mut cur: &mut Value = &mut self.stack[p.root];
+        if !matches!(self.stk(p.fiber).get(p.root), Some(Value::Ref(_))) && self.is_flat(p) {
+            let mut cur: &mut Value = &mut self.stk_mut(p.fiber)[p.root];
             for el in &p.path {
                 cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
             }
@@ -466,7 +534,7 @@ impl<'p> Vm<'p> {
             }
             return f(cur);
         }
-        let mut cur: &mut Value = &mut self.stack[place.root];
+        let mut cur: &mut Value = &mut self.stk_mut(place.fiber)[place.root];
         for el in &place.path {
             cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
         }
@@ -572,6 +640,17 @@ impl<'p> Vm<'p> {
                         work.push(c.v.borrow().clone());
                     }
                 }
+                Value::Enum(SENDER_TAG, h) => {
+                    if let Some(Value::Cell(c)) = h.v.first() {
+                        if let Value::Tuple(t) = &mut *c.v.borrow_mut() {
+                            let hv = Rc::make_mut(t);
+                            if let Value::Int(n) = &mut hv.v[1] {
+                                *n -= 1;
+                            }
+                        }
+                    }
+                    self.events += 1;
+                }
                 Value::Tuple(h) | Value::Vec(h) | Value::Enum(_, h) => {
                     if h.v.iter().any(holds_owner) {
                         work.extend(h.v.iter().cloned());
@@ -595,6 +674,9 @@ impl<'p> Vm<'p> {
                 }
                 Value::Weak(Some(h)) => {
                     h.weak.set(h.weak.get().saturating_sub(1));
+                }
+                Value::Closure(c) if c.owns && Rc::strong_count(&c) == 1 => {
+                    work.extend(c.env.borrow_mut().drain(..));
                 }
                 _ => {}
             }
@@ -737,9 +819,174 @@ impl<'p> Vm<'p> {
 
     pub fn run_main(&mut self) -> VResult<Value> {
         let main = self.prog.main;
-        let r = self.call_func(main, &[]);
+        let r = self.push_frame(main, 0, NATIVE_RET, None).and_then(|_| self.schedule_main());
         self.flush();
         r
+    }
+
+    // ------------------------------------------------------------------ fibers
+
+    /// Run the main fiber; whenever it blocks, let the other fibers run.
+    fn schedule_main(&mut self) -> VResult<Value> {
+        self.fibers[0].active = true;
+        loop {
+            match self.run(0) {
+                Ok(()) => return Ok(std::mem::take(&mut self.native_ret)),
+                Err(t) if t.kind == TrapKind::Block => {
+                    if !self.run_others()? {
+                        return Err(Trap { kind: TrapKind::Deadlock, pos: self.blocked_pos() });
+                    }
+                }
+                Err(t) => return Err(t),
+            }
+        }
+    }
+
+    fn blocked_pos(&self) -> Option<Pos> {
+        let f = self.frames.last()?;
+        self.prog.funcs[f.func as usize].spans.get(f.pc).cloned()
+    }
+
+    fn swap_fiber(&mut self, id: u32) {
+        let f = &mut self.fibers[id as usize];
+        std::mem::swap(&mut self.frames, &mut f.frames);
+        std::mem::swap(&mut self.stack, &mut f.stack);
+        std::mem::swap(&mut self.native_depth, &mut f.native_depth);
+    }
+
+    /// Resume fiber `id` until it finishes or blocks at its top level.
+    fn resume(&mut self, id: u32) -> VResult<Value> {
+        let cur = self.current;
+        self.swap_fiber(cur);
+        self.swap_fiber(id);
+        self.current = id;
+        self.fibers[id as usize].active = true;
+        let r = self.run(0);
+        let v = std::mem::take(&mut self.native_ret);
+        self.fibers[id as usize].active = false;
+        self.swap_fiber(id);
+        self.swap_fiber(cur);
+        self.current = cur;
+        r.map(|_| v)
+    }
+
+    /// Give every other runnable fiber one turn. Returns whether anything
+    /// progressed (or the virtual clock could be advanced to a sleeper).
+    pub fn run_others(&mut self) -> VResult<bool> {
+        let before = (self.events, self.fuel);
+        let n = self.fibers.len();
+        for id in 0..n as u32 {
+            let f = &self.fibers[id as usize];
+            if id == self.current || f.active || f.state != FiberState::Ready {
+                continue;
+            }
+            if f.sleeping && f.wake_at > self.clock {
+                continue;
+            }
+            match self.resume(id) {
+                Ok(v) => {
+                    self.finish_fiber(id, FiberState::Done(v));
+                }
+                Err(t) if t.kind == TrapKind::Block => {}
+                Err(t) => match t.kind {
+                    TrapKind::Panic(msg) => {
+                        let at = match t.pos {
+                            Some(p) => format!("{}:{}:{}", self.prog.file, p.line, p.col),
+                            None => self.prog.file.clone(),
+                        };
+                        self.write_out(&format!("\nthread '<unnamed>' panicked at {}:\n{}\n", at, msg), true);
+                        self.finish_fiber(id, FiberState::Panicked);
+                    }
+                    _ => return Err(t),
+                },
+            }
+        }
+        if (self.events, self.fuel) != before {
+            return Ok(true);
+        }
+        // nobody could run: advance the virtual clock to the next sleeper
+        let next =
+            self.fibers.iter().filter(|f| f.sleeping && f.state == FiberState::Ready && f.wake_at > self.clock).map(|f| f.wake_at).min();
+        match next {
+            Some(t) => {
+                self.clock = t;
+                self.events += 1;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn finish_fiber(&mut self, id: u32, st: FiberState) {
+        self.events += 1;
+        let f = &mut self.fibers[id as usize];
+        f.state = st;
+        f.stack.clear();
+        // the thread's closure owned its captures: release them (e.g. channel senders)
+        if let Some(c) = f.closure.take() {
+            let env: Vec<Value> = c.env.borrow_mut().drain(..).collect();
+            for v in env {
+                self.release(v);
+            }
+        }
+    }
+
+    /// Wait until `ready` holds: at the top level of a fiber this suspends the
+    /// fiber (the blocking instruction is retried later); inside a callback it
+    /// runs the other fibers in place.
+    pub fn block_on(&mut self, ready: &dyn Fn(&Vm) -> bool) -> VResult<()> {
+        self.block_on_ex(ready, true)
+    }
+
+    /// Like `block_on`, but never suspends: waits by running the other fibers
+    /// in place (for natives that already had side effects).
+    pub fn wait_in_place(&mut self, ready: &dyn Fn(&Vm) -> bool) -> VResult<()> {
+        self.block_on_ex(ready, false)
+    }
+
+    fn block_on_ex(&mut self, ready: &dyn Fn(&Vm) -> bool, may_suspend: bool) -> VResult<()> {
+        loop {
+            if ready(self) {
+                return Ok(());
+            }
+            if may_suspend && self.native_depth == 0 {
+                return Err(Trap { kind: TrapKind::Block, pos: None });
+            }
+            if !self.run_others()? {
+                return Err(Trap { kind: TrapKind::Deadlock, pos: None });
+            }
+        }
+    }
+
+    /// Start a fiber running closure `f`; returns its id.
+    pub fn spawn_fiber(&mut self, f: &Value, scope: Option<u32>) -> VResult<u32> {
+        let c = match self.deref(f)? {
+            Value::Closure(c) => c,
+            Value::Func(func) => Rc::new(Closure { func, env: std::cell::RefCell::new(vec![]), writeback: false, owns: false }),
+            v => return Err(type_err("closure", &v)),
+        };
+        if self.fibers.len() >= 10_000 {
+            return Err(Trap::panic("too many threads"));
+        }
+        let func = &self.prog.funcs[c.func as usize];
+        let mut stack = vec![Value::Unit; func.nregs as usize];
+        for (i, v) in c.env.borrow().iter().enumerate() {
+            stack[func.nparams as usize + i] = v.clone();
+        }
+        let frames = vec![Frame { func: c.func, pc: 0, base: 0, ret: NATIVE_RET, closure: None }];
+        self.fibers.push(Fiber {
+            frames,
+            stack,
+            native_depth: 0,
+            state: FiberState::Ready,
+            wake_at: 0,
+            sleeping: false,
+            scope,
+            active: false,
+            closure: Some(c),
+        });
+        self.events += 1;
+        Ok(self.fibers.len() as u32 - 1)
     }
 
     fn locate(&self, mut t: Trap) -> Trap {
@@ -790,6 +1037,11 @@ impl<'p> Vm<'p> {
                     match $e {
                         Ok(v) => v,
                         Err(t) => {
+                            if t.kind == TrapKind::Block {
+                                self.frames[fi].pc = pc - 1;
+                                give!();
+                                return Err(t);
+                            }
                             self.frames[fi].pc = pc;
                             give!();
                             return Err(self.locate(t));
@@ -1164,7 +1416,12 @@ impl<'p> Vm<'p> {
                 for i in 0..n {
                     env.push(self.stack[r!(b + i)].clone());
                 }
-                self.stack[r!(d)] = Value::Closure(Rc::new(Closure { func: f, env: std::cell::RefCell::new(env), writeback: wb }));
+                self.stack[r!(d)] = Value::Closure(Rc::new(Closure {
+                    func: f,
+                    env: std::cell::RefCell::new(env),
+                    writeback: wb & 1 != 0,
+                    owns: wb & 2 != 0,
+                }));
             }
             Op::FuncRef(d, f) => self.stack[r!(d)] = Value::Func(f),
             Op::Proj(d, s, i) => {
@@ -1260,7 +1517,7 @@ impl<'p> Vm<'p> {
             Op::RefLocal(d, s) => {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => Value::Ref(p.clone()),
-                    _ => Value::Ref(Rc::new(Place::stack(r!(s)))),
+                    _ => Value::Ref(Rc::new(Place::stack(r!(s), self.current))),
                 };
                 self.stack[r!(d)] = v;
             }
@@ -1365,6 +1622,8 @@ fn index_vec(v: &[Value], idx: usize) -> VResult<Value> {
 pub fn holds_owner(v: &Value) -> bool {
     match v {
         Value::Rc(_) | Value::Cell(_) | Value::Weak(_) => true,
+        Value::Enum(SENDER_TAG, _) => true,
+        Value::Closure(c) => c.owns,
         Value::Tuple(h) | Value::Vec(h) | Value::Enum(_, h) => h.v.iter().any(holds_owner),
         Value::Map(m) => m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
         Value::BMap(m) => m.m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),

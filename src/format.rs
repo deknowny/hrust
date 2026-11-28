@@ -269,7 +269,7 @@ impl<'p> Vm<'p> {
                 let prog: &'p crate::bytecode::Program = self.prog;
                 let fid = prog.adts[*a as usize].display.ok_or_else(|| Trap::internal("missing Display impl"))?;
                 let slot = self.push_temp(Value::str(String::new()));
-                let r = Value::Ref(Rc::new(Place::stack(slot)));
+                let r = Value::Ref(Rc::new(Place::stack(slot, self.current)));
                 let res = self.call_func(fid, &[v.clone(), r]);
                 let out = self.pop_temp(slot);
                 let res = res?;
@@ -296,6 +296,20 @@ impl<'p> Vm<'p> {
         match t {
             Ty::App(Con::Rc, a) => return self.debug(&v, &a[0], spec),
             Ty::App(Con::Weak, _) => return Ok("(Weak)".to_string()),
+            Ty::App(Con::Duration, _) => {
+                if let Value::Int(n) = v {
+                    let s = match spec.prec {
+                        Some(p) => format!("{:.*?}", p, std::time::Duration::from_nanos(n as u64)),
+                        None => format!("{:?}", std::time::Duration::from_nanos(n as u64)),
+                    };
+                    return Ok(s);
+                }
+            }
+            Ty::App(Con::RecvError, _) => return Ok("RecvError".to_string()),
+            Ty::App(Con::TryRecvError, _) => return Ok(if v == Value::Variant(0) { "Empty" } else { "Disconnected" }.to_string()),
+            Ty::App(Con::SendError, _) => return Ok("SendError { .. }".to_string()),
+            Ty::App(Con::PoisonError, _) => return Ok("PoisonError { .. }".to_string()),
+            Ty::App(Con::JoinError, _) => return Ok("Any { .. }".to_string()),
             Ty::App(c @ (Con::RefCell | Con::Cell), a) => {
                 let inner = match &v {
                     Value::Cell(h) => h.v.borrow().clone(),

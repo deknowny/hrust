@@ -1,0 +1,36 @@
+use std::thread;
+use std::time::Duration;
+
+fn is_prime(n: u64) -> bool {
+    n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0)
+}
+
+fn main() {
+    let mut handles = Vec::new();
+    for t in 0..4u64 {
+        handles.push(thread::spawn(move || {
+            let lo = t * 250;
+            let hi = lo + 250;
+            (lo..hi).filter(|n| is_prime(*n)).count()
+        }));
+    }
+    let counts: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    println!("{:?} total {}", counts, counts.iter().sum::<usize>());
+
+    let words = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
+    let h = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(5));
+        words.iter().map(|w| w.len()).sum::<usize>()
+    });
+    println!("joined: {}", h.join().unwrap());
+
+    let results: Vec<String> = (0..3)
+        .map(|i| thread::spawn(move || format!("worker {} done", i)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    println!("{}", results.join("; "));
+    let d = Duration::from_millis(1500);
+    println!("{:?} {} {} {:?}", d, d.as_secs(), d.as_millis(), Duration::from_micros(250) + Duration::from_nanos(5));
+}

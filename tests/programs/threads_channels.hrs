@@ -1,0 +1,51 @@
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let vals = vec![String::from("hi"), String::from("from"), String::from("the"), String::from("thread")];
+        for val in vals {
+            tx.send(val).unwrap();
+        }
+    });
+    let got: Vec<String> = rx.iter().collect();
+    println!("{}", got.join(" "));
+
+    let (tx, rx) = mpsc::channel::<(usize, u64)>();
+    for id in 0..3 {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let sum: u64 = (1..=(id as u64 + 1) * 100).sum();
+            tx.send((id, sum)).unwrap();
+        });
+    }
+    drop(tx);
+    let mut results: Vec<(usize, u64)> = Vec::new();
+    for r in rx {
+        results.push(r);
+    }
+    results.sort();
+    println!("{:?}", results);
+
+    let (req_tx, req_rx) = mpsc::channel::<u32>();
+    let (resp_tx, resp_rx) = mpsc::channel::<u32>();
+    let server = thread::spawn(move || {
+        let mut served = 0;
+        while let Ok(n) = req_rx.recv() {
+            resp_tx.send(n * n).unwrap();
+            served += 1;
+        }
+        served
+    });
+    let mut answers = vec![];
+    for n in 1..=4 {
+        req_tx.send(n).unwrap();
+        answers.push(resp_rx.recv().unwrap());
+    }
+    drop(req_tx);
+    println!("{:?} served {}", answers, server.join().unwrap());
+    let (tx, rx) = mpsc::channel::<i32>();
+    drop(tx);
+    println!("{:?}", rx.recv().is_err());
+}

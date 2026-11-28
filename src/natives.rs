@@ -13,7 +13,8 @@ use crate::iter::{iter_value, IterObj};
 use crate::types::{Con, FloatTy, IntTy, Ty};
 use crate::value::*;
 use crate::vm::{
-    float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, NativeFn, Trap, TrapKind, VResult, Vm,
+    float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, FiberState, NativeFn, Trap, TrapKind, VResult,
+    Vm,
 };
 
 fn int(v: &Value) -> VResult<i64> {
@@ -127,6 +128,12 @@ pub fn deep_clone(v: &Value) -> Value {
             h.weak.set(h.weak.get() + 1);
             v.clone()
         }
+        Value::Enum(SENDER_TAG, h) => {
+            if let Some(Value::Cell(c)) = h.v.first() {
+                chan_add_senders(c, 1);
+            }
+            v.clone()
+        }
         Value::Tuple(h) if h.v.iter().any(crate::vm::holds_owner) => Value::tuple(h.v.iter().map(deep_clone).collect()),
         Value::Vec(h) if h.v.iter().any(crate::vm::holds_owner) => Value::vec(h.v.iter().map(deep_clone).collect()),
         Value::Enum(t, h) if h.v.iter().any(crate::vm::holds_owner) => {
@@ -134,6 +141,70 @@ pub fn deep_clone(v: &Value) -> Value {
         }
         _ => v.clone(),
     }
+}
+
+fn chan_add_senders(c: &HCell, d: i64) {
+    if let Value::Tuple(t) = &mut *c.v.borrow_mut() {
+        if let Value::Int(n) = &mut Rc::make_mut(t).v[1] {
+            *n += d;
+        }
+    }
+}
+
+/// (queue length, live senders) of a channel cell
+fn chan_state(c: &HCell) -> (usize, i64) {
+    match &*c.v.borrow() {
+        Value::Tuple(t) => {
+            let q = match &t.v[0] {
+                Value::Vec(v) => v.v.len(),
+                _ => 0,
+            };
+            let s = match t.v[1] {
+                Value::Int(n) => n,
+                _ => 0,
+            };
+            (q, s)
+        }
+        _ => (0, 0),
+    }
+}
+
+fn chan_pop(c: &HCell) -> Option<Value> {
+    match &mut *c.v.borrow_mut() {
+        Value::Tuple(t) => match &mut Rc::make_mut(t).v[0] {
+            Value::Vec(q) if !q.v.is_empty() => Some(Rc::make_mut(q).v.remove(0)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn chan_of(vm: &Vm, a: Args, i: usize) -> VResult<Rc<HCell>> {
+    match vm.arg(a, i)? {
+        Value::Enum(_, h) => match h.v.first() {
+            Some(Value::Cell(c)) => Ok(c.clone()),
+            _ => Err(Trap::internal("bad channel")),
+        },
+        v => Err(type_err("channel", &v)),
+    }
+}
+
+/// Receive from a channel, waiting for a message while senders are alive.
+pub fn chan_recv(vm: &mut Vm, c: &Rc<HCell>) -> VResult<Option<Value>> {
+    let c2 = c.clone();
+    vm.block_on(&move |_| {
+        let (q, s) = chan_state(&c2);
+        q > 0 || s <= 0
+    })?;
+    let v = chan_pop(c);
+    if v.is_some() {
+        vm.events += 1;
+    }
+    Ok(v)
+}
+
+fn fiber_id(vm: &Vm, a: Args, i: usize) -> VResult<u32> {
+    Ok(int(&vm.arg(a, i)?)? as u32)
 }
 
 fn n(f: NativeFn) -> Option<NativeFn> {
@@ -789,6 +860,238 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             }
         }),
         "Weak::new" => n(|_, _, _| Ok(Value::Weak(None))),
+        "Arc::new" => lookup("Rc::new"),
+        "Arc::clone" => lookup("Rc::clone"),
+        "Arc::strong_count" => lookup("Rc::strong_count"),
+        "Arc::ptr_eq" => lookup("Rc::ptr_eq"),
+        "Arc::try_unwrap" => lookup("Rc::try_unwrap"),
+        // ---------------------------------------------------------- threads (fibers), sync, channels
+        "thread::spawn" => n(|vm, a, _| {
+            let f = vm.raw(a, 0);
+            Ok(Value::Int(vm.spawn_fiber(&f, None)? as i64))
+        }),
+        "scope.spawn" => n(|vm, a, _| {
+            let scope = int(&vm.arg(a, 0)?)? as u32;
+            let f = vm.raw(a, 1);
+            Ok(Value::Int(vm.spawn_fiber(&f, Some(scope))? as i64))
+        }),
+        "thread::scope" => n(|vm, a, _| {
+            vm.events += 1;
+            let id = vm.events as u32;
+            let f = vm.arg(a, 0)?;
+            let r = vm.call_value(&f, &[Value::Int(id as i64)])?;
+            vm.wait_in_place(&move |vm| vm.fibers.iter().all(|fb| fb.scope != Some(id) || fb.state != FiberState::Ready))?;
+            if vm.fibers.iter().any(|fb| fb.scope == Some(id) && fb.state == FiberState::Panicked) {
+                return Err(Trap::panic("a scoped thread panicked"));
+            }
+            Ok(r)
+        }),
+        "joinhandle.join" => n(|vm, a, _| {
+            let id = fiber_id(vm, a, 0)?;
+            if id as usize >= vm.fibers.len() {
+                return Err(Trap::internal("bad thread handle"));
+            }
+            vm.block_on(&move |vm| vm.fibers[id as usize].state != FiberState::Ready)?;
+            match std::mem::replace(&mut vm.fibers[id as usize].state, FiberState::Joined) {
+                FiberState::Done(v) => Ok(Value::ok(v)),
+                FiberState::Panicked => {
+                    vm.fibers[id as usize].state = FiberState::Panicked;
+                    Ok(Value::err(Value::Unit))
+                }
+                _ => Err(Trap::internal("thread joined twice")),
+            }
+        }),
+        "joinhandle.is_finished" => n(|vm, a, _| {
+            let id = fiber_id(vm, a, 0)?;
+            Ok(Value::Bool(vm.fibers.get(id as usize).map(|f| f.state != FiberState::Ready).unwrap_or(true)))
+        }),
+        "thread::sleep" => n(|vm, a, _| {
+            let d = int(&vm.arg(a, 0)?)? as u64;
+            let cur = vm.current as usize;
+            if !vm.fibers[cur].sleeping {
+                vm.fibers[cur].sleeping = true;
+                vm.fibers[cur].wake_at = vm.clock.saturating_add(d);
+            }
+            let wake = vm.fibers[cur].wake_at;
+            vm.block_on(&move |vm| vm.clock >= wake)?;
+            vm.fibers[cur].sleeping = false;
+            Ok(Value::Unit)
+        }),
+        "thread::yield_now" => n(|vm, _, _| {
+            let cur = vm.current as usize;
+            if !vm.fibers[cur].sleeping {
+                vm.fibers[cur].sleeping = true;
+                vm.fibers[cur].wake_at = vm.clock;
+                if vm.native_depth == 0 {
+                    return Err(Trap { kind: TrapKind::Block, pos: None });
+                }
+                vm.run_others()?;
+            }
+            vm.fibers[cur].sleeping = false;
+            Ok(Value::Unit)
+        }),
+        "mpsc::channel" => n(|_, _, _| {
+            let c = HCell::new(Value::tuple(vec![Value::vec(vec![]), Value::Int(1)]));
+            let tx = Value::Enum(SENDER_TAG, Rc::new(HVec::new(vec![Value::Cell(c.clone())])));
+            let rx = Value::Enum(RECEIVER_TAG, Rc::new(HVec::new(vec![Value::Cell(c)])));
+            Ok(Value::tuple(vec![tx, rx]))
+        }),
+        "sender.send" => n(|vm, a, _| {
+            let c = chan_of(vm, a, 0)?;
+            let v = vm.unref(&vm.raw(a, 1))?;
+            if let Value::Tuple(t) = &mut *c.v.borrow_mut() {
+                if let Value::Vec(q) = &mut Rc::make_mut(t).v[0] {
+                    let qh = Rc::make_mut(q);
+                    qh.v.push(v);
+                    qh.recharge();
+                }
+            }
+            vm.events += 1;
+            Ok(Value::ok(Value::Unit))
+        }),
+        "sender.clone" => n(|vm, a, _| {
+            let v = vm.arg(a, 0)?;
+            Ok(deep_clone(&v))
+        }),
+        "receiver.recv" => n(|vm, a, _| {
+            let c = chan_of(vm, a, 0)?;
+            Ok(match chan_recv(vm, &c)? {
+                Some(v) => Value::ok(v),
+                None => Value::err(Value::Unit),
+            })
+        }),
+        "receiver.try_recv" => n(|vm, a, _| {
+            let c = chan_of(vm, a, 0)?;
+            let (_, senders) = chan_state(&c);
+            Ok(match chan_pop(&c) {
+                Some(v) => {
+                    vm.events += 1;
+                    Value::ok(v)
+                }
+                None => Value::err(Value::Variant(if senders <= 0 { 1 } else { 0 })),
+            })
+        }),
+        "receiver.iter" | "receiver.into_iter" => n(|vm, a, _| {
+            let c = chan_of(vm, a, 0)?;
+            Ok(iter_value(IterObj::Recv(c)))
+        }),
+        "receiver.try_iter" => n(|vm, a, _| {
+            let c = chan_of(vm, a, 0)?;
+            let mut items = vec![];
+            while let Some(v) = chan_pop(&c) {
+                items.push(v);
+            }
+            Ok(seq(items))
+        }),
+        "Mutex::new" | "RwLock::new" | "AtomicUsize::new" | "AtomicIsize::new" | "AtomicU64::new" | "AtomicI64::new" | "AtomicU32::new"
+        | "AtomicI32::new" | "AtomicBool::new" => lookup("RefCell::new"),
+        "mutex.lock" | "mutex.try_lock" | "mutex.get_mut" | "rwlock.write" => {
+            n(|vm, a, _| Ok(Value::ok(Value::Ref(Rc::new(Place::of_cell(cell_handle(vm, a, 0)?))))))
+        }
+        "rwlock.read" | "mutex.into_inner" | "rwlock.into_inner" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let v = c.v.borrow().clone();
+            Ok(Value::ok(v))
+        }),
+        "mutex.is_poisoned" => n(|_, _, _| Ok(Value::Bool(false))),
+        "atomic.load" | "atomic.into_inner" => lookup("refcell.borrow"),
+        "atomic.store" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            *c.v.borrow_mut() = vm.arg(a, 1)?;
+            vm.events += 1;
+            Ok(Value::Unit)
+        }),
+        "atomic.swap" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let nv = vm.arg(a, 1)?;
+            vm.events += 1;
+            let old = std::mem::replace(&mut *c.v.borrow_mut(), nv);
+            Ok(old)
+        }),
+        "atomic.fetch_add" | "atomic.fetch_sub" | "atomic.fetch_max" | "atomic.fetch_min" => {
+            fn f(vm: &mut Vm, a: Args, x: u32, op: u8) -> VResult<Value> {
+                let c = cell_handle(vm, a, 0)?;
+                let d = int(&vm.arg(a, 1)?)?;
+                let t = match vm.ty(x) {
+                    Ty::App(Con::Atomic, args) => match args[0] {
+                        Ty::Int(t) => t,
+                        _ => IntTy::I64,
+                    },
+                    _ => IntTy::I64,
+                };
+                let old = int(&c.v.borrow())?;
+                let new = match op {
+                    0 => crate::vm::int_wrap(IntOp::Add, t, old, d),
+                    1 => crate::vm::int_wrap(IntOp::Sub, t, old, d),
+                    2 => {
+                        if widen(t, d) > widen(t, old) {
+                            d
+                        } else {
+                            old
+                        }
+                    }
+                    _ => {
+                        if widen(t, d) < widen(t, old) {
+                            d
+                        } else {
+                            old
+                        }
+                    }
+                };
+                *c.v.borrow_mut() = Value::Int(new);
+                vm.events += 1;
+                Ok(Value::Int(old))
+            }
+            match key {
+                "atomic.fetch_add" => n(|vm, a, x| f(vm, a, x, 0)),
+                "atomic.fetch_sub" => n(|vm, a, x| f(vm, a, x, 1)),
+                "atomic.fetch_max" => n(|vm, a, x| f(vm, a, x, 2)),
+                _ => n(|vm, a, x| f(vm, a, x, 3)),
+            }
+        }
+        "atomic.compare_exchange" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let cur = vm.arg(a, 1)?;
+            let new = vm.arg(a, 2)?;
+            let old = c.v.borrow().clone();
+            if old == cur {
+                *c.v.borrow_mut() = new;
+                vm.events += 1;
+                Ok(Value::ok(old))
+            } else {
+                Ok(Value::err(old))
+            }
+        }),
+        "Duration::from_secs" => n(|vm, a, _| Ok(Value::Int((int(&vm.arg(a, 0)?)? as u64).saturating_mul(1_000_000_000) as i64))),
+        "Duration::from_millis" => n(|vm, a, _| Ok(Value::Int((int(&vm.arg(a, 0)?)? as u64).saturating_mul(1_000_000) as i64))),
+        "Duration::from_micros" => n(|vm, a, _| Ok(Value::Int((int(&vm.arg(a, 0)?)? as u64).saturating_mul(1_000) as i64))),
+        "Duration::from_nanos" => n(|vm, a, _| Ok(Value::Int(int(&vm.arg(a, 0)?)?))),
+        "Duration::from_secs_f64" => n(|vm, a, _| Ok(Value::Int((flt(&vm.arg(a, 0)?)? * 1e9) as u64 as i64))),
+        "Duration::new" => n(|vm, a, _| {
+            let s = int(&vm.arg(a, 0)?)? as u64;
+            let ns = int(&vm.arg(a, 1)?)? as u64;
+            Ok(Value::Int(s.saturating_mul(1_000_000_000).saturating_add(ns) as i64))
+        }),
+        "duration.as_secs" => n(|vm, a, _| Ok(Value::Int(((int(&vm.arg(a, 0)?)? as u64) / 1_000_000_000) as i64))),
+        "duration.as_millis" => n(|vm, a, _| Ok(Value::Int(((int(&vm.arg(a, 0)?)? as u64) / 1_000_000) as i64))),
+        "duration.as_micros" => n(|vm, a, _| Ok(Value::Int(((int(&vm.arg(a, 0)?)? as u64) / 1_000) as i64))),
+        "duration.as_nanos" => n(|vm, a, _| Ok(Value::Int(int(&vm.arg(a, 0)?)?))),
+        "duration.as_secs_f64" => n(|vm, a, _| Ok(Value::Float((int(&vm.arg(a, 0)?)? as u64) as f64 / 1e9))),
+        "duration.as_secs_f32" => n(|vm, a, _| Ok(Value::Float(((int(&vm.arg(a, 0)?)? as u64) as f64 / 1e9) as f32 as f64))),
+        "duration.subsec_millis" => n(|vm, a, _| Ok(Value::Int((((int(&vm.arg(a, 0)?)? as u64) % 1_000_000_000) / 1_000_000) as i64))),
+        "duration.subsec_micros" => n(|vm, a, _| Ok(Value::Int((((int(&vm.arg(a, 0)?)? as u64) % 1_000_000_000) / 1_000) as i64))),
+        "duration.subsec_nanos" => n(|vm, a, _| Ok(Value::Int(((int(&vm.arg(a, 0)?)? as u64) % 1_000_000_000) as i64))),
+        "duration.is_zero" => n(|vm, a, _| Ok(Value::Bool(int(&vm.arg(a, 0)?)? == 0))),
+        "duration.checked_sub" => n(|vm, a, _| {
+            let x = int(&vm.arg(a, 0)?)? as u64;
+            let y = int(&vm.arg(a, 1)?)? as u64;
+            Ok(Value::opt(x.checked_sub(y).map(|v| Value::Int(v as i64))))
+        }),
+        "duration.saturating_sub" => n(|vm, a, _| {
+            let x = int(&vm.arg(a, 0)?)? as u64;
+            let y = int(&vm.arg(a, 1)?)? as u64;
+            Ok(Value::Int(x.saturating_sub(y) as i64))
+        }),
         "weak.upgrade" => n(|vm, a, _| match vm.unref(&vm.raw(a, 0))? {
             Value::Weak(Some(h)) if h.strong.get() > 0 => {
                 h.strong.set(h.strong.get() + 1);

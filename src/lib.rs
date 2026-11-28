@@ -89,6 +89,14 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
                     tail = format!("error: stack overflow (call depth limit {}) at {}\n", vm::MAX_FRAMES, at);
                     code = EXIT_PANIC;
                 }
+                TrapKind::Deadlock => {
+                    tail = format!("error: deadlock: every thread is blocked (at {})\n", at);
+                    code = EXIT_PANIC;
+                }
+                TrapKind::Block => {
+                    tail = format!("error[H900]: internal VM error at {}: unhandled block\n", at);
+                    code = EXIT_PANIC;
+                }
                 TrapKind::Internal(msg) => {
                     tail = format!("error[H900]: internal VM error at {}: {}\n", at, msg);
                     code = EXIT_PANIC;

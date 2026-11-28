@@ -54,3 +54,10 @@ fn huge_single_allocation_is_refused() {
     let out = hrust::run_program(&prog, &Limits { fuel: 1_000_000, mem: 64 << 20 }, true);
     assert_eq!(out.code, hrust::EXIT_MEMORY);
 }
+
+#[test]
+fn deadlock_is_reported() {
+    let out = run("deadlock.hrs", Limits { fuel: 1_000_000, mem: 64 << 20 });
+    assert_eq!(out.code, hrust::EXIT_PANIC);
+    assert_eq!(out.stderr, "error: deadlock: every thread is blocked (at tests/limits/deadlock.hrs:5:16)\n");
+}

@@ -1,0 +1,69 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0));
+    let mut handles = vec![];
+    for _ in 0..10 {
+        let counter = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            let mut num = counter.lock().unwrap();
+            *num += 1;
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("Result: {}", *counter.lock().unwrap());
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let hs: Vec<_> = (0..4)
+        .map(|i| {
+            let log = Arc::clone(&log);
+            thread::spawn(move || {
+                log.lock().unwrap().push(i * i);
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    let mut v = log.lock().unwrap().clone();
+    v.sort();
+    println!("{:?} strong {}", v, Arc::strong_count(&log));
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let ths: Vec<_> = (0..5)
+        .map(|_| {
+            let hits = Arc::clone(&hits);
+            thread::spawn(move || {
+                for _ in 0..100 {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        })
+        .collect();
+    for t in ths {
+        t.join().unwrap();
+    }
+    println!("hits {}", hits.load(Ordering::SeqCst));
+
+    let config = Arc::new(RwLock::new(String::from("v1")));
+    {
+        let mut w = config.write().unwrap();
+        w.push_str("-patched");
+    }
+    let readers: Vec<_> = (0..3)
+        .map(|i| {
+            let config = Arc::clone(&config);
+            thread::spawn(move || format!("{}:{}", i, config.read().unwrap()))
+        })
+        .collect();
+    let mut seen: Vec<String> = readers.into_iter().map(|h| h.join().unwrap()).collect();
+    seen.sort();
+    println!("{:?}", seen);
+    let m = Mutex::new(vec![1, 2]);
+    m.lock().unwrap().push(3);
+    println!("{:?}", m.into_inner().unwrap());
+}

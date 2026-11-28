@@ -126,6 +126,20 @@ pub enum Con {
     Weak,
     RefCell,
     Cell,
+    Mutex,
+    RwLock,
+    Atomic,
+    AtomicOrdering,
+    Sender,
+    Receiver,
+    JoinHandle,
+    Scope,
+    Duration,
+    PoisonError,
+    RecvError,
+    TryRecvError,
+    SendError,
+    JoinError,
 }
 
 impl Con {
@@ -154,6 +168,20 @@ impl Con {
             Con::Weak => "Weak",
             Con::RefCell => "RefCell",
             Con::Cell => "Cell",
+            Con::Mutex => "Mutex",
+            Con::RwLock => "RwLock",
+            Con::Atomic => "Atomic",
+            Con::AtomicOrdering => "atomic::Ordering",
+            Con::Sender => "Sender",
+            Con::Receiver => "Receiver",
+            Con::JoinHandle => "JoinHandle",
+            Con::Scope => "Scope",
+            Con::Duration => "Duration",
+            Con::PoisonError => "PoisonError",
+            Con::RecvError => "RecvError",
+            Con::TryRecvError => "TryRecvError",
+            Con::SendError => "SendError",
+            Con::JoinError => "Box<dyn Any + Send>",
         }
     }
 }

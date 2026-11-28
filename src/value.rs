@@ -21,6 +21,10 @@ pub const SLOT: usize = 16;
 
 /// Ranges are represented as an enum value with this tag and fields [start, end, inclusive].
 pub const RANGE_TAG: u32 = 0xFFFF_FF00;
+/// `mpsc::Sender` / `Receiver`: tagged values holding the channel cell
+/// (contents: tuple `[queue: Vec, senders: Int]`).
+pub const SENDER_TAG: u32 = 0xFFFF_FF01;
+pub const RECEIVER_TAG: u32 = 0xFFFF_FF02;
 
 pub fn mem_reset(limit: u64) {
     MEM_USED.with(|m| m.set(0));
@@ -309,6 +313,8 @@ pub struct Closure {
     pub func: u32,
     pub env: RefCell<Vec<Value>>,
     pub writeback: bool,
+    /// a `move` closure that took ownership of Rc/cells: releases them when dropped
+    pub owns: bool,
 }
 
 /// Shared mutable box: backs `Rc<T>` (with logical strong/weak counts),
@@ -345,16 +351,18 @@ pub enum PathElem {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub root: usize,
+    /// fiber whose value stack holds `root`
+    pub fiber: u32,
     pub path: Vec<PathElem>,
     pub cell: Option<Rc<HCell>>,
 }
 
 impl Place {
-    pub fn stack(root: usize) -> Place {
-        Place { root, path: vec![], cell: None }
+    pub fn stack(root: usize, fiber: u32) -> Place {
+        Place { root, fiber, path: vec![], cell: None }
     }
     pub fn of_cell(c: Rc<HCell>) -> Place {
-        Place { root: 0, path: vec![], cell: Some(c) }
+        Place { root: 0, fiber: 0, path: vec![], cell: Some(c) }
     }
 }
 
@@ -365,7 +373,7 @@ impl PartialEq for Place {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
             _ => false,
         };
-        cells && self.root == o.root && self.path == o.path
+        cells && self.root == o.root && self.fiber == o.fiber && self.path == o.path
     }
 }
 

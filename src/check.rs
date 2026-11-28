@@ -391,6 +391,34 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("cell::Cell", "Cell"),
     ("hash", "mod:hash"),
     ("hash::Hash", "Hash"),
+    ("sync", "mod:sync"),
+    ("sync::Arc", "Arc"),
+    ("sync::Mutex", "Mutex"),
+    ("sync::RwLock", "RwLock"),
+    ("sync::mpsc", "mod:sync::mpsc"),
+    ("sync::mpsc::channel", "mpsc::channel"),
+    ("sync::mpsc::sync_channel", "mpsc::channel"),
+    ("sync::mpsc::Sender", "Sender"),
+    ("sync::mpsc::SyncSender", "Sender"),
+    ("sync::mpsc::Receiver", "Receiver"),
+    ("sync::atomic", "mod:sync::atomic"),
+    ("sync::atomic::Ordering", "AtomicOrdering"),
+    ("sync::atomic::AtomicUsize", "AtomicUsize"),
+    ("sync::atomic::AtomicIsize", "AtomicIsize"),
+    ("sync::atomic::AtomicU64", "AtomicU64"),
+    ("sync::atomic::AtomicI64", "AtomicI64"),
+    ("sync::atomic::AtomicU32", "AtomicU32"),
+    ("sync::atomic::AtomicI32", "AtomicI32"),
+    ("sync::atomic::AtomicBool", "AtomicBool"),
+    ("thread", "mod:thread"),
+    ("thread::spawn", "thread::spawn"),
+    ("thread::sleep", "thread::sleep"),
+    ("thread::scope", "thread::scope"),
+    ("thread::yield_now", "thread::yield_now"),
+    ("thread::JoinHandle", "JoinHandle"),
+    ("thread::Scope", "Scope"),
+    ("time", "mod:time"),
+    ("time::Duration", "Duration"),
 ];
 
 const PRELUDE: &[&str] = &[
@@ -1520,15 +1548,37 @@ impl Checker {
                     }
                     "FmtError" => return Ok(Ty::App(Con::FmtError, vec![])),
                     "Ordering" => return Ok(Ty::ordering()),
-                    "Rc" | "Weak" | "RefCell" | "Cell" => {
+                    "Rc" | "Weak" | "RefCell" | "Cell" | "Mutex" | "RwLock" | "Atomic" | "Sender" | "Receiver" | "JoinHandle" => {
                         let c = match n {
                             "Rc" => Con::Rc,
                             "Weak" => Con::Weak,
                             "RefCell" => Con::RefCell,
+                            "Mutex" => Con::Mutex,
+                            "RwLock" => Con::RwLock,
+                            "Atomic" => Con::Atomic,
+                            "Sender" => Con::Sender,
+                            "Receiver" => Con::Receiver,
+                            "JoinHandle" => Con::JoinHandle,
                             _ => Con::Cell,
                         };
                         let a = self.generic_args(last, 1, Some(env))?;
                         return Ok(Ty::App(c, a));
+                    }
+                    "Duration" | "AtomicOrdering" | "PoisonError" | "RecvError" | "TryRecvError" | "JoinError" | "Scope" => {
+                        let c = match n {
+                            "Duration" => Con::Duration,
+                            "AtomicOrdering" => Con::AtomicOrdering,
+                            "PoisonError" => Con::PoisonError,
+                            "RecvError" => Con::RecvError,
+                            "TryRecvError" => Con::TryRecvError,
+                            "Scope" => Con::Scope,
+                            _ => Con::JoinError,
+                        };
+                        return Ok(Ty::App(c, vec![]));
+                    }
+                    "SendError" => {
+                        let a = self.generic_args(last, 1, Some(env))?;
+                        return Ok(Ty::App(Con::SendError, a));
                     }
                     _ => {}
                 }
@@ -1640,6 +1690,21 @@ impl Checker {
             "Weak" | "rc::Weak" => Ty::App(Con::Weak, self.generic_args(last, 1, env)?),
             "RefCell" | "cell::RefCell" => Ty::App(Con::RefCell, self.generic_args(last, 1, env)?),
             "Cell" | "cell::Cell" => Ty::App(Con::Cell, self.generic_args(last, 1, env)?),
+            "Arc" | "sync::Arc" => Ty::App(Con::Rc, self.generic_args(last, 1, env)?),
+            "Mutex" | "sync::Mutex" => Ty::App(Con::Mutex, self.generic_args(last, 1, env)?),
+            "RwLock" | "sync::RwLock" => Ty::App(Con::RwLock, self.generic_args(last, 1, env)?),
+            "Sender" | "sync::mpsc::Sender" => Ty::App(Con::Sender, self.generic_args(last, 1, env)?),
+            "Receiver" | "sync::mpsc::Receiver" => Ty::App(Con::Receiver, self.generic_args(last, 1, env)?),
+            "JoinHandle" | "thread::JoinHandle" => Ty::App(Con::JoinHandle, self.generic_args(last, 1, env)?),
+            "Duration" | "time::Duration" => Ty::App(Con::Duration, vec![]),
+            "AtomicOrdering" => Ty::App(Con::AtomicOrdering, vec![]),
+            "AtomicUsize" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::Usize)]),
+            "AtomicIsize" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::Isize)]),
+            "AtomicU64" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::U64)]),
+            "AtomicI64" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::I64)]),
+            "AtomicU32" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::U32)]),
+            "AtomicI32" => Ty::App(Con::Atomic, vec![Ty::Int(IntTy::I32)]),
+            "AtomicBool" => Ty::App(Con::Atomic, vec![Ty::Bool]),
             "Ordering" => Ty::ordering(),
             "ParseIntError" => Ty::App(Con::ParseIntError, vec![]),
             "ParseFloatError" => Ty::App(Con::ParseFloatError, vec![]),
@@ -2163,6 +2228,10 @@ impl Checker {
         let canon = self.canon_path(&names[..names.len() - 1]);
         let last = names[names.len() - 1];
         match (canon.as_deref(), last) {
+            (Some("AtomicOrdering"), v @ ("Relaxed" | "Release" | "Acquire" | "AcqRel" | "SeqCst")) => {
+                let k = ["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"].iter().position(|x| *x == v).unwrap() as u32;
+                return Ok(Some(Res::Variant(VariantRef::Builtin(Con::AtomicOrdering, k))));
+            }
             (Some("Ordering"), "Less") => return Ok(Some(Res::Variant(VariantRef::Builtin(Con::Ordering, 0)))),
             (Some("Ordering"), "Equal") => return Ok(Some(Res::Variant(VariantRef::Builtin(Con::Ordering, 1)))),
             (Some("Ordering"), "Greater") => return Ok(Some(Res::Variant(VariantRef::Builtin(Con::Ordering, 2)))),
@@ -2294,6 +2363,7 @@ impl Checker {
                 Ty::option(t)
             }
             Res::Variant(VariantRef::Builtin(Con::Ordering, _)) => Ty::ordering(),
+            Res::Variant(VariantRef::Builtin(Con::AtomicOrdering, _)) => Ty::App(Con::AtomicOrdering, vec![]),
             Res::Variant(VariantRef::Builtin(_, _)) => return Err(Diag::new("H009", "expected unit variant, found tuple variant", pos)),
             Res::StructCtor(a) => {
                 if self.adts[*a as usize].variants[0].kind != FieldsKind::Unit {
@@ -3033,7 +3103,7 @@ impl Checker {
             Ty::Array(el, _) => wrap2(*el),
             Ty::App(Con::HashMap, a) | Ty::App(Con::BTreeMap, a) => Ty::Tuple(vec![a[0].clone(), wrap(a[1].clone())]),
             Ty::App(Con::HashSet, a) | Ty::App(Con::BTreeSet, a) => a[0].clone(),
-            Ty::App(Con::Iter, a) => a[0].clone(),
+            Ty::App(Con::Iter, a) | Ty::App(Con::Receiver, a) => a[0].clone(),
             Ty::App(Con::Range, a) | Ty::App(Con::RangeInclusive, a) => {
                 let el = a[0].clone();
                 match self.resolve(&el) {
@@ -3098,6 +3168,18 @@ impl Checker {
                     }
                     self.unify(&Ty::Str, &rt, r.pos)?;
                     return Ok(Ty::string());
+                }
+                if let Ty::App(Con::Duration, _) = lr {
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let rt = self.check_expr(r, Some(&lt))?;
+                        self.unify(&lt, &rt, r.pos)?;
+                        return Ok(Ty::App(Con::Duration, vec![]));
+                    }
+                    if matches!(op, BinOp::Mul | BinOp::Div) {
+                        let rt = self.check_expr(r, Some(&Ty::Int(IntTy::U32)))?;
+                        self.unify(&Ty::Int(IntTy::U32), &rt, r.pos)?;
+                        return Ok(Ty::App(Con::Duration, vec![]));
+                    }
                 }
                 if matches!(lr, Ty::Str) && op == BinOp::Add {
                     return Err(Diag::new("H006", "cannot add `&str` to `&str` (use `.to_string()` or `format!`)", e.pos));
@@ -3238,6 +3320,7 @@ impl Checker {
                             Ty::Fn(vec![arg], Box::new(Ty::result(t, er)))
                         }
                         (Con::Ordering, _) => Ty::ordering(),
+                        (Con::AtomicOrdering, _) => Ty::App(Con::AtomicOrdering, vec![]),
                         _ => unreachable!(),
                     });
                 }
@@ -3682,6 +3765,53 @@ impl Checker {
                 self.native_call(callee, "iter.from_fn", Aux::None);
                 return Ok(Some(Ty::iter(el)));
             }
+            "thread::spawn" => {
+                if args.len() != 1 {
+                    return Err(Diag::new("H004", "function takes 1 argument", pos));
+                }
+                let r = self.fresh();
+                let fty = Ty::Fn(vec![], Box::new(r.clone()));
+                let t = self.check_expr(&args[0], Some(&fty))?;
+                self.unify(&fty, &t, args[0].pos)?;
+                self.native_call(callee, "thread::spawn", Aux::None);
+                return Ok(Some(Ty::App(Con::JoinHandle, vec![r])));
+            }
+            "thread::scope" => {
+                if args.len() != 1 {
+                    return Err(Diag::new("H004", "function takes 1 argument", pos));
+                }
+                let r = self.fresh();
+                let fty = Ty::Fn(vec![Ty::App(Con::Scope, vec![])], Box::new(r.clone()));
+                let t = self.check_expr(&args[0], Some(&fty))?;
+                self.unify(&fty, &t, args[0].pos)?;
+                self.native_call(callee, "thread::scope", Aux::None);
+                return Ok(Some(r));
+            }
+            "thread::sleep" => {
+                self.check_args(args, &[Ty::App(Con::Duration, vec![])], pos, "`thread::sleep`")?;
+                self.native_call(callee, "thread::sleep", Aux::None);
+                return Ok(Some(Ty::unit()));
+            }
+            "thread::yield_now" => {
+                self.check_args(args, &[], pos, "`thread::yield_now`")?;
+                self.native_call(callee, "thread::yield_now", Aux::None);
+                return Ok(Some(Ty::unit()));
+            }
+            "mpsc::channel" | "sync::mpsc::channel" | "sync::mpsc::sync_channel" => {
+                if args.len() > 1 {
+                    return Err(Diag::new("H004", "function takes at most 1 argument", pos));
+                }
+                if let Some(a) = args.first() {
+                    let t = self.check_expr(a, Some(&Ty::usize()))?;
+                    self.unify(&Ty::usize(), &t, a.pos)?;
+                }
+                let el = match p.segs.last().unwrap().generics.first() {
+                    Some(g) => self.ty_of(g)?,
+                    None => self.fresh(),
+                };
+                self.native_call(callee, "mpsc::channel", Aux::None);
+                return Ok(Some(Ty::Tuple(vec![Ty::App(Con::Sender, vec![el.clone()]), Ty::App(Con::Receiver, vec![el])])));
+            }
             "Box::new" => {
                 if args.len() != 1 {
                     return Err(Diag::new("H004", "function takes 1 argument", pos));
@@ -3960,6 +4090,14 @@ impl Checker {
                 v
             }
             Ty::App(Con::Weak, a) => vec![("weak", one(&a[0])), ("any", m)],
+            Ty::App(Con::Mutex, a) => vec![("mutex", one(&a[0])), ("any", m)],
+            Ty::App(Con::RwLock, a) => vec![("rwlock", one(&a[0])), ("any", m)],
+            Ty::App(Con::Atomic, a) => vec![("atomic", one(&a[0])), ("any", m)],
+            Ty::App(Con::Sender, a) => vec![("sender", one(&a[0])), ("any", m)],
+            Ty::App(Con::Receiver, a) => vec![("receiver", one(&a[0])), ("any", m)],
+            Ty::App(Con::JoinHandle, a) => vec![("joinhandle", one(&a[0])), ("any", m)],
+            Ty::App(Con::Scope, _) => vec![("scope", m)],
+            Ty::App(Con::Duration, _) => vec![("duration", m.clone()), ("any", m)],
             Ty::App(Con::RefCell, a) => vec![("refcell", one(&a[0])), ("any", m)],
             Ty::App(Con::Cell, a) => vec![("cell", one(&a[0])), ("any", m)],
             _ => {
@@ -5302,6 +5440,7 @@ impl Checker {
                     Ty::App(Con::Iter, a) => matches!(a[0], Ty::Char),
                     Ty::Adt(a) => self.adts[*a as usize].display.is_some(),
                     Ty::App(Con::Rc, a) => return self.has_trait(&a[0], tr),
+                    Ty::App(Con::RecvError | Con::TryRecvError | Con::SendError | Con::PoisonError, _) => true,
                     Ty::Inst(..) => self.satisfies(t, &TraitRef::Std("DisplayImpl".into())),
                     Ty::Var(_) => true,
                     _ => false,

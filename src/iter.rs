@@ -144,6 +144,8 @@ pub enum IterObj {
         f: Value,
     },
     FromFn(Value),
+    /// blocking iteration over an mpsc receiver
+    Recv(Rc<HCell>),
 }
 
 pub fn iter_value(o: IterObj) -> Value {
@@ -195,6 +197,10 @@ impl<'p> Vm<'p> {
         }
         match v {
             Value::Iter(_) => Ok(v),
+            Value::Enum(RECEIVER_TAG, ref h) => match h.v.first() {
+                Some(Value::Cell(c)) => Ok(iter_value(IterObj::Recv(c.clone()))),
+                _ => Err(type_err("receiver", &v)),
+            },
             Value::Enum(RANGE_TAG, ref h) => {
                 let k = match &h.v[0] {
                     Value::Char(_) => 100,
@@ -629,7 +635,7 @@ impl<'p> Vm<'p> {
                 match self.sub_next(&inner2)? {
                     Some(v) => {
                         let slot = self.push_temp(std::mem::take(state));
-                        let r = Value::Ref(Rc::new(Place::stack(slot)));
+                        let r = Value::Ref(Rc::new(Place::stack(slot, self.current)));
                         let res = self.call_value(&f2, &[r, v]);
                         *state = self.pop_temp(slot);
                         let res = res?;
@@ -669,6 +675,10 @@ impl<'p> Vm<'p> {
                 }
                 None => Ok(None),
             },
+            IterObj::Recv(c) => {
+                let c = c.clone();
+                crate::natives::chan_recv(self, &c)
+            }
             IterObj::FromFn(f) => {
                 let f = f.clone();
                 let r = self.call_value(&f, &[])?;

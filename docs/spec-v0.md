@@ -100,7 +100,7 @@ Not in v0 (rejected by `check`): generic traits (`trait Foo<T>`), const
 generics, default type parameters, associated consts in traits, qualified paths
 `<T as Trait>::f`, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`, operator
 traits (`Add`, ...), formatting a `dyn Trait` value, modules, `unsafe`,
-`static`, threads, async, `macro_rules!`, I/O beyond
+`static`, async, `macro_rules!`, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
 
 ## 3. Types and semantics
@@ -129,6 +129,13 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
   `RefCell` borrow conflicts are reported as Rust's panics only while a
   `borrow_mut()` place is being accessed; guards are not tracked across
   statements (correct programs never hit the difference).
+- Threads (`std::thread`, `std::sync`, `std::sync::mpsc`, atomics) run as
+  fibers on one deterministic scheduler: a thread runs until it blocks
+  (`join`, `recv` on an empty channel, `sleep`, `yield_now`), then the others
+  get a turn in spawn order. `thread::sleep` advances a virtual clock, so
+  sleeping is instant and ordered. When every thread is blocked the program
+  stops with `error: deadlock` (exit 101). Output of a program whose
+  interleaving Rust leaves unspecified is one of Rust's possible outputs.
 - Other drops are not observable in v0 (no `Drop` impls); memory is
   reclaimed by reference counting.
 - `HashMap`/`HashSet` iterate in **insertion order** (removal keeps the order
