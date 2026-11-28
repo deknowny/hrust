@@ -120,15 +120,25 @@ struct Checker<'a> {
 }
 
 /// Check every body; the first error (bodies in order, earliest position) is returned.
+/// Check every body; all errors are reported (bodies in order, each sorted by
+/// position), one per moved value and one per position, as rustc does.
 pub fn check(bodies: &[Body]) -> Result<(), Diag> {
+    let mut all = Vec::new();
     for b in bodies {
         let mut c = Checker { b, loans: vec![], loan_at: Default::default(), errors: vec![], closure: b.name.starts_with("<closure") };
         c.run();
-        if let Some(e) = c.errors.into_iter().min_by_key(|d| (d.pos.file, d.pos.line, d.pos.col)) {
-            return Err(e);
+        let mut errs = c.errors;
+        errs.sort_by_key(|d| (d.pos.file, d.pos.line, d.pos.col));
+        for e in errs {
+            if !all.iter().any(|x: &Diag| x.pos == e.pos || (x.code == e.code && x.msg == e.msg && e.code == "H020")) {
+                all.push(e);
+            }
         }
     }
-    Ok(())
+    match Diag::many(all) {
+        Some(d) => Err(d),
+        None => Ok(()),
+    }
 }
 
 impl Checker<'_> {

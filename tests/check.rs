@@ -1,5 +1,6 @@
 //! `hrust check` errors: each `tests/check/*.hrs` starts with
-//! `// ERROR <code> <line>:<col>` and must be rejected with exactly that.
+//! `// ERROR <code> <line>:<col>[, <code> <line>:<col> ...]` and must be
+//! rejected with exactly those errors, in that order.
 
 #[test]
 fn check_errors() {
@@ -10,16 +11,15 @@ fn check_errors() {
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
         let first = src.lines().next().unwrap();
-        let mut it = first.trim_start_matches("// ERROR ").split(' ');
-        let code = it.next().unwrap().to_string();
-        let at = it.next().unwrap().to_string();
+        let want: Vec<String> = first.trim_start_matches("// ERROR ").split(',').map(|x| x.trim().to_string()).collect();
         let name = f.file_name().unwrap().to_string_lossy().to_string();
         match hrust::check_source(&src) {
-            Ok(_) => failures.push(format!("{}: accepted, expected {} at {}", name, code, at)),
+            Ok(_) => failures.push(format!("{}: accepted, expected {}", name, want.join(", "))),
             Err(d) => {
-                let got = format!("{}:{}", d.pos.line, d.pos.col);
-                if d.code != code || got != at {
-                    failures.push(format!("{}: expected {} at {}, got {} at {}: {}", name, code, at, d.code, got, d.msg));
+                let got: Vec<String> = d.all().iter().map(|x| format!("{} {}:{}", x.code, x.pos.line, x.pos.col)).collect();
+                if got != want {
+                    let msgs: Vec<String> = d.all().iter().map(|x| x.msg.clone()).collect();
+                    failures.push(format!("{}: expected [{}], got [{}]: {}", name, want.join(", "), got.join(", "), msgs.join(" | ")));
                 }
             }
         }

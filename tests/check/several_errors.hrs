@@ -1,0 +1,12 @@
+// ERROR H003 3:5, H003 6:19, H020 11:20
+fn a() -> i32 {
+    "x"
+}
+fn b() {
+    let x: bool = 5;
+}
+fn main() {
+    let s = String::from("a");
+    let t = s;
+    println!("{}", s);
+}

@@ -65,9 +65,24 @@ fn check_with_reader(src: &str, file: &str, perms: &perms::Permissions, read: &S
     let mut ck = check::Checker::new();
     ck.perms = perms.clone();
     let checked = ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files))?;
+    // type errors of bodies, then borrow errors of the bodies that type-checked
+    let mut errors = checked.errors.clone();
     let bodies = mir::build_all(&checked);
-    borrowck::check(&bodies).map_err(|d| attach_file(d, &prog.files))?;
-    Ok(checked)
+    if let Err(d) = borrowck::check(&bodies) {
+        errors.push(d.clone());
+        errors.extend(d.more);
+    }
+    let errors: Vec<Diag> = errors
+        .into_iter()
+        .map(|mut d| {
+            d.more.clear();
+            attach_file(d, &prog.files)
+        })
+        .collect();
+    match Diag::many(errors) {
+        Some(d) => Err(d),
+        None => Ok(checked),
+    }
 }
 
 /// Parse, check and compile with the given permissions.
@@ -160,6 +175,7 @@ fn load_modules(
 
 /// Name the module file of an error located in one.
 fn attach_file(mut d: Diag, files: &[String]) -> Diag {
+    d.more = std::mem::take(&mut d.more).into_iter().map(|x| attach_file(x, files)).collect();
     if d.pos.file != 0 && d.file.is_none() {
         d.file = files.get(d.pos.file as usize).cloned();
     }
