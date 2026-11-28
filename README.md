@@ -52,7 +52,7 @@ hrust repl                                          # interactive session
 Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
 Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
 
-Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`(0..n).map(|x| …).sum()`) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Iterator fusion (P5) will remove this for fused chains.
+Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`v.iter().map(f).sum()` with a closure in a variable) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Chains fused by the compiler (P5: a range, `map`/`filter` with closure literals, then `sum`/`count`/`fold`/`for_each`) are plain loops and can be snapshotted.
 
 ```console
 $ hrust run --snapshot-on-signal long.hrs
@@ -162,16 +162,16 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 
 | task | hrust (first) | hrust (now) | CPython | Lua 5.4 | v0 target | v0 done | then |
 |---|---:|---:|---:|---:|---:|:-:|---:|
-| hello (start-up floor) | — | 3 | 10 | 1 | — | — | — |
-| fib(30), calls | 201 | 72 | 89 | 45 | ≤ 89 | [x] | ≤ 90 |
-| loop 10M, `%` + `wrapping_add` | 1251 | 256 | 1150 | 168 | ≤ 575 | [x] | ≤ 336 |
-| strings, `format!` | 74 | 68 | 63 | 47 | ≤ 63 | [ ] | ≤ 94 |
-| HashMap | 129 | 107 | 76 | 12 | ≤ 76 | [ ] | ≤ 24 |
-| sort | 591 | 215 | 228 | 536 | ≤ 228 | [x] | ≤ 1072 |
-| struct methods | 284 | 182 | 48 | 28 | ≤ 48 | [ ] | ≤ 56 |
-| closures, iterators | 403 | 329 | 176 | 36 | ≤ 176 | [ ] | ≤ 72 |
+| hello (start-up floor) | — | 4 | 12 | 1 | — | — | — |
+| fib(30), calls | 201 | 129 | 114 | 58 | ≤ 114 | [ ] | ≤ 116 |
+| loop 10M, `%` + `wrapping_add` | 1251 | 293 | 1461 | 253 | ≤ 730 | [x] | ≤ 506 |
+| strings, `format!` | 74 | 89 | 83 | 66 | ≤ 83 | [ ] | ≤ 132 |
+| HashMap | 129 | 112 | 101 | 15 | ≤ 101 | [ ] | ≤ 30 |
+| sort | 591 | 278 | 278 | 662 | ≤ 278 | [x] | ≤ 1324 |
+| struct methods | 284 | 192 | 59 | 35 | ≤ 59 | [ ] | ≤ 70 |
+| closures, iterators | 403 | 154 | 208 | 46 | ≤ 208 | [x] | ≤ 92 |
 
-"now" and the other columns come from one CI run (the runner's CPU changes between runs, so compare within a row of the same run).
+"now" and the other columns come from one CI run (run 46164236438, AMD EPYC 7763; "first" is from an older, faster runner). The runner's CPU changes between runs and shifts the ratios too (fib was 72 vs CPython 89 on an EPYC 9V74 with the same bytecode; its callgrind count is unchanged at 1.02 G instructions), so compare only within one run.
 
 - [x] Benchmarks vs rustc, CPython, Lua, QuickJS, Node.js in CI — [benches/](https://github.com/deknowny/hrust/blob/main/benches), [9a78744](https://github.com/deknowny/hrust/commit/9a78744)
 - [x] Fused compare-and-branch, immediate operands, wrapping ops — [e4156ec](https://github.com/deknowny/hrust/commit/e4156ec), [acafd0d](https://github.com/deknowny/hrust/commit/acafd0d)
@@ -179,7 +179,8 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - [x] Fuel checked only at function entry and loop headers — [6f8f129](https://github.com/deknowny/hrust/commit/6f8f129)
 - [x] Specialized scalar opcodes (P1) and cheaper calls and returns (P2) — [#13](https://github.com/deknowny/hrust/pull/13), [docs/perf.md](docs/perf.md)
 - [ ] Unboxed number registers
-- [ ] Closures called from natives without re-entering the dispatch loop
+- [x] Iterator fusion: range + `map`/`filter` with literal closures + `sum`/`count`/`fold`/`for_each` as one loop (P5) — [#20](https://github.com/deknowny/hrust/pull/20)
+- [ ] Closures called from natives without re-entering the dispatch loop (non-literal closures, `collect`, `for`)
 - [ ] `iter_mut` and `&mut` places without allocation
 - [x] docs/perf.md with profile hot spots — [docs/perf.md](docs/perf.md)
 
