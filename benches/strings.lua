@@ -9,4 +9,4 @@ out = table.concat(out)
 local upper = string.upper(out)
 local parts = 0
 for p in string.gmatch(upper, "[^;]+") do parts = parts + 1 end
-print(total, #out, parts)
+print(total .. " " .. #out .. " " .. parts)

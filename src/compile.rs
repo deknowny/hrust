@@ -99,6 +99,84 @@ fn cmp_op(op: BinOp) -> Option<CmpOp> {
     })
 }
 
+fn jump_target(op: &Op) -> Option<u32> {
+    match op {
+        Op::Jmp(t)
+        | Op::JmpIf(_, t)
+        | Op::JmpIfNot(_, t)
+        | Op::IterNext(_, _, t)
+        | Op::JmpICmpNot(_, _, _, _, t)
+        | Op::JmpICmpKNot(_, _, _, _, t) => Some(*t),
+        _ => None,
+    }
+}
+
+fn set_jump_target(op: &mut Op, v: u32) {
+    match op {
+        Op::Jmp(t)
+        | Op::JmpIf(_, t)
+        | Op::JmpIfNot(_, t)
+        | Op::IterNext(_, _, t)
+        | Op::JmpICmpNot(_, _, _, _, t)
+        | Op::JmpICmpKNot(_, _, _, _, t) => *t = v,
+        _ => {}
+    }
+}
+
+/// Keep fuel checkpoints only at function entry and loop headers (targets of
+/// backward jumps); each charges the instructions up to the next checkpoint.
+/// Every cycle in the code passes a loop header, so fuel still bounds execution.
+fn fuel_compact(code: Vec<Op>, spans: Vec<Pos>) -> (Vec<Op>, Vec<Pos>) {
+    let n = code.len();
+    let mut is_loop_head = vec![false; n + 1];
+    for (i, op) in code.iter().enumerate() {
+        if let Some(t) = jump_target(op) {
+            if (t as usize) <= i {
+                is_loop_head[t as usize] = true;
+            }
+        }
+    }
+    let keep: Vec<bool> = code.iter().enumerate().map(|(i, op)| !matches!(op, Op::Fuel(_)) || i == 0 || is_loop_head[i]).collect();
+    // map old index -> new index of the first kept op at or after it
+    let mut next = 0u32;
+    let mut kept_before = vec![0u32; n + 1];
+    for i in 0..n {
+        kept_before[i] = next;
+        if keep[i] {
+            next += 1;
+        }
+    }
+    kept_before[n] = next;
+    let map = kept_before;
+    let mut out = Vec::with_capacity(next as usize);
+    let mut out_spans = Vec::with_capacity(next as usize);
+    for i in 0..n {
+        if keep[i] {
+            let mut op = code[i];
+            if let Some(t) = jump_target(&op) {
+                set_jump_target(&mut op, map[t as usize]);
+            }
+            out.push(op);
+            out_spans.push(spans[i]);
+        }
+    }
+    // jump threading: a jump to a return is the return itself
+    for i in 0..out.len() {
+        if let Op::Jmp(t) = out[i] {
+            if let Some(Op::Ret(r)) = out.get(t as usize) {
+                out[i] = Op::Ret(*r);
+            }
+        }
+    }
+    // recount: each checkpoint charges the instructions up to the next one
+    let fuel_idx: Vec<usize> = out.iter().enumerate().filter(|(_, o)| matches!(o, Op::Fuel(_))).map(|(i, _)| i).collect();
+    for (k, &i) in fuel_idx.iter().enumerate() {
+        let end = fuel_idx.get(k + 1).cloned().unwrap_or(out.len());
+        out[i] = Op::Fuel((end - i) as u32);
+    }
+    (out, out_spans)
+}
+
 fn has_ref_mut_binding(p: &Pat) -> bool {
     match &p.kind {
         PatKind::Ident { by_ref: ByRef::RefMut, .. } => true,
@@ -324,9 +402,10 @@ impl<'a> Compiler<'a> {
 
     fn end_fn(&mut self, id: u32, saved: FnState) {
         let st = std::mem::replace(&mut self.st, saved);
+        let (code, spans) = fuel_compact(st.code, st.spans);
         let f = &mut self.funcs[id as usize];
-        f.code = st.code;
-        f.spans = st.spans;
+        f.code = code;
+        f.spans = spans;
         f.nregs = st.max.max(f.nparams) + 1;
         let bound = f.code.iter().map(|o| o.reg_bound()).max().unwrap_or(0);
         if bound > f.nregs {

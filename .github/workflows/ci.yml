@@ -78,6 +78,10 @@ jobs:
             callgrind_annotate --inclusive=no --threshold=95 cg-$b.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -22 >> profile.md || true
             echo '```' >> profile.md
           done
+          echo "## fib: hottest source lines" >> profile.md
+          echo '```' >> profile.md
+          callgrind_annotate --auto=yes --show-percs=yes cg-fib.out src/vm.rs 2>/dev/null | grep -E '^ *[0-9,]{9,} ' | sort -t'(' -k2 -rn | head -60 >> profile.md || true
+          echo '```' >> profile.md
           cat profile.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

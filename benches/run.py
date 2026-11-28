@@ -45,24 +45,21 @@ def cpu_name():
 
 
 RUNTIMES = [
-    # (column, binary candidates, file extension, JIT?)
-    ("CPython", ["python3"], ".py", False),
-    ("Lua", ["lua5.4", "lua"], ".lua", False),
-    ("QuickJS", ["qjs", "quickjs"], ".js", False),
-    ("Node.js", ["node"], ".js", True),
+    # (column, binary candidates, file extension, JIT?, version flag)
+    ("CPython", ["python3"], ".py", False, "--version"),
+    ("Lua", ["lua5.4", "lua"], ".lua", False, "-v"),
+    ("QuickJS", ["qjs", "quickjs"], ".js", False, "-h"),
+    ("Node.js", ["node"], ".js", True, "--version"),
 ]
 
 
-def version(binary):
-    for flag in (["--version"], ["-v"], ["-h"]):
-        try:
-            r = subprocess.run([binary] + flag, capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        out = (r.stdout or r.stderr).strip().splitlines()
-        if out:
-            return out[0][:60]
-    return binary
+def version(binary, flag):
+    try:
+        r = subprocess.run([binary, flag], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return binary
+    out = (r.stdout or r.stderr).strip().splitlines()
+    return out[0][:60] if out else binary
 
 
 def main():
@@ -70,10 +67,12 @@ def main():
     runs = int(sys.argv[2]) if len(sys.argv) > 2 else 5
     tmp = tempfile.mkdtemp()
     found = []
-    for col, cands, ext, jit in RUNTIMES:
+    flags = {}
+    for col, cands, ext, jit, vflag in RUNTIMES:
         b = next((shutil.which(c) for c in cands if shutil.which(c)), None)
         if b:
             found.append((col, b, ext, jit))
+            flags[col] = vflag
     rows = []
     for b in BENCHES:
         src = os.path.join(HERE, b + ".hrs")
@@ -104,7 +103,7 @@ def main():
 
     print(f"Hardware: {cpu_name()}, {os.cpu_count()} cpus, {platform.system()} {platform.machine()}")
     vers = [subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()]
-    vers += [f"{col}: {version(binary)}" for col, binary, _, _ in found]
+    vers += [f"{col}: {version(binary, flags[col])}" for col, binary, _, _ in found]
     print("Runtimes: " + "; ".join(vers) + ".")
     print(f"Median of {runs} runs, wall time in ms including process start. Every program's output is checked against the rustc build.")
     print("Interpreters: hrust, " + ", ".join(c for c, _, _, j in found if not j) + ". JIT: " + (", ".join(c for c, _, _, j in found if j) or "none") + ".")
