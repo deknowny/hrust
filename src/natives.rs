@@ -1978,8 +1978,16 @@ fn slice_native(m: &str) -> Option<NativeFn> {
         }),
         "sort" | "sort_unstable" => n(|vm, a, _| {
             let r = vm.raw(a, 0);
-            let items = vv(&vm.deref(&r)?)?.v.clone();
-            let sorted = merge_sort(vm, items, &mut |_, x, y| Ok(value_cmp(x, y)))?;
+            let mut items = vv(&vm.deref(&r)?)?.v.clone();
+            let sorted = if items.iter().all(|v| matches!(v, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))) {
+                // total order on these: the host's stable sort is safe and fast
+                let n = items.len() as u64;
+                vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
+                items.sort();
+                items
+            } else {
+                merge_sort(vm, items, &mut |_, x, y| Ok(value_cmp(x, y)))?
+            };
             vec_mut(vm, &r, |v| {
                 *v = sorted;
                 Ok(())
@@ -2009,7 +2017,18 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                 let k = vm.call_value(&f, std::slice::from_ref(&it))?;
                 keyed.push(Value::tuple(vec![vm.deref(&k)?, it]));
             }
-            let sorted = merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?;
+            let simple = keyed
+                .iter()
+                .all(|t| matches!(t.fields().map(|f| &f[0]), Some(Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))));
+            let sorted = if simple {
+                let n = keyed.len() as u64;
+                vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
+                let mut k = keyed;
+                k.sort_by(|x, y| x.fields().unwrap()[0].cmp(&y.fields().unwrap()[0]));
+                k
+            } else {
+                merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?
+            };
             let out: Vec<Value> = sorted.into_iter().map(|t| t.fields().unwrap()[1].clone()).collect();
             vec_mut(vm, &r, |v| {
                 *v = out;

@@ -199,6 +199,16 @@ pub fn int_wrap(op: IntOp, t: IntTy, a: i64, b: i64) -> i64 {
     }
 }
 
+/// Compare canonical integer representations of type `t`.
+#[inline(always)]
+fn cmp_int(t: IntTy, x: i64, y: i64) -> std::cmp::Ordering {
+    if matches!(t, IntTy::U64 | IntTy::Usize) {
+        (x as u64).cmp(&(y as u64))
+    } else {
+        x.cmp(&y)
+    }
+}
+
 #[inline]
 fn cmp_holds(op: CmpOp, o: std::cmp::Ordering) -> bool {
     use std::cmp::Ordering::*;
@@ -463,37 +473,77 @@ impl<'p> Vm<'p> {
         self.stack[a.base + i].clone()
     }
 
-    #[inline]
+    #[inline(always)]
+    fn put_int(&mut self, i: usize, v: i64) {
+        let slot = &mut self.stack[i];
+        if let Value::Int(x) = slot {
+            *x = v;
+        } else {
+            *slot = Value::Int(v);
+        }
+    }
+    #[inline(always)]
+    fn put_float(&mut self, i: usize, v: f64) {
+        let slot = &mut self.stack[i];
+        if let Value::Float(x) = slot {
+            *x = v;
+        } else {
+            *slot = Value::Float(v);
+        }
+    }
+    #[inline(always)]
+    fn put_bool(&mut self, i: usize, v: bool) {
+        let slot = &mut self.stack[i];
+        if let Value::Bool(x) = slot {
+            *x = v;
+        } else {
+            *slot = Value::Bool(v);
+        }
+    }
+
+    #[inline(always)]
     fn int_at(&self, abs: usize) -> VResult<i64> {
-        match &self.stack[abs] {
-            Value::Int(i) => Ok(*i),
-            Value::Ref(p) => match self.load_place(p)? {
-                Value::Int(i) => Ok(i),
-                v => Err(type_err("int", &v)),
-            },
-            v => Err(type_err("int", v)),
+        if let Value::Int(i) = self.stack[abs] {
+            return Ok(i);
+        }
+        self.int_at_slow(abs)
+    }
+    #[cold]
+    #[inline(never)]
+    fn int_at_slow(&self, abs: usize) -> VResult<i64> {
+        match self.deref(&self.stack[abs])? {
+            Value::Int(i) => Ok(i),
+            v => Err(type_err("int", &v)),
         }
     }
-    #[inline]
+    #[inline(always)]
     fn float_at(&self, abs: usize) -> VResult<f64> {
-        match &self.stack[abs] {
-            Value::Float(f) => Ok(*f),
-            Value::Ref(p) => match self.load_place(p)? {
-                Value::Float(f) => Ok(f),
-                v => Err(type_err("float", &v)),
-            },
-            v => Err(type_err("float", v)),
+        if let Value::Float(f) = self.stack[abs] {
+            return Ok(f);
+        }
+        self.float_at_slow(abs)
+    }
+    #[cold]
+    #[inline(never)]
+    fn float_at_slow(&self, abs: usize) -> VResult<f64> {
+        match self.deref(&self.stack[abs])? {
+            Value::Float(f) => Ok(f),
+            v => Err(type_err("float", &v)),
         }
     }
-    #[inline]
+    #[inline(always)]
     fn bool_at(&self, abs: usize) -> VResult<bool> {
-        match &self.stack[abs] {
-            Value::Bool(b) => Ok(*b),
-            Value::Ref(p) => match self.load_place(p)? {
-                Value::Bool(b) => Ok(b),
-                v => Err(type_err("bool", &v)),
-            },
-            v => Err(type_err("bool", v)),
+        if let Value::Bool(b) = self.stack[abs] {
+            return Ok(b);
+        }
+        self.bool_at_slow(abs)
+    }
+    #[cold]
+    #[inline(never)]
+    fn bool_at_slow(&self, abs: usize) -> VResult<bool> {
+        match self.deref(&self.stack[abs])? {
+            Value::Bool(b) => Ok(b),
+            v => Err(type_err("bool", &v)),
         }
     }
 
@@ -631,12 +681,17 @@ impl<'p> Vm<'p> {
                         }
                     }
                     Op::Const(d, k) => self.stack[r!(d)] = prog.consts[k as usize].clone(),
-                    Op::Int(d, v) => self.stack[r!(d)] = Value::Int(v),
+                    Op::Int(d, v) => self.put_int(r!(d), v),
                     Op::Unit(d) => self.stack[r!(d)] = Value::Unit,
-                    Op::Move(d, s) => {
-                        let v = self.stack[r!(s)].clone();
-                        self.stack[r!(d)] = v;
-                    }
+                    Op::Move(d, s) => match self.stack[r!(s)] {
+                        Value::Int(i) => self.put_int(r!(d), i),
+                        Value::Float(f) => self.put_float(r!(d), f),
+                        Value::Bool(b) => self.put_bool(r!(d), b),
+                        ref other => {
+                            let v = other.clone();
+                            self.stack[r!(d)] = v;
+                        }
+                    },
                     Op::Take(d, s) => {
                         let v = std::mem::take(&mut self.stack[r!(s)]);
                         self.stack[r!(d)] = v;
@@ -649,28 +704,28 @@ impl<'p> Vm<'p> {
                         let x = tr!(self.int_at(r!(a)));
                         let y = tr!(self.int_at(r!(b)));
                         let v = tr!(int_bin(o, t, x, y));
-                        self.stack[r!(d)] = Value::Int(v);
+                        self.put_int(r!(d), v);
                     }
                     Op::IBinK(o, t, d, a, k) => {
                         let x = tr!(self.int_at(r!(a)));
                         let v = tr!(int_bin(o, t, x, k as i64));
-                        self.stack[r!(d)] = Value::Int(v);
+                        self.put_int(r!(d), v);
                     }
                     Op::IBinW(o, t, d, a, b) => {
                         let x = tr!(self.int_at(r!(a)));
                         let y = tr!(self.int_at(r!(b)));
-                        self.stack[r!(d)] = Value::Int(int_wrap(o, t, x, y));
+                        self.put_int(r!(d), int_wrap(o, t, x, y));
                     }
                     Op::JmpICmpNot(o, t, a, b, target) => {
-                        let x = widen(t, tr!(self.int_at(r!(a))));
-                        let y = widen(t, tr!(self.int_at(r!(b))));
-                        if !cmp_holds(o, x.cmp(&y)) {
+                        let x = tr!(self.int_at(r!(a)));
+                        let y = tr!(self.int_at(r!(b)));
+                        if !cmp_holds(o, cmp_int(t, x, y)) {
                             pc = target as usize;
                         }
                     }
                     Op::JmpICmpKNot(o, t, a, k, target) => {
-                        let x = widen(t, tr!(self.int_at(r!(a))));
-                        if !cmp_holds(o, x.cmp(&(k as i128))) {
+                        let x = tr!(self.int_at(r!(a)));
+                        if !cmp_holds(o, cmp_int(t, x, k as i64)) {
                             pc = target as usize;
                         }
                     }
@@ -685,12 +740,12 @@ impl<'p> Vm<'p> {
                             IntOp::Rem => x % y,
                             _ => tr!(Err(Trap::internal("bad float op"))),
                         };
-                        self.stack[r!(d)] = Value::Float(round_f(t, v));
+                        self.put_float(r!(d), round_f(t, v));
                     }
                     Op::ICmp(o, t, d, a, b) => {
-                        let x = widen(t, tr!(self.int_at(r!(a))));
-                        let y = widen(t, tr!(self.int_at(r!(b))));
-                        self.stack[r!(d)] = Value::Bool(cmp_holds(o, x.cmp(&y)));
+                        let x = tr!(self.int_at(r!(a)));
+                        let y = tr!(self.int_at(r!(b)));
+                        self.put_bool(r!(d), cmp_holds(o, cmp_int(t, x, y)));
                     }
                     Op::FCmp(o, d, a, b) => {
                         let x = tr!(self.float_at(r!(a)));
@@ -699,7 +754,7 @@ impl<'p> Vm<'p> {
                             Some(ord) => cmp_holds(o, ord),
                             None => o == CmpOp::Ne,
                         };
-                        self.stack[r!(d)] = Value::Bool(res);
+                        self.put_bool(r!(d), res);
                     }
                     Op::VCmp(o, d, a, b) => {
                         let x = tr!(self.deref(&self.stack[r!(a)]));
@@ -712,7 +767,7 @@ impl<'p> Vm<'p> {
                                 None => false,
                             },
                         };
-                        self.stack[r!(d)] = Value::Bool(res);
+                        self.put_bool(r!(d), res);
                     }
                     Op::INeg(t, d, s) => {
                         let x = tr!(self.int_at(r!(s)));
@@ -802,7 +857,9 @@ impl<'p> Vm<'p> {
                             // registers of the finished frame are dead: release them
                             let fend = (fr.base + func.nregs as usize).min(self.stack.len());
                             for slot in &mut self.stack[fr.base..fend] {
-                                *slot = Value::Unit;
+                                if !matches!(slot, Value::Unit | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_)) {
+                                    *slot = Value::Unit;
+                                }
                             }
                             self.stack[fr.ret] = v;
                         }
