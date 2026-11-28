@@ -4,6 +4,17 @@ hrust ("хруст", files `.hrs`) is a subset of Rust executed by a sandboxed
 register-bytecode VM. One binary, `hrust`, with three commands: `run`, `check`,
 `repl`. No rustc, no cargo, no external crates.
 
+**Contents**
+
+1. [The contract](#1-the-contract)
+2. [Syntax subset](#2-syntax-subset-v0)
+3. [Types and semantics](#3-types-and-semantics)
+4. [VM model: registers, fuel, memory, determinism](#4-vm-model)
+5. [Panics](#5-panics)
+6. [CLI](#6-cli)
+7. [Check errors](#7-check-errors)
+8. [Tests](#8-tests)
+
 ## 1. The contract
 
 **Every program accepted by `hrust check` that is also accepted by `rustc`
@@ -114,13 +125,15 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
   internal error (`H900`), not undefined behaviour.
 - **Fuel.** Every basic block starts with `Fuel(n)`, n = instructions in the
   block; natives charge per element processed (sort, string building,
-  collection, ...). Exhaustion stops the program: `error: fuel exhausted`,
-  exit code 102. Default fuel: 10^10 (`--fuel N`).
+  collection, ...). Exhaustion stops the program:
+  `error: fuel exhausted (N steps) at FILE.hrs:LINE:COL`, exit code 102.
+  Default fuel: 10^9 (`--fuel N`).
 - **Memory limit.** Allocations are accounted in bytes (16 bytes per slot plus
   payload) and released when the last reference drops. Exceeding the limit
-  stops the program: `error: memory limit exceeded`, exit code 103. Default
-  1 GiB (`--mem BYTES`, suffixes `K`, `M`, `G`). Value stack and call depth are
-  limited too (`stack overflow`, exit 101 like a Rust panic but message differs).
+  stops the program: `error: memory limit exceeded (N bytes) at FILE.hrs:LINE:COL`,
+  exit code 103. Default 256 MiB (`--mem-limit SIZE`, suffixes `K`, `M`, `G`).
+  Call depth (20 000 frames) and the value stack are limited too:
+  `error: stack overflow (call depth limit 20000) at FILE.hrs:LINE:COL`, exit 101.
 - **Determinism.** No clocks, randomness, environment, files or network. Same
   program + same limits ⇒ same output, same fuel consumption.
 - **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
@@ -150,7 +163,7 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 ## 6. CLI
 
 ```
-hrust run FILE.hrs [--fuel N] [--mem SIZE]   # check + compile + execute
+hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]   # check + compile + execute
 hrust check FILE.hrs                          # check only, exit 0/1
 hrust repl                                    # interactive
 ```
@@ -187,5 +200,6 @@ error[H003]: mismatched types: expected `i32`, found `String`
   `rustc --edition 2021 -O` (as `.rs`) and run with `hrust run`; stdout must
   match byte for byte, the exit code must match, and for panics the location
   and message must match.
-- `tests/limits` — fuel, memory, stack depth.
+- `examples/*.hrs` — short examples, differential-tested the same way.
+- `tests/limits.rs` (+ `tests/limits/*.hrs`) — fuel, memory, call depth.
 - `tests/check/*.hrs` — expected `check` errors (`// ERROR H003 12:17`).
