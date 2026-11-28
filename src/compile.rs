@@ -878,6 +878,7 @@ impl<'a> Compiler<'a> {
             Ty::Adt(a) => self.adts[*a as usize].derives.contains("Copy"),
             Ty::App(Con::Option, a) => self.is_copy(&a[0]),
             Ty::App(Con::Ordering, _) => true,
+            Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
             Ty::Fn(..) => true,
             _ => false,
         }
@@ -2055,8 +2056,8 @@ impl<'a> Compiler<'a> {
             }
         }
         let mut lt = self.ty(l.id);
-        if let Ty::App(Con::Duration, _) = lt {
-            // durations are nanoseconds in a u64
+        if let Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) = lt {
+            // durations and times are nanoseconds in a u64
             lt = Ty::Int(IntTy::U64);
         }
         if op == BinOp::Add && matches!(lt, Ty::App(Con::String, _)) {
