@@ -1,0 +1,103 @@
+//! Permissions (capabilities) granted to a program, Deno-style. Everything is
+//! off by default; `check` rejects programs that use a capability they were
+//! not granted (H013) and the VM checks paths on every call.
+
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Clone, Debug, Default)]
+pub struct Permissions {
+    /// `None` = denied; `Some([])` = any path; otherwise allowed roots
+    pub fs: Option<Vec<PathBuf>>,
+    /// `None` = denied; `Some([])` = any host
+    pub net: Option<Vec<String>>,
+    pub env: bool,
+    /// real clock; without it `Instant` runs on the deterministic virtual clock
+    pub time: bool,
+    pub threads: bool,
+    /// program arguments (`std::env::args`), the script path first
+    pub args: Vec<String>,
+}
+
+/// Make a path absolute and remove `.` / `..` lexically (the file need not exist).
+pub fn normalize(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(p) };
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+impl Permissions {
+    pub fn all() -> Permissions {
+        Permissions { fs: Some(vec![]), net: Some(vec![]), env: true, time: true, threads: true, args: vec![] }
+    }
+
+    /// Resolve `path` and check it lies under an allowed root.
+    pub fn check_path(&self, path: &str) -> Result<PathBuf, String> {
+        let roots = match &self.fs {
+            None => return Err(format!("file system access to `{}` requires --allow-fs", path)),
+            Some(r) => r,
+        };
+        let p = normalize(Path::new(path));
+        if roots.is_empty() {
+            return Ok(p);
+        }
+        // follow symlinks of existing prefixes so a link cannot escape the root
+        let real = p.canonicalize().unwrap_or_else(|_| match p.parent().and_then(|d| d.canonicalize().ok()) {
+            Some(d) => d.join(p.file_name().unwrap_or_default()),
+            None => p.clone(),
+        });
+        for r in roots {
+            let root = normalize(r);
+            let root_real = root.canonicalize().unwrap_or(root.clone());
+            if p.starts_with(&root) && real.starts_with(&root_real) {
+                return Ok(p);
+            }
+        }
+        Err(format!("file system access to `{}` is outside --allow-fs", path))
+    }
+
+    /// Parse one command-line flag; returns false if it is not a permission flag.
+    pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
+        let (name, value) = match flag.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (flag, None),
+        };
+        match name {
+            "--allow-fs" => {
+                let list = self.fs.get_or_insert_with(Vec::new);
+                if let Some(v) = value {
+                    for p in v.split(',').filter(|s| !s.is_empty()) {
+                        list.push(PathBuf::from(p));
+                    }
+                } else {
+                    list.clear();
+                    self.fs = Some(vec![]);
+                }
+            }
+            "--allow-net" => {
+                let list = self.net.get_or_insert_with(Vec::new);
+                if let Some(v) = value {
+                    list.extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()));
+                }
+            }
+            "--allow-env" => self.env = true,
+            "--allow-time" => self.time = true,
+            "--allow-threads" => self.threads = true,
+            "--allow-all" | "-A" => {
+                let args = std::mem::take(&mut self.args);
+                *self = Permissions::all();
+                self.args = args;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}

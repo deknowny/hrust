@@ -1,0 +1,36 @@
+// hrust-args: --allow-fs=target/hrust-io-test --allow-time
+use std::fs;
+use std::io;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn count_words(path: &str) -> io::Result<usize> {
+    let text = fs::read_to_string(path)?;
+    Ok(text.split_whitespace().count())
+}
+
+fn main() -> io::Result<()> {
+    let dir = "target/hrust-io-test";
+    fs::create_dir_all(dir)?;
+    let p = format!("{}/a.txt", dir);
+    fs::write(&p, "the quick brown fox\njumps over\n")?;
+    println!("words = {}", count_words(&p)?);
+    let q = format!("{}/b.txt", dir);
+    fs::copy(&p, &q)?;
+    fs::rename(&q, format!("{}/c.txt", dir))?;
+    println!("b exists {}, c exists {}", fs::exists(&q)?, fs::exists(format!("{}/c.txt", dir))?);
+    let bytes = fs::read(&p)?;
+    println!("{} bytes, first {:?}", bytes.len(), &bytes[..3]);
+    match count_words(&format!("{}/missing.txt", dir)) {
+        Ok(n) => println!("unexpected {}", n),
+        Err(e) => println!("error: {}", e),
+    }
+    fs::remove_file(&p)?;
+    fs::remove_dir_all(dir)?;
+    println!("cleaned {}", !fs::exists(dir)?);
+    let start = Instant::now();
+    let spent = start.elapsed();
+    println!("{}", spent < Duration::from_secs(5));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    println!("{}", now.as_secs() > 1_700_000_000);
+    Ok(())
+}

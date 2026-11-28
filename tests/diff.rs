@@ -47,11 +47,21 @@ fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
 fn run_hrust(src: &Path) -> Result<Run, String> {
     let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     let file = src.to_string_lossy().to_string();
+    // `// hrust-args: --allow-fs=...` lines grant permissions to the hrust run
+    let mut perms = hrust::perms::Permissions::default();
+    for line in text.lines().take_while(|l| l.starts_with("//")) {
+        if let Some(flags) = line.strip_prefix("// hrust-args:") {
+            for f in flags.split_whitespace() {
+                perms.parse_flag(f).map_err(|e| e.to_string())?;
+            }
+        }
+    }
     let h = std::thread::Builder::new()
         .stack_size(512 << 20)
         .spawn(move || {
-            let prog = hrust::compile_source(&text, &file).map_err(|d| d.render(&file))?;
-            let out = hrust::run_program(&prog, &hrust::vm::Limits::default(), true);
+            let prog = hrust::compile_source_with(&text, &file, &perms).map_err(|d| d.render(&file))?;
+            let limits = hrust::vm::Limits { perms, ..Default::default() };
+            let out = hrust::run_program(&prog, &limits, true);
             Ok(Run { stdout: out.stdout, code: out.code, panic: panic_of(&out.stderr) })
         })
         .map_err(|e| e.to_string())?;

@@ -24,6 +24,10 @@ pub enum TrapKind {
     /// the blocking instruction is re-executed when the fiber is resumed
     Block,
     Deadlock,
+    /// `std::process::exit(code)`
+    Exit(i32),
+    /// a capability was used outside what `--allow-*` grants
+    Denied(String),
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +90,8 @@ pub struct Vm<'p> {
     pub clock: u64,
     /// bumped by every scheduling-relevant state change (progress detection)
     pub events: u64,
+    pub perms: crate::perms::Permissions,
+    pub started: std::time::Instant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,11 +121,12 @@ pub struct Fiber {
 pub struct Limits {
     pub fuel: u64,
     pub mem: u64,
+    pub perms: crate::perms::Permissions,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { fuel: 1_000_000_000, mem: 256 << 20 }
+        Limits { fuel: 1_000_000_000, mem: 256 << 20, perms: crate::perms::Permissions::default() }
     }
 }
 
@@ -345,6 +352,8 @@ impl<'p> Vm<'p> {
             current: 0,
             clock: 0,
             events: 0,
+            perms: limits.perms.clone(),
+            started: std::time::Instant::now(),
         }
     }
 

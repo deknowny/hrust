@@ -7,11 +7,13 @@ use hrust::vm::Limits;
 const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 
 usage:
-  hrust run FILE.hrs [--fuel N] [--mem-limit SIZE]
-  hrust check FILE.hrs
+  hrust run [FLAGS] FILE.hrs [ARGS...]
+  hrust check [FLAGS] FILE.hrs
   hrust repl [--fuel N] [--mem-limit SIZE]
 
-limits: --fuel N (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
+limits: --fuel N|unlimited (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
+permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-env
+  --allow-time --allow-threads --allow-all
 ";
 
 fn parse_size(s: &str) -> Option<u64> {
@@ -24,26 +26,51 @@ fn parse_size(s: &str) -> Option<u64> {
     num.replace('_', "").parse::<u64>().ok().map(|n| n.saturating_mul(mul))
 }
 
+/// Parse limits and permission flags (before the file); everything after
+/// the file goes to the program (`std::env::args`).
 fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
     let mut l = Limits::default();
     let mut rest = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--fuel" => {
-                l.fuel = args.get(i + 1).and_then(|s| parse_size(s)).ok_or("--fuel needs a number")?;
-                i += 2;
-            }
-            "--mem" | "--mem-limit" => {
-                l.mem = args.get(i + 1).and_then(|s| parse_size(s)).ok_or("--mem needs a size")?;
-                i += 2;
+        let a = args[i].as_str();
+        if !rest.is_empty() {
+            rest.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (a, None),
+        };
+        match name {
+            "--fuel" | "--mem" | "--mem-limit" => {
+                let v = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i).cloned().ok_or(format!("{} needs a value", name))?
+                    }
+                };
+                if name == "--fuel" {
+                    l.fuel = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--fuel needs a number or `unlimited`")? };
+                } else {
+                    l.mem = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--mem-limit needs a size")? };
+                }
+                i += 1;
             }
             _ => {
-                rest.push(args[i].clone());
+                if !l.perms.parse_flag(a)? {
+                    if a.starts_with("--") {
+                        return Err(format!("unknown flag `{}`", a));
+                    }
+                    rest.push(args[i].clone());
+                }
                 i += 1;
             }
         }
     }
+    l.perms.args = rest.clone();
     Ok((l, rest))
 }
 
@@ -85,7 +112,7 @@ fn real_main(args: Vec<String>) -> i32 {
                 }
             };
             if cmd == "check" {
-                return match hrust::check_source(&src) {
+                return match hrust::check_source_with(&src, &limits.perms) {
                     Ok(_) => 0,
                     Err(d) => {
                         eprint!("{}", d.render(&file));
@@ -93,7 +120,7 @@ fn real_main(args: Vec<String>) -> i32 {
                     }
                 };
             }
-            let prog = match hrust::compile_source(&src, &file) {
+            let prog = match hrust::compile_source_with(&src, &file, &limits.perms) {
                 Ok(p) => p,
                 Err(d) => {
                     eprint!("{}", d.render(&file));

@@ -1,0 +1,8 @@
+use std::fs;
+
+fn main() {
+    let ok = fs::exists("target");
+    println!("{:?}", ok.is_ok());
+    let s = fs::read_to_string("Cargo.toml").unwrap();
+    println!("{}", s.len());
+}
