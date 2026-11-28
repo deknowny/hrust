@@ -8,7 +8,9 @@
 //!
 //! A program's leading `// hrust-args: ...` lines give the flags of both
 //! runs; `// hrust-server` passes the URL of a local HTTP server as the first
-//! argument. The generated crates live in `CARGO_TARGET_TMPDIR/modes`
+//! argument, `// hrust-tls-server` the `https://` URL of the same server behind
+//! TLS with a self-signed certificate for 127.0.0.1, trusted in both modes
+//! through `HRUST_TLS_TEST_ROOT` (a test-only variable of `batteries/hrust_tls.rs`). The generated crates live in `CARGO_TARGET_TMPDIR/modes`
 //! (`HRUST_BUILD_DIR`); the first build of each needs a few seconds of rustc.
 //! `HRUST_ONLY=name` runs only the programs whose path contains `name`.
 
@@ -18,6 +20,51 @@ use std::sync::{Arc, Mutex};
 
 #[path = "../../tests/support/http_server.rs"]
 mod http_server;
+
+/// The test server behind TLS (rustls) with a fresh self-signed certificate for
+/// 127.0.0.1; returns the base URL. The certificate is written to
+/// `CARGO_TARGET_TMPDIR/modes-tls-root.pem` (`tls_root`).
+fn tls_server() -> String {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let ck = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        std::fs::write(tls_root(), ck.cert.pem()).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.key_pair.serialize_der().into());
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![ck.cert.der().clone()], key)
+            .unwrap();
+        let cfg = std::sync::Arc::new(cfg);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in l.incoming().flatten() {
+                let cfg = cfg.clone();
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    let conn = match rustls::ServerConnection::new(cfg) {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+                    let mut s = rustls::StreamOwned::new(conn, tcp);
+                    http_server::handle(&mut s);
+                    let _ = s.flush();
+                    s.conn.send_close_notify();
+                    let _ = s.flush();
+                });
+            }
+        });
+        format!("https://127.0.0.1:{}", port)
+    })
+    .clone()
+}
+
+fn tls_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("modes-tls-root.pem")
+}
 
 struct Out {
     stdout: Vec<u8>,
@@ -59,6 +106,9 @@ fn header(file: &str) -> (Vec<String>, Vec<String>) {
         if line.trim() == "// hrust-server" {
             args.push(http_server::server());
         }
+        if line.trim() == "// hrust-tls-server" {
+            args.push(tls_server());
+        }
     }
     (flags, args)
 }
@@ -73,6 +123,7 @@ fn hrust(cmd: &[&str], flags: &[String], file: &str, args: &[String]) -> Out {
         .env("HRUST_BUILD_DIR", PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("modes"))
         .env_remove("RUST_BACKTRACE")
         .env_remove("RUST_LIB_BACKTRACE")
+        .env("HRUST_TLS_TEST_ROOT", tls_root())
         .stdin(Stdio::null())
         .output()
         .unwrap();

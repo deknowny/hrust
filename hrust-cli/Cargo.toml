@@ -11,10 +11,19 @@ name = "hrust"
 path = "src/main.rs"
 
 [features]
-default = ["signals"]
+default = ["signals", "tls"]
 # Ctrl-C / SIGTERM take a snapshot instead of killing the program
 signals = ["dep:signal-hook"]
+# `https://` for the VM (`hrust_rt::tls_connect`): rustls with ring and Mozilla's roots
+tls = ["dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 hrust = { path = ".." }
 signal-hook = { version = "0.3", optional = true, default-features = false }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { version = "1", optional = true }
+
+[dev-dependencies]
+# the self-signed HTTPS server of tests/modes.rs
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

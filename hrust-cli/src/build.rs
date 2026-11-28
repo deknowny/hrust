@@ -78,13 +78,18 @@ fn put(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
-fn lib_manifest(name: &str, lib: &str, deps: &[String]) -> String {
+/// The TLS client of `hrust_rt` (feature `tls`): the same crates as hrust-cli's.
+const TLS_DEPS: &str =
+    "rustls = { version = \"0.23\", optional = true, default-features = false, features = [\"ring\", \"std\", \"tls12\"] }\n\
+                        webpki-roots = { version = \"1\", optional = true }";
+
+fn lib_manifest<S: AsRef<str>>(name: &str, lib: &str, deps: &[S]) -> String {
     let mut m = format!(
         "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"{}\"\n\n[dependencies]\n",
         name, lib
     );
     for d in deps {
-        m.push_str(d);
+        m.push_str(d.as_ref());
         m.push('\n');
     }
     m
@@ -127,17 +132,26 @@ pub fn generate(file: &str, prog: &hrust::ast::Program, perms: &Permissions, dir
         let (_, text) = hrust::batteries::source(b).expect("std overlay battery");
         put(&dir.join(format!("hrust/batteries/{}.hrs", b)), text)?;
     }
-    put(&dir.join("hrust/batteries/hrust_rt/Cargo.toml"), &lib_manifest("hrust_rt", "../hrust_rt.rs", &[]))?;
+    // TLS only when a battery the program uses needs it: other programs build without the registry
+    let tls = used.iter().any(|b| hrust::batteries::NATIVE_FEATURES.iter().any(|f| f.0 == *b && f.1 == "tls"));
+    let rt_deps: &[&str] = if tls { &[TLS_DEPS] } else { &[] };
+    let mut rt = lib_manifest("hrust_rt", "../hrust_rt.rs", rt_deps);
+    if tls {
+        rt.push_str("\n[features]\n# https:// (batteries/hrust_tls.rs)\ntls = [\"dep:rustls\", \"dep:webpki-roots\"]\n");
+    }
+    put(&dir.join("hrust/batteries/hrust_rt/Cargo.toml"), &rt)?;
     put(
         &dir.join("hrust/batteries/hrust_std/Cargo.toml"),
-        &lib_manifest("hrust_std", "../hrust_std.rs", &["hrust_rt = { path = \"../hrust_rt\" }".to_string()]),
+        &lib_manifest("hrust_std", "../hrust_std.rs", &["hrust_rt = { path = \"../hrust_rt\" }"]),
     )?;
     // the batteries the program uses, each a crate over the facade
     let std_dep = |up: &str| format!("std = {{ path = \"{}hrust_std\", package = \"hrust_std\" }}", up);
     for b in &used {
         let (_, text) = hrust::batteries::source(b).expect("battery");
         put(&dir.join(format!("hrust/batteries/{}.hrs", b)), text)?;
-        let mut deps = vec![std_dep("../"), "hrust_rt = { path = \"../hrust_rt\" }".to_string()];
+        let rt_features: Vec<String> =
+            hrust::batteries::NATIVE_FEATURES.iter().filter(|f| f.0 == *b).map(|f| format!("\"{}\"", f.1)).collect();
+        let mut deps = vec![std_dep("../"), format!("hrust_rt = {{ path = \"../hrust_rt\", features = [{}] }}", rt_features.join(", "))];
         if let Ok(t) = hrust::lexer::lex(text) {
             let (mut names, mut at) = (Vec::new(), Vec::new());
             hrust::batteries::mentioned(&t, &mut names, &mut at);
