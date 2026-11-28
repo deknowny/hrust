@@ -610,7 +610,7 @@ impl<'a> Compiler<'a> {
                     }
                 };
                 let cl = self.alloc();
-                self.emit(Op::MakeClosure(cl, cf, dst, 1, true));
+                self.emit(Op::MakeClosure(cl, cf, dst, 1, 1));
                 let id = self.nat("iter.from_fn", pos)?;
                 self.emit(Op::Native(id, cl, 1, dst, 0));
             }
@@ -704,9 +704,11 @@ impl<'a> Compiler<'a> {
     fn needs_drop(&self, t: &Ty) -> bool {
         fn go(c: &Compiler, t: &Ty, seen: &mut Vec<u32>) -> bool {
             match t {
-                Ty::App(Con::Rc, _) | Ty::App(Con::Weak, _) | Ty::App(Con::RefCell, _) | Ty::App(Con::Cell, _) => true,
+                Ty::App(Con::Rc | Con::Weak | Con::RefCell | Con::Cell | Con::Sender | Con::Mutex | Con::RwLock | Con::Atomic, _) => true,
                 Ty::App(_, a) | Ty::Tuple(a) => a.iter().any(|x| go(c, x, seen)),
                 Ty::Array(e, _) => go(c, e, seen),
+                // closures may own captured Rc/cells (released only if they do)
+                Ty::Fn(..) => true,
                 Ty::Adt(id) => {
                     if seen.contains(id) {
                         return false;
@@ -1770,7 +1772,11 @@ impl<'a> Compiler<'a> {
             }
             _ => {}
         }
-        let lt = self.ty(l.id);
+        let mut lt = self.ty(l.id);
+        if let Ty::App(Con::Duration, _) = lt {
+            // durations are nanoseconds in a u64
+            lt = Ty::Int(IntTy::U64);
+        }
         if op == BinOp::Add && matches!(lt, Ty::App(Con::String, _)) {
             let a = self.alloc();
             self.expr_move(l, a)?;
@@ -2352,14 +2358,25 @@ impl<'a> Compiler<'a> {
                     self.emit(Op::Move(r, o));
                 }
                 (Slot::Reg(o), false) => {
-                    self.emit(Op::Move(r, o));
+                    let l = &self.ck.t.locals[*lid as usize];
+                    if info.is_move && l.owned && self.needs_drop(&l.ty) {
+                        // moved into the closure: the closure owns it now
+                        self.emit(Op::Take(r, o));
+                    } else {
+                        self.emit(Op::Move(r, o));
+                    }
                 }
                 (Slot::RefCap(o), false) => {
                     self.emit(Op::Load(r, o));
                 }
             }
         }
-        let writeback = info.is_move && info.captures.iter().any(|c| c.1);
+        let owns = info.is_move
+            && info.captures.iter().any(|(lid, _)| {
+                let l = &self.ck.t.locals[*lid as usize];
+                l.owned && self.needs_drop(&l.ty)
+            });
+        let writeback = (info.is_move && info.captures.iter().any(|c| c.1)) as u8 | if owns { 2 } else { 0 };
         let fid = self.new_func(format!("<closure {}:{}>", e.pos.line, e.pos.col), np);
         let saved = self.begin_fn(np, e.pos);
         self.st.next = np + nc;

@@ -1,0 +1,11 @@
+use std::thread;
+
+fn main() {
+    let ok = thread::spawn(|| 40 + 2);
+    let bad = thread::spawn(|| {
+        let v: Vec<i32> = Vec::new();
+        v[3]
+    });
+    println!("ok = {:?}", ok.join());
+    println!("bad is_err = {}", bad.join().is_err());
+}

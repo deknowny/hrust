@@ -60,12 +60,13 @@ Exit codes: the program's own (0, or 101 on panic like Rust), 1 check error, 102
 - `loop` (with `break value`), `while`, `for` over ranges, collections and iterators; labels
 - closures (`move`, `Fn`/`FnMut`, `impl Fn` arguments and returns, `Box<dyn Fn>`)
 - `Rc`, `Weak`, `RefCell`, `Cell` with Rust's strong/weak counts
+- threads as deterministic fibers: `thread::spawn` / `scope` / `sleep`, `Arc`, `Mutex`, `RwLock`, atomics, `mpsc` channels, `Duration`
 - `Option`, `Result`, `?`; `Vec`, `VecDeque`, `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `String`/`&str` with their common methods
 - lazy iterator adapters (`map`, `filter`, `zip`, `enumerate`, `rev`, `flat_map`, `peekable`, `scan`, …) and consumers (`collect`, `sum`, `fold`, `min_by_key`, …)
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `vec!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` — full format specs (`{:>8.2}`, `{:#?}`, `{:08b}`, `{name}`, …)
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
-Not yet: generic traits, operator traits, modules, lifetimes on structs, threads, async, `macro_rules!`, I/O beyond stdout/stderr.
+Not yet: generic traits, operator traits, modules, lifetimes on structs, async, `macro_rules!`, I/O beyond stdout/stderr.
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
 ## Modes
@@ -114,7 +115,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Runtime
 
 - [x] `Rc`, `RefCell`, `Cell`, `Weak` — [rc_basics](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_basics.hrs), [rc_weak_tree](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_weak_tree.hrs), [rc_refcell_list](https://github.com/deknowny/hrust/blob/main/tests/programs/rc_refcell_list.hrs), [refcell_cell](https://github.com/deknowny/hrust/blob/main/tests/programs/refcell_cell.hrs)
-- [ ] Threads as deterministic fibers: `thread::spawn`, `thread::scope`, `Arc`, `Mutex`, `RwLock`, `mpsc`
+- [x] Threads as deterministic fibers: `thread::spawn`, `thread::scope`, `thread::sleep` (virtual clock), `Arc`, `Mutex`, `RwLock`, atomics, `mpsc`, deadlock detection — [threads_join](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_join.hrs), [threads_channels](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_channels.hrs), [threads_sync](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_sync.hrs), [threads_scope](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_scope.hrs), [threads_panic](https://github.com/deknowny/hrust/blob/main/tests/programs/threads_panic.hrs), [deadlock test](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [ ] I/O as capabilities, off by default, enabled by flag or config: `fs`, `env`, `time`, `random`
 - [ ] Snapshot and resume: `--snapshot-at`, `--snapshot-on-signal`, `hrust resume`
 - [ ] Async on fibers, tokio-style API: `#[tokio::main]`, `spawn`, `sleep`, `mpsc`, `oneshot`, `join!`, `select!`, `timeout`

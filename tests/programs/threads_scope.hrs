@@ -1,0 +1,24 @@
+use std::thread;
+
+fn main() {
+    let data: Vec<u64> = (1..=1000).collect();
+    let chunks: Vec<&[u64]> = data.chunks(250).collect();
+    let sums: Vec<u64> = thread::scope(|s| {
+        let handles: Vec<_> = chunks.iter().map(|c| s.spawn(move || c.iter().sum::<u64>())).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    println!("{:?} {}", sums, sums.iter().sum::<u64>());
+
+    let mut a = vec![1, 2, 3];
+    let mut x = 0;
+    thread::scope(|s| {
+        s.spawn(|| {
+            println!("hello from the first scoped thread, a has {} items", a.len());
+        });
+        s.spawn(|| {
+            x += a[0] + a[2];
+        });
+    });
+    a.push(4);
+    println!("x = {}, a = {:?}", x, a);
+}

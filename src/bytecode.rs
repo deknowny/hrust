@@ -78,7 +78,8 @@ pub enum Op {
     MakeVec(Reg, Reg, u32),
     MakeEnum(Reg, u32, Reg, u32),
     Variant(Reg, u32),
-    MakeClosure(Reg, u32, Reg, u32, bool),
+    /// flags: 1 = write captures back after each call, 2 = owns its captures
+    MakeClosure(Reg, u32, Reg, u32, u8),
     FuncRef(Reg, u32),
     Field(Reg, Reg, u32),
     Proj(Reg, Reg, u32),

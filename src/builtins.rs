@@ -460,6 +460,45 @@ cell fn get(&self) -> T
 cell fn set(&self, x: T)
 cell fn replace(&self, x: T) -> T
 cell fn into_inner(self) -> T
+mutex fn lock(&self) -> Result<&mut T, PoisonError>
+mutex fn try_lock(&self) -> Result<&mut T, PoisonError>
+mutex fn get_mut(&mut self) -> Result<&mut T, PoisonError>
+mutex fn into_inner(self) -> Result<T, PoisonError>
+mutex fn is_poisoned(&self) -> bool
+rwlock fn read(&self) -> Result<&T, PoisonError>
+rwlock fn write(&self) -> Result<&mut T, PoisonError>
+rwlock fn into_inner(self) -> Result<T, PoisonError>
+atomic fn load(&self, o: AtomicOrdering) -> T
+atomic fn store(&self, v: T, o: AtomicOrdering)
+atomic fn swap(&self, v: T, o: AtomicOrdering) -> T
+atomic fn fetch_add(&self, v: T, o: AtomicOrdering) -> T
+atomic fn fetch_sub(&self, v: T, o: AtomicOrdering) -> T
+atomic fn fetch_max(&self, v: T, o: AtomicOrdering) -> T
+atomic fn fetch_min(&self, v: T, o: AtomicOrdering) -> T
+atomic fn compare_exchange(&self, cur: T, new: T, s: AtomicOrdering, f: AtomicOrdering) -> Result<T, T>
+atomic fn into_inner(self) -> T
+sender fn send(&self, v: T) -> Result<(), SendError<T>>
+sender fn clone(&self) -> Sender<T>
+receiver fn recv(&self) -> Result<T, RecvError>
+receiver fn try_recv(&self) -> Result<T, TryRecvError>
+receiver fn iter(&self) -> Iter<T>
+receiver fn try_iter(&self) -> Iter<T>
+receiver fn into_iter(self) -> Iter<T>
+joinhandle fn join(self) -> Result<T, JoinError>
+joinhandle fn is_finished(&self) -> bool
+scope fn spawn<R>(&self, f: impl FnOnce() -> R) -> JoinHandle<R>
+duration fn as_secs(&self) -> u64
+duration fn as_millis(&self) -> u64
+duration fn as_micros(&self) -> u64
+duration fn as_nanos(&self) -> u64
+duration fn as_secs_f64(&self) -> f64
+duration fn as_secs_f32(&self) -> f32
+duration fn subsec_millis(&self) -> u32
+duration fn subsec_micros(&self) -> u32
+duration fn subsec_nanos(&self) -> u32
+duration fn is_zero(&self) -> bool
+duration fn checked_sub(&self, o: Duration) -> Option<Duration>
+duration fn saturating_sub(&self, o: Duration) -> Duration
 fmt fn write_str(&mut self, s: &str) -> Result<(), FmtError>
 fmt fn alternate(&self) -> bool
 "#;
@@ -489,5 +528,25 @@ Rc fn ptr_eq(a: &Rc<T>, b: &Rc<T>) -> bool
 Rc fn try_unwrap(x: Rc<T>) -> Result<T, Rc<T>>
 Weak fn new() -> Weak<T>
 RefCell fn new(x: T) -> RefCell<T>
+Arc fn new(x: T) -> Rc<T>
+Arc fn clone(x: &Rc<T>) -> Rc<T>
+Arc fn strong_count(x: &Rc<T>) -> usize
+Arc fn ptr_eq(a: &Rc<T>, b: &Rc<T>) -> bool
+Arc fn try_unwrap(x: Rc<T>) -> Result<T, Rc<T>>
+Mutex fn new(x: T) -> Mutex<T>
+RwLock fn new(x: T) -> RwLock<T>
+AtomicUsize fn new(x: usize) -> Atomic<usize>
+AtomicIsize fn new(x: isize) -> Atomic<isize>
+AtomicU64 fn new(x: u64) -> Atomic<u64>
+AtomicI64 fn new(x: i64) -> Atomic<i64>
+AtomicU32 fn new(x: u32) -> Atomic<u32>
+AtomicI32 fn new(x: i32) -> Atomic<i32>
+AtomicBool fn new(x: bool) -> Atomic<bool>
+Duration fn from_secs(s: u64) -> Duration
+Duration fn from_millis(s: u64) -> Duration
+Duration fn from_micros(s: u64) -> Duration
+Duration fn from_nanos(s: u64) -> Duration
+Duration fn from_secs_f64(s: f64) -> Duration
+Duration fn new(s: u64, n: u32) -> Duration
 Cell fn new(x: T) -> Cell<T>
 "#;
