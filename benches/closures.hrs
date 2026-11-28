@@ -1,0 +1,15 @@
+fn apply<F: Fn(u64) -> u64>(f: F, n: u64) -> u64 {
+    let mut acc = 0u64;
+    for i in 0..n {
+        acc = acc.wrapping_add(f(i));
+    }
+    acc
+}
+
+fn main() {
+    let k = 3;
+    let a = apply(|x| x * k + 1, 1_000_000);
+    let b: u64 = (0..1_000_000u64).filter(|x| x % 3 == 0).map(|x| x * 2).sum();
+    let c = (0..500_000u64).fold(0u64, |s, x| s.wrapping_add(x ^ (x >> 3)));
+    println!("{} {} {}", a, b, c);
+}

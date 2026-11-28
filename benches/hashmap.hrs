@@ -1,0 +1,18 @@
+use std::collections::HashMap;
+
+fn main() {
+    let mut m: HashMap<u64, u64> = HashMap::new();
+    let mut x: u64 = 1;
+    for _ in 0..200_000 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *m.entry(x % 50_000).or_insert(0) += 1;
+    }
+    let mut hits = 0u64;
+    for k in 0..100_000u64 {
+        if let Some(v) = m.get(&k) {
+            hits += v;
+        }
+    }
+    let max = m.values().max().unwrap();
+    println!("{} {} {}", m.len(), hits, max);
+}

@@ -1,0 +1,11 @@
+fn main() {
+    let mut acc: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 10_000_000 {
+        if i % 3 == 0 || i % 5 == 0 {
+            acc = acc.wrapping_add(i);
+        }
+        i += 1;
+    }
+    println!("{}", acc);
+}

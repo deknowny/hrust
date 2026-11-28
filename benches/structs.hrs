@@ -1,0 +1,40 @@
+#[derive(Clone, Copy)]
+struct Particle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+}
+
+impl Particle {
+    fn step(&mut self, dt: f64) {
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+        if self.x < 0.0 || self.x > 100.0 {
+            self.vx = -self.vx;
+        }
+        if self.y < 0.0 || self.y > 100.0 {
+            self.vy = -self.vy;
+        }
+    }
+    fn energy(&self) -> f64 {
+        0.5 * (self.vx * self.vx + self.vy * self.vy)
+    }
+}
+
+fn main() {
+    let mut ps: Vec<Particle> = (0..1000)
+        .map(|i| {
+            let f = i as f64;
+            Particle { x: f % 100.0, y: (f * 7.0) % 100.0, vx: (f % 13.0) - 6.0, vy: (f % 7.0) - 3.0 }
+        })
+        .collect();
+    for _ in 0..300 {
+        for p in ps.iter_mut() {
+            p.step(0.1);
+        }
+    }
+    let e: f64 = ps.iter().map(|p| p.energy()).sum();
+    let cx: f64 = ps.iter().map(|p| p.x).sum::<f64>() / ps.len() as f64;
+    println!("{:.3} {:.3}", e, cx);
+}

@@ -1,0 +1,14 @@
+fn main() {
+    let mut x: u64 = 7;
+    let mut v: Vec<u64> = Vec::new();
+    for _ in 0..300_000 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        v.push(x >> 40);
+    }
+    let mut a = v.clone();
+    a.sort();
+    let mut b = v.clone();
+    b.sort_by_key(|k| k % 1000);
+    a.dedup();
+    println!("{} {} {} {}", a.len(), a[0], a[a.len() - 1], b[0] % 1000);
+}

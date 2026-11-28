@@ -30,6 +30,31 @@ jobs:
       - name: differential tests (rustc vs hrust)
         run: cargo test --test diff -- --nocapture
 
+  bench:
+    name: bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install lua
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get install -y lua5.4 >/dev/null; else brew install lua >/dev/null || true; fi
+      - name: build release
+        run: cargo build --release
+      - name: run benchmarks
+        run: |
+          python3 benches/run.py target/release/hrust 5 > bench-${{ matrix.os }}.md
+          cat bench-${{ matrix.os }}.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.os }}
+          path: bench-${{ matrix.os }}.md
+
   gitleaks:
     runs-on: ubuntu-latest
     steps:

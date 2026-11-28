@@ -1,0 +1,15 @@
+fn main() {
+    let mut out = String::new();
+    let mut total = 0usize;
+    for i in 0..200_000 {
+        let s = format!("item-{}:{}", i, i * 7 % 13);
+        total += s.len();
+        if i % 1000 == 0 {
+            out.push_str(&s);
+            out.push(';');
+        }
+    }
+    let upper = out.to_uppercase();
+    let parts = upper.split(';').filter(|p| !p.is_empty()).count();
+    println!("{} {} {}", total, out.len(), parts);
+}
