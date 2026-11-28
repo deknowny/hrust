@@ -6,6 +6,8 @@ use hrust::vm::Limits;
 
 mod build;
 mod signals;
+#[cfg(feature = "tls")]
+mod tls;
 
 const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 
@@ -127,6 +129,10 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
         }
     }
     l.perms.args = rest.clone();
+    #[cfg(feature = "tls")]
+    {
+        l.host = tls::host();
+    }
     Ok((l, rest, x))
 }
 
@@ -185,6 +191,7 @@ fn real_main(args: Vec<String>) -> i32 {
                 mem: extra.mem_set.then_some(limits.mem),
                 perms: limits.perms.clone(),
                 snapshot: limits.snapshot.clone(),
+                host: limits.host.clone(),
             };
             match hrust::resume_program(&bytes, &opts, false) {
                 Ok(out) => finish(&out, extra.snap_out.as_deref().unwrap_or(&file)),

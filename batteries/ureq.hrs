@@ -5,7 +5,9 @@
 // `Response::status`/`status_text`/`header`/`headers_names`/`content_type`/
 // `charset`/`get_url`/`into_string`; 4xx/5xx are `Error::Status(code, response)`.
 // Redirects of GET/HEAD are followed (up to 5); `Content-Length`, chunked and
-// read-to-close bodies. `http://` only in v0 (no TLS in the VM).
+// read-to-close bodies. `https://` connects through the leaf primitive
+// `hrust_rt::tls_connect` (the host's TLS: rustls in hrust-cli and in native
+// builds; `--allow-net` applies the same way).
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -112,6 +114,7 @@ fn transport(kind: ErrorKind, message: String, url: &str) -> Error {
 // ------------------------------------------------------------------ URLs
 
 struct Url {
+    tls: bool,
     host: String,
     port: u16,
     /// path and query, starting with `/`
@@ -124,13 +127,10 @@ fn parse_url(url: &str) -> Result<Url, Error> {
     let rest = match url.split_once("://") {
         Some((scheme, rest)) => {
             let scheme = scheme.to_ascii_lowercase();
-            if scheme == "https" {
-                return Err(transport(ErrorKind::UnknownScheme, "https is not supported by hrust in v0 (no TLS)".to_string(), url));
-            }
-            if scheme != "http" {
+            if scheme != "http" && scheme != "https" {
                 return Err(transport(ErrorKind::UnknownScheme, format!("unknown scheme: {}", scheme), url));
             }
-            rest
+            (scheme == "https", rest)
         }
         None => {
             return Err(Error::Transport(Transport {
@@ -140,6 +140,8 @@ fn parse_url(url: &str) -> Result<Url, Error> {
             }))
         }
     };
+    let (tls, rest) = rest;
+    let default_port = if tls { 443 } else { 80 };
     let (auth, target) = match rest.find(|c: char| c == '/' || c == '?' || c == '#') {
         Some(i) => (&rest[..i], rest[i..].to_string()),
         None => (rest, "/".to_string()),
@@ -158,14 +160,14 @@ fn parse_url(url: &str) -> Result<Url, Error> {
             Ok(n) => (h.to_string(), n),
             Err(_) => return Err(transport(ErrorKind::InvalidUrl, "failed to parse URL: InvalidPort: invalid port number".to_string(), "")),
         },
-        _ => (auth.to_string(), 80),
+        _ => (auth.to_string(), default_port),
     };
     if host.is_empty() {
         return Err(transport(ErrorKind::InvalidUrl, "failed to parse URL: EmptyHost: empty host".to_string(), ""));
     }
     let host = host.to_ascii_lowercase();
-    let authority = if port == 80 { host.clone() } else { format!("{}:{}", host, port) };
-    Ok(Url { host, port, target, authority })
+    let authority = if port == default_port { host.clone() } else { format!("{}:{}", host, port) };
+    Ok(Url { tls, host, port, target, authority })
 }
 
 /// `application/x-www-form-urlencoded` (space as `+`), as the url crate.
@@ -314,10 +316,60 @@ fn io_transport(e: std::io::Error, url: &str) -> Error {
     transport(ErrorKind::Io, e.to_string(), url)
 }
 
+/// A connection: plain TCP, or TLS on a handle of the leaf primitives.
+struct Conn {
+    tcp: Option<TcpStream>,
+    tls: u64,
+}
+
+impl Conn {
+    fn open(u: &Url) -> Result<Conn, std::io::Error> {
+        if u.tls {
+            let h = hrust_rt::tls_connect(u.host.clone(), u.port, 0)?;
+            Ok(Conn { tcp: None, tls: h })
+        } else {
+            let s = TcpStream::connect((u.host.as_str(), u.port))?;
+            Ok(Conn { tcp: Some(s), tls: 0 })
+        }
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        match &mut self.tcp {
+            Some(s) => s.read(buf),
+            None => {
+                let data = hrust_rt::tcp_read(self.tls, buf.len())?;
+                for (i, b) in data.iter().enumerate() {
+                    buf[i] = *b;
+                }
+                Ok(data.len())
+            }
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> Result<(), std::io::Error> {
+        match &mut self.tcp {
+            Some(s) => s.write_all(data),
+            None => hrust_rt::tcp_write(self.tls, data.to_vec()).map(|_| ()),
+        }
+    }
+
+    fn close(&mut self) {
+        match &mut self.tcp {
+            Some(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            None => {
+                let _ = hrust_rt::tcp_shutdown(self.tls, 2);
+                hrust_rt::tcp_close(self.tls);
+            }
+        }
+    }
+}
+
 /// One request and its response on a fresh connection.
 fn exchange(method: &str, url: &str, headers: &[(String, String)], body: &Option<Vec<u8>>) -> Result<Response, Error> {
     let u = parse_url(url)?;
-    let mut stream = match TcpStream::connect((u.host.as_str(), u.port)) {
+    let mut stream = match Conn::open(&u) {
         Ok(s) => s,
         Err(e) => return Err(transport(ErrorKind::ConnectionFailed, format!("Connect error: {}", e), url)),
     };
@@ -347,7 +399,7 @@ fn exchange(method: &str, url: &str, headers: &[(String, String)], body: &Option
         return Err(io_transport(e, url));
     }
     let resp = read_response(&mut stream, method == "HEAD", url);
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    stream.close();
     resp
 }
 
@@ -363,7 +415,7 @@ fn find_crlf2(b: &[u8]) -> Option<usize> {
     None
 }
 
-fn read_response(stream: &mut TcpStream, head_only: bool, url: &str) -> Result<Response, Error> {
+fn read_response(stream: &mut Conn, head_only: bool, url: &str) -> Result<Response, Error> {
     let mut data: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; 16384];
     let end = loop {
@@ -431,7 +483,7 @@ fn read_response(stream: &mut TcpStream, head_only: bool, url: &str) -> Result<R
     Ok(Response { url: url.to_string(), status, status_text, headers, body })
 }
 
-fn read_chunked(stream: &mut TcpStream, start: Vec<u8>, url: &str) -> Result<Vec<u8>, Error> {
+fn read_chunked(stream: &mut Conn, start: Vec<u8>, url: &str) -> Result<Vec<u8>, Error> {
     let mut data = start;
     let mut buf = vec![0u8; 16384];
     let mut out = Vec::new();

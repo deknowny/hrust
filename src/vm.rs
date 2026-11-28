@@ -112,8 +112,10 @@ pub struct Vm<'p> {
     snap_polls: u32,
     /// ordering descriptors by (type id, part): see `crate::ord`
     pub(crate) ord_cache: std::collections::HashMap<(u32, u8), crate::ord::Ord_>,
-    /// open TCP connections of `hrust_rt::tcp_*` (not part of snapshots)
-    pub(crate) sockets: std::collections::HashMap<u64, std::net::TcpStream>,
+    /// open connections of `hrust_rt::tcp_*` / `tls_connect` (not part of snapshots)
+    pub(crate) sockets: std::collections::HashMap<u64, Sock>,
+    /// capabilities the embedding host supplies (TLS)
+    pub(crate) host: Host,
     pub(crate) next_socket: u64,
 }
 
@@ -165,11 +167,96 @@ pub struct Limits {
     pub mem: u64,
     pub perms: crate::perms::Permissions,
     pub snapshot: SnapshotTrigger,
+    pub host: Host,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { fuel: 1_000_000_000, mem: 256 << 20, perms: crate::perms::Permissions::default(), snapshot: SnapshotTrigger::default() }
+        Limits {
+            fuel: 1_000_000_000,
+            mem: 256 << 20,
+            perms: crate::perms::Permissions::default(),
+            snapshot: SnapshotTrigger::default(),
+            host: Host::default(),
+        }
+    }
+}
+
+/// What the embedding host supplies to the VM beyond std. The core has no
+/// dependencies, so it has no TLS of its own: `hrust_rt::tls_connect` (the
+/// `https://` of the `ureq` battery) uses `tls`, and without it fails with an
+/// `io::Error` of kind `Unsupported`. `hrust-cli` plugs in rustls (feature `tls`).
+#[derive(Clone, Default)]
+pub struct Host {
+    pub tls: Option<std::sync::Arc<dyn TlsConnector>>,
+}
+
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Host").field("tls", &self.tls.is_some()).finish()
+    }
+}
+
+/// A TLS client supplied by the host ([`Host::tls`]).
+pub trait TlsConnector: Send + Sync {
+    /// Run the client handshake for `host` (the name the certificate must be
+    /// valid for) over a connected `tcp`; certificate checks are the connector's.
+    fn connect(&self, host: &str, tcp: std::net::TcpStream) -> std::io::Result<Box<dyn TlsStream>>;
+}
+
+/// An established TLS connection: plaintext reads and writes.
+pub trait TlsStream: std::io::Read + std::io::Write + Send {
+    /// The underlying TCP connection (timeouts, shutdown, peer address).
+    fn tcp(&self) -> &std::net::TcpStream;
+    /// Send the TLS close notification.
+    fn close(&mut self) -> std::io::Result<()>;
+}
+
+/// A connection of the socket table.
+pub(crate) enum Sock {
+    Tcp(std::net::TcpStream),
+    Tls(Box<dyn TlsStream>),
+}
+
+impl Sock {
+    pub(crate) fn tcp(&self) -> &std::net::TcpStream {
+        match self {
+            Sock::Tcp(s) => s,
+            Sock::Tls(t) => t.tcp(),
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self, how: std::net::Shutdown) -> std::io::Result<()> {
+        if let Sock::Tls(t) = self {
+            if how != std::net::Shutdown::Read {
+                let _ = t.close();
+            }
+        }
+        self.tcp().shutdown(how)
+    }
+}
+
+impl std::io::Read for Sock {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => s.read(buf),
+            Sock::Tls(t) => t.read(buf),
+        }
+    }
+}
+
+impl std::io::Write for Sock {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => s.write(buf),
+            Sock::Tls(t) => t.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Sock::Tcp(s) => s.flush(),
+            Sock::Tls(t) => t.flush(),
+        }
     }
 }
 
@@ -405,6 +492,7 @@ impl<'p> Vm<'p> {
             snap_polls: 0,
             ord_cache: std::collections::HashMap::new(),
             sockets: std::collections::HashMap::new(),
+            host: limits.host.clone(),
             next_socket: 1,
         }
     }

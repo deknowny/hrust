@@ -493,8 +493,15 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   `content_type`, `charset`, `get_url`, `into_string`; 4xx/5xx are
   `Error::Status(code, response)`, transport errors `Error::Transport` with
   `kind()`. Redirects of GET/HEAD (and 303) are followed; bodies by
-  `Content-Length`, chunked or until close. `http://` only: there is no TLS in
-  the VM (an `https://` URL is a transport error `UnknownScheme`).
+  `Content-Length`, chunked or until close. `https://` goes through the leaf
+  primitive `hrust_rt::tls_connect` (same `--allow-net` check): hrust has no
+  TLS of its own, the host supplies it — the core's `vm::Host::tls`
+  (`TlsConnector`), which hrust-cli fills with rustls (ring, Mozilla's roots
+  from webpki-roots; feature `tls`, on by default), and the crate of
+  `hrust build` compiles the same client (`batteries/hrust_tls.rs`) into
+  `hrust_rt` when the program uses `ureq`. Without a connector `https://` fails
+  with an `io::Error` of kind `Unsupported`. `HRUST_TLS_TEST_ROOT` (a PEM file
+  of extra trusted roots) exists for tests with a self-signed server.
 - `humantime` (time formatting on std time): `format_rfc3339`,
   `format_rfc3339_seconds/millis/micros/nanos` (UTC, `Display`),
   `parse_rfc3339`, `parse_rfc3339_weak`, `TimestampError`; `format_duration`

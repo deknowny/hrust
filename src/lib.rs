@@ -254,6 +254,7 @@ pub struct ResumeOptions {
     pub mem: Option<u64>,
     pub perms: perms::Permissions,
     pub snapshot: vm::SnapshotTrigger,
+    pub host: vm::Host,
 }
 
 /// Continue a program from `.hsnap` bytes. Permissions are not stored in a
@@ -269,6 +270,7 @@ pub fn resume_program(bytes: &[u8], opts: &ResumeOptions, capture: bool) -> Resu
         mem: opts.mem.unwrap_or(snap.mem),
         perms: opts.perms.clone(),
         snapshot: opts.snapshot.clone(),
+        host: opts.host.clone(),
     };
     let mut vm = Vm::new(&prog, &limits, sink(capture));
     vm.capture_err = capture;

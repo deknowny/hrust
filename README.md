@@ -38,7 +38,7 @@ The same file compiled with `rustc` prints exactly the same — CI checks this f
 cargo install --git https://github.com/deknowny/hrust hrust-cli
 ```
 
-The core library (`hrust`) has no dependencies besides the Rust standard library. The CLI (`hrust-cli`, binary `hrust`) uses `signal-hook` for Ctrl-C → snapshot; build it with `--no-default-features` to drop that. The binary needs no toolchain at run time.
+The core library (`hrust`) has no dependencies besides the Rust standard library. The CLI (`hrust-cli`, binary `hrust`) uses `signal-hook` for Ctrl-C → snapshot (feature `signals`) and rustls with Mozilla's roots for `https://` (feature `tls`, [batteries/hrust_tls.rs](batteries/hrust_tls.rs): hrust has no TLS of its own); build it with `--no-default-features` to drop them. The binary needs no toolchain at run time.
 
 ## Usage
 
@@ -156,7 +156,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Permissions
 
 - [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path outside → `io::Error` PermissionDenied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs); `use std::fs` without the flag is H013
-- [x] `--allow-net[=HOST]`: `std::net::TcpStream` and the `ureq` HTTP client limited to HOST (`http://` only in v0); without it H013, another host is `io::Error` PermissionDenied — [http_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/http_basics.hrs) (identical to std + ureq against a local server), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
+- [x] `--allow-net[=HOST]`: `std::net::TcpStream` and the `ureq` HTTP client limited to HOST, `http://` and `https://` (TLS is rustls, supplied by the host: hrust-cli in `run`, the generated crate in `build` — [https_basics](https://github.com/deknowny/hrust/blob/main/tests/modes/https_basics.hrs), run == build against a local server with a self-signed certificate); without it H013, another host is `io::Error` PermissionDenied — [http_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/http_basics.hrs) (identical to std + ureq against a local server), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-run[=PROG]`: `std::process::Command` (`output`, `status`, args, env, `current_dir`, `Stdio`) limited to PROG; without it `std::process` (but `process::exit`) is H013, a program outside the list is `io::Error` PermissionDenied — [process_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/process_basics.hrs) (identical to std), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
 - [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it both run on the deterministic virtual clock (`SystemTime` starts at `--epoch`, default 0) and move only with `sleep`

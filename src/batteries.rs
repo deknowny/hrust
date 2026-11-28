@@ -72,6 +72,10 @@ pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>, at: &mut Vec<(&'st
     }
 }
 
+/// Batteries that need a feature of `hrust_rt` in a native build (`ureq`:
+/// `tls`, the rustls client of `hrust_tls.rs` behind `https://`).
+pub const NATIVE_FEATURES: &[(&str, &str)] = &[("ureq", "tls")];
+
 /// Sources of a native build (`hrust build`) besides the batteries, by their
 /// path in this repository: the leaf primitives, the std facade, and the
 /// permission checks they share with the VM (`hrust_rt.rs` includes
@@ -79,6 +83,7 @@ pub fn mentioned(toks: &[Token], out: &mut Vec<&'static str>, at: &mut Vec<(&'st
 pub const NATIVE_SOURCES: &[(&str, &str)] = &[
     ("batteries/hrust_rt.rs", include_str!("../batteries/hrust_rt.rs")),
     ("batteries/hrust_std.rs", include_str!("../batteries/hrust_std.rs")),
+    ("batteries/hrust_tls.rs", include_str!("../batteries/hrust_tls.rs")),
     ("src/perms.rs", include_str!("perms.rs")),
 ];
 

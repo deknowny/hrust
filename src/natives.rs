@@ -14,8 +14,8 @@ use crate::ord::{cmp_d, cmp_total, ord_desc, Ord_};
 use crate::types::{Con, FloatTy, IntTy, Ty};
 use crate::value::*;
 use crate::vm::{
-    float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, FiberState, NativeFn, Trap, TrapKind, VResult,
-    Vm,
+    float_to_int, int_bin, narrow, partial_cmp_values, round_f, type_err, widen, wrap, Args, FiberState, NativeFn, Sock, Trap, TrapKind,
+    VResult, Vm,
 };
 
 fn int(v: &Value) -> VResult<i64> {
@@ -249,6 +249,31 @@ macro_rules! fs_arg {
             Err(e) => return Ok(Value::err(e)),
         }
     };
+}
+
+/// Connect to the first address of `host:port` that answers (timeout in ms, 0 = none).
+fn tcp_connect(host: &str, port: u16, ms: u64) -> std::io::Result<std::net::TcpStream> {
+    use std::net::ToSocketAddrs;
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve to any address");
+    for addr in (host, port).to_socket_addrs()? {
+        let c = if ms > 0 {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(ms))
+        } else {
+            std::net::TcpStream::connect(addr)
+        };
+        match c {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn add_socket(vm: &mut Vm, s: Sock) -> u64 {
+    let id = vm.next_socket;
+    vm.next_socket += 1;
+    vm.sockets.insert(id, s);
+    id
 }
 
 fn fiber_id(vm: &Vm, a: Args, i: usize) -> VResult<u32> {
@@ -1110,29 +1135,32 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
             }
             vm.charge(10_000)?;
-            use std::net::ToSocketAddrs;
-            let r = (host.as_str(), port).to_socket_addrs().and_then(|addrs| {
-                let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve to any address");
-                for addr in addrs {
-                    let c = if ms > 0 {
-                        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(ms))
-                    } else {
-                        std::net::TcpStream::connect(addr)
-                    };
-                    match c {
-                        Ok(s) => return Ok(s),
-                        Err(e) => last = e,
-                    }
+            Ok(match tcp_connect(&host, port, ms) {
+                Ok(s) => Value::ok(Value::Int(add_socket(vm, Sock::Tcp(s)) as i64)),
+                Err(e) => Value::err(io_err(&e)),
+            })
+        }),
+        // TCP + TLS client handshake through the host's connector (`Host::tls`)
+        "rt.tls_connect" => n(|vm, a, _| {
+            let host = sv(&vm.arg(a, 0)?)?.s.clone();
+            let port = int(&vm.arg(a, 1)?)? as u16;
+            let ms = int(&vm.arg(a, 2)?)? as u64;
+            if let Err(m) = vm.perms.check_host(&host, port) {
+                return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
+            }
+            let tls = match vm.host.tls.clone() {
+                Some(t) => t,
+                None => {
+                    let e = std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "hrust: no TLS in this build (hrust-cli without the `tls` feature)",
+                    );
+                    return Ok(Value::err(io_err(&e)));
                 }
-                Err(last)
-            });
-            Ok(match r {
-                Ok(s) => {
-                    let id = vm.next_socket;
-                    vm.next_socket += 1;
-                    vm.sockets.insert(id, s);
-                    Value::ok(Value::Int(id as i64))
-                }
+            };
+            vm.charge(100_000)?;
+            Ok(match tcp_connect(&host, port, ms).and_then(|s| tls.connect(host.trim_start_matches('[').trim_end_matches(']'), s)) {
+                Ok(t) => Value::ok(Value::Int(add_socket(vm, Sock::Tls(t)) as i64)),
                 Err(e) => Value::err(io_err(&e)),
             })
         }),
@@ -1177,7 +1205,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 1 => std::net::Shutdown::Write,
                 _ => std::net::Shutdown::Both,
             };
-            let r = match vm.sockets.get(&id) {
+            let r = match vm.sockets.get_mut(&id) {
                 Some(s) => s.shutdown(how),
                 None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
             };
@@ -1188,7 +1216,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let ms = int(&vm.arg(a, 1)?)? as u64;
             let t = if ms == 0 { None } else { Some(std::time::Duration::from_millis(ms)) };
             let r = match vm.sockets.get(&id) {
-                Some(s) => s.set_read_timeout(t).and_then(|_| s.set_write_timeout(t)),
+                Some(s) => s.tcp().set_read_timeout(t).and_then(|_| s.tcp().set_write_timeout(t)),
                 None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
             };
             Ok(io_res(r.map(|_| Value::Unit)))
@@ -1206,7 +1234,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "rt.tcp_peer" => n(|vm, a, _| {
             let id = int(&vm.arg(a, 0)?)? as u64;
             let r = match vm.sockets.get(&id) {
-                Some(s) => s.peer_addr().map(|p| p.to_string()),
+                Some(s) => s.tcp().peer_addr().map(|p| p.to_string()),
                 None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
             };
             Ok(io_res(r.map(Value::str)))

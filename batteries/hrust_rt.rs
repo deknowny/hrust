@@ -118,7 +118,7 @@ pub fn process_run(
     Ok((raw, out.status.code().unwrap_or(i32::MIN), out.stdout, out.stderr))
 }
 
-// ------------------------------------------------------------------ TCP
+// ------------------------------------------------------------------ TCP and TLS
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -126,8 +126,38 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-fn sockets() -> &'static Mutex<(u64, HashMap<u64, TcpStream>)> {
-    static S: OnceLock<Mutex<(u64, HashMap<u64, TcpStream>)>> = OnceLock::new();
+#[cfg(feature = "tls")]
+#[path = "hrust_tls.rs"]
+mod hrust_tls;
+
+/// A connection of the socket table: TCP, or TLS over TCP.
+trait Conn: Read + Write + Send {
+    fn tcp(&self) -> &TcpStream;
+    fn close(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Conn for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
+    }
+}
+
+#[cfg(feature = "tls")]
+impl Conn for hrust_tls::Stream {
+    fn tcp(&self) -> &TcpStream {
+        &self.sock
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        hrust_tls::close(self)
+    }
+}
+
+type Table = (u64, HashMap<u64, Box<dyn Conn>>);
+
+fn sockets() -> &'static Mutex<Table> {
+    static S: OnceLock<Mutex<Table>> = OnceLock::new();
     S.get_or_init(|| Mutex::new((1, HashMap::new())))
 }
 
@@ -135,7 +165,7 @@ fn closed() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")
 }
 
-fn with<T>(h: u64, f: impl FnOnce(&mut TcpStream) -> std::io::Result<T>) -> std::io::Result<T> {
+fn with<T>(h: u64, f: impl FnOnce(&mut Box<dyn Conn>) -> std::io::Result<T>) -> std::io::Result<T> {
     let mut g = sockets().lock().unwrap_or_else(|e| e.into_inner());
     match g.1.get_mut(&h) {
         Some(s) => f(s),
@@ -143,24 +173,47 @@ fn with<T>(h: u64, f: impl FnOnce(&mut TcpStream) -> std::io::Result<T>) -> std:
     }
 }
 
-/// Connect (timeout in ms, 0 = none); a handle for the other `tcp_*` calls.
-pub fn tcp_connect(host: String, port: u16, ms: u64) -> std::io::Result<u64> {
-    grant().check_host(&host, port).map_err(denied)?;
+fn add(c: Box<dyn Conn>) -> u64 {
+    let mut g = sockets().lock().unwrap_or_else(|e| e.into_inner());
+    let id = g.0;
+    g.0 += 1;
+    g.1.insert(id, c);
+    id
+}
+
+fn connect(host: &str, port: u16, ms: u64) -> std::io::Result<TcpStream> {
     let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve to any address");
-    for addr in (host.as_str(), port).to_socket_addrs()? {
+    for addr in (host, port).to_socket_addrs()? {
         let c = if ms > 0 { TcpStream::connect_timeout(&addr, Duration::from_millis(ms)) } else { TcpStream::connect(addr) };
         match c {
-            Ok(s) => {
-                let mut g = sockets().lock().unwrap_or_else(|e| e.into_inner());
-                let id = g.0;
-                g.0 += 1;
-                g.1.insert(id, s);
-                return Ok(id);
-            }
+            Ok(s) => return Ok(s),
             Err(e) => last = e,
         }
     }
     Err(last)
+}
+
+/// Connect (timeout in ms, 0 = none); a handle for the other `tcp_*` calls.
+pub fn tcp_connect(host: String, port: u16, ms: u64) -> std::io::Result<u64> {
+    grant().check_host(&host, port).map_err(denied)?;
+    Ok(add(Box::new(connect(&host, port, ms)?)))
+}
+
+/// Connect and run the TLS client handshake (`hrust_tls.rs`); a handle for the
+/// other `tcp_*` calls, which then read and write plaintext.
+pub fn tls_connect(host: String, port: u16, ms: u64) -> std::io::Result<u64> {
+    grant().check_host(&host, port).map_err(denied)?;
+    #[cfg(feature = "tls")]
+    {
+        let tcp = connect(&host, port, ms)?;
+        let name = host.trim_start_matches('[').trim_end_matches(']');
+        Ok(add(Box::new(hrust_tls::connect(name, tcp)?)))
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = ms;
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "hrust: no TLS in this build (hrust-cli without the `tls` feature)"))
+    }
 }
 
 pub fn tcp_write(h: u64, data: Vec<u8>) -> std::io::Result<usize> {
@@ -182,12 +235,17 @@ pub fn tcp_shutdown(h: u64, how: u8) -> std::io::Result<()> {
         1 => Shutdown::Write,
         _ => Shutdown::Both,
     };
-    with(h, |s| s.shutdown(how))
+    with(h, |s| {
+        if how != Shutdown::Read {
+            let _ = s.close();
+        }
+        s.tcp().shutdown(how)
+    })
 }
 
 pub fn tcp_timeout(h: u64, ms: u64) -> std::io::Result<()> {
     let t = if ms == 0 { None } else { Some(Duration::from_millis(ms)) };
-    with(h, |s| s.set_read_timeout(t).and_then(|_| s.set_write_timeout(t)))
+    with(h, |s| s.tcp().set_read_timeout(t).and_then(|_| s.tcp().set_write_timeout(t)))
 }
 
 pub fn tcp_close(h: u64) {
@@ -196,7 +254,7 @@ pub fn tcp_close(h: u64) {
 }
 
 pub fn tcp_peer(h: u64) -> std::io::Result<String> {
-    with(h, |s| s.peer_addr().map(|p| p.to_string()))
+    with(h, |s| s.tcp().peer_addr().map(|p| p.to_string()))
 }
 
 /// An `io::Error` of the named kind (`InvalidData`, `InvalidInput`, ...).

@@ -1,0 +1,25 @@
+// hrust-args: --allow-net=127.0.0.1
+// hrust-tls-server
+// https:// in the ureq battery: TLS is the host's (rustls in hrust-cli for
+// `run`, the same rustls code in the generated crate for `build`), checked
+// against a local server with a self-signed certificate for 127.0.0.1.
+fn main() {
+    let base = std::env::args().nth(1).expect("server URL");
+    let r = ureq::get(&format!("{}/hello", base)).set("X-Test", "1").query("q", "a b").call().unwrap();
+    println!("{} {} {:?}", r.status(), r.status_text(), r.header("x-test"));
+    println!("{}", r.into_string().unwrap());
+    let r = ureq::post(&format!("{}/submit", base)).set("Content-Type", "text/plain").send_string("over tls").unwrap();
+    println!("{}", r.into_string().unwrap());
+    println!("{}", ureq::get(&format!("{}/chunked", base)).call().unwrap().into_string().unwrap());
+    println!("{}", ureq::get(&format!("{}/close", base)).call().unwrap().into_string().unwrap());
+    let r = ureq::get(&format!("{}/redirect", base)).call().unwrap();
+    println!("{} {}", r.get_url().starts_with("https://127.0.0.1:"), r.into_string().unwrap());
+    match ureq::get(&format!("{}/404", base)).call() {
+        Err(ureq::Error::Status(code, r)) => println!("{} {}", code, r.into_string().unwrap()),
+        _ => println!("unexpected"),
+    }
+    match ureq::get("https://localhost:1/").call() {
+        Err(e) => println!("{}", e),
+        Ok(_) => println!("unexpected"),
+    }
+}

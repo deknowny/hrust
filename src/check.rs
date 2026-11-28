@@ -7187,6 +7187,8 @@ fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
         ),
         // (host, port, timeout ms or 0) -> socket handle
         "tcp_connect" => (vec![s(), Ty::Int(IntTy::U16), u64t()], io(u64t())),
+        // (host, port, timeout ms or 0) -> a TLS connection's handle for the other `tcp_*` calls
+        "tls_connect" => (vec![s(), Ty::Int(IntTy::U16), u64t()], io(u64t())),
         // (handle, bytes) -> bytes written (all of them)
         "tcp_write" => (vec![u64t(), bytes()], io(Ty::Int(IntTy::Usize))),
         // (handle, at most) -> bytes read (empty at the end of the stream)
