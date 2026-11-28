@@ -20,7 +20,7 @@ use crate::value::*;
 use crate::vm::{Extra, Fiber, FiberState, Frame, Vm, NATIVE_RET};
 
 pub const MAGIC: &[u8; 8] = b"HRSNAP\0\0";
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// bump whenever the bytecode or value layout changes
 pub const BYTECODE_FORMAT: u32 = 2;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,6 +65,39 @@ impl W {
     }
     fn iv(&mut self, v: i64) {
         self.uv(((v << 1) ^ (v >> 63)) as u64);
+    }
+    /// Key order of an ordered map (`crate::ord::OrdDesc`).
+    fn ord(&mut self, d: &crate::ord::Ord_) {
+        use crate::ord::OrdDesc;
+        match d.as_deref() {
+            None => self.u8(0),
+            Some(OrdDesc::Unsigned) => self.u8(1),
+            Some(OrdDesc::Seq(e)) => {
+                self.u8(2);
+                self.ord(e);
+            }
+            Some(OrdDesc::Fields(fs)) => {
+                self.u8(3);
+                self.uv(fs.len() as u64);
+                for f in fs {
+                    self.ord(f);
+                }
+            }
+            Some(OrdDesc::Variants(vs)) => {
+                self.u8(4);
+                self.uv(vs.len() as u64);
+                for fs in vs {
+                    self.uv(fs.len() as u64);
+                    for f in fs {
+                        self.ord(f);
+                    }
+                }
+            }
+            Some(OrdDesc::Cell(e)) => {
+                self.u8(5);
+                self.ord(e);
+            }
+        }
     }
     fn bytes(&mut self, b: &[u8]) {
         self.uv(b.len() as u64);
@@ -144,8 +177,9 @@ impl W {
                 self.u8(11);
                 if self.obj(3, Rc::as_ptr(m) as usize) {
                     self.u8(m.set as u8);
-                    self.uv(m.m.len() as u64);
-                    for (k, x) in m.m.iter() {
+                    self.ord(&m.ord);
+                    self.uv(m.len() as u64);
+                    for (k, x) in m.iter() {
                         self.value(k);
                         self.value(x);
                     }
@@ -500,6 +534,37 @@ impl<'a> R<'a> {
         let u = self.uv()?;
         Ok(((u >> 1) as i64) ^ -((u & 1) as i64))
     }
+    fn ord(&mut self, depth: u32) -> RResult<crate::ord::Ord_> {
+        use crate::ord::OrdDesc;
+        if depth > 64 {
+            return Err("corrupt key order".into());
+        }
+        let d = depth + 1;
+        let list = |r: &mut Self| -> RResult<Vec<crate::ord::Ord_>> {
+            let n = r.us()?;
+            let mut v = Vec::new();
+            for _ in 0..n {
+                v.push(r.ord(d)?);
+            }
+            Ok(v)
+        };
+        Ok(Some(Rc::new(match self.u8()? {
+            0 => return Ok(None),
+            1 => OrdDesc::Unsigned,
+            2 => OrdDesc::Seq(self.ord(d)?),
+            3 => OrdDesc::Fields(list(self)?),
+            4 => {
+                let n = self.us()?;
+                let mut vs = Vec::new();
+                for _ in 0..n {
+                    vs.push(list(self)?);
+                }
+                OrdDesc::Variants(vs)
+            }
+            5 => OrdDesc::Cell(self.ord(d)?),
+            _ => return Err("corrupt key order".into()),
+        })))
+    }
     fn bytes(&mut self) -> RResult<&'a [u8]> {
         let n = self.us()?;
         let end = self.i.checked_add(n).ok_or("corrupt length")?;
@@ -566,12 +631,14 @@ impl<'a> R<'a> {
                 Ok(_) => return Err("type confusion in snapshot".into()),
                 Err(id) => {
                     let set = self.u8()? != 0;
+                    let ord = self.ord(0)?;
                     let n = self.us()?;
                     let mut m = HBMap::new(set);
+                    m.set_ord(ord);
                     for _ in 0..n {
                         let k = self.value()?;
                         let v = self.value()?;
-                        m.m.insert(k, v);
+                        m.insert(k, v);
                     }
                     m.recharge();
                     let m = Rc::new(m);

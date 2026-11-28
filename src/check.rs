@@ -4276,7 +4276,7 @@ impl Checker {
                 let t = self.check_expr(&args[0], expected)?;
                 let t2 = self.check_expr(&args[1], Some(&t))?;
                 self.unify(&t, &t2, args[1].pos)?;
-                self.native_call(callee, if full.ends_with("max") { "any.max" } else { "any.min" }, Aux::None);
+                self.native_call(callee, if full.ends_with("max") { "any.max" } else { "any.min" }, Aux::Ty(t.clone()));
                 return Ok(Some(strip_top(&t)));
             }
             "swap" | "mem::swap" => {
@@ -5110,7 +5110,7 @@ impl Checker {
                 self.t.res.insert(
                     e.id,
                     Res::Method {
-                        target: MethodTarget::Native("coll.extend".into(), Aux::None),
+                        target: MethodTarget::Native("coll.extend".into(), Aux::Ty(r.clone())),
                         self_kind: SelfKind::RefMut,
                         recv_iter: false,
                     },
@@ -5330,6 +5330,16 @@ impl Checker {
                     }
                 }
                 self.check_args(args, &params, e.pos, &format!("method `{}`", name))?;
+                if (kind == "bmap" || kind == "bset") && name == "range" && args.len() == 1 {
+                    // `RangeBounds<K>`: the bounds have the key type (`s.range(1 << 63..)` on u64 keys)
+                    if let (Ty::App(Con::BTreeMap | Con::BTreeSet, ka), Some(at)) =
+                        (strip_top(&self.resolve(&r)), self.t.ty.get(&args[0].id).cloned())
+                    {
+                        if let Ty::App(Con::Range | Con::RangeInclusive, ra) = strip_top(&self.resolve(&at)) {
+                            self.unify(&ra[0], &ka[0], args[0].pos)?;
+                        }
+                    }
+                }
                 let aux = self.aux_for(&r);
                 let recv_iter = kind == "iter" && recv_iter;
                 self.t.res.insert(e.id, Res::Method { target: MethodTarget::Native(key, aux), self_kind: sk, recv_iter });

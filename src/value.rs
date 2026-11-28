@@ -8,6 +8,7 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::rc::Rc;
 
 use crate::iter::IterObj;
+use crate::ord::{BKey, Ord_};
 
 // ------------------------------------------------------------------ memory accounting
 
@@ -279,28 +280,77 @@ impl Drop for HMap {
     }
 }
 
-/// Ordered map (BTreeMap / BTreeSet).
+/// Ordered map (BTreeMap / BTreeSet). Keys carry the ordering descriptor of
+/// the key type (`ord`), set by the first native that inserts with a known type.
 #[derive(Debug, Default)]
 pub struct HBMap {
-    pub m: BTreeMap<Value, Value>,
+    pub m: BTreeMap<BKey, Value>,
     pub set: bool,
+    pub ord: Ord_,
     charged: i64,
 }
 
 impl HBMap {
     pub fn new(set: bool) -> HBMap {
-        HBMap { m: BTreeMap::new(), set, charged: 0 }
+        HBMap { m: BTreeMap::new(), set, ord: None, charged: 0 }
     }
     pub fn recharge(&mut self) {
         let c = (self.m.len() * 48) as i64 + 48;
         mem_charge(c - self.charged);
         self.charged = c;
     }
+    /// Use the key order `ord` of the key type (re-sorting the keys present).
+    pub fn set_ord(&mut self, ord: Ord_) {
+        if ord.is_some() && self.ord.is_none() {
+            self.ord = ord;
+            // keys are compared by value (interior mutability of `Rc` cells is not part of the order)
+            #[allow(clippy::mutable_key_type)]
+            let old = std::mem::take(&mut self.m);
+            for (k, v) in old {
+                self.insert(k.v, v);
+            }
+        }
+    }
+    pub fn key(&self, k: Value) -> BKey {
+        BKey { v: k, d: self.ord.clone() }
+    }
+    pub fn get(&self, k: &Value) -> Option<&Value> {
+        self.m.get(&self.key(k.clone()))
+    }
+    pub fn get_mut(&mut self, k: &Value) -> Option<&mut Value> {
+        let k = self.key(k.clone());
+        self.m.get_mut(&k)
+    }
+    pub fn contains_key(&self, k: &Value) -> bool {
+        self.m.contains_key(&self.key(k.clone()))
+    }
+    pub fn insert(&mut self, k: Value, v: Value) -> Option<Value> {
+        let k = self.key(k);
+        self.m.insert(k, v)
+    }
+    /// Insert unless present (sets keep the first key).
+    pub fn insert_new(&mut self, k: Value, v: Value) {
+        let k = self.key(k);
+        self.m.entry(k).or_insert(v);
+    }
+    pub fn remove_entry(&mut self, k: &Value) -> Option<(Value, Value)> {
+        let k = self.key(k.clone());
+        self.m.remove_entry(&k).map(|(k, v)| (k.v, v))
+    }
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&Value, &Value)> {
+        self.m.iter().map(|(k, v)| (&k.v, v))
+    }
+    pub fn len(&self) -> usize {
+        self.m.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.m.is_empty()
+    }
 }
 
 impl Clone for HBMap {
     fn clone(&self) -> HBMap {
-        let mut m = HBMap { m: self.m.clone(), set: self.set, charged: 0 };
+        let mut m = HBMap { m: self.m.clone(), set: self.set, ord: self.ord.clone(), charged: 0 };
         m.recharge();
         m
     }
@@ -595,7 +645,7 @@ impl Hash for Value {
                 v.v.hash(h);
             }
             Value::BMap(m) => {
-                for (k, v) in m.m.iter() {
+                for (k, v) in m.iter() {
                     k.hash(h);
                     v.hash(h);
                 }

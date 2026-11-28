@@ -110,6 +110,8 @@ pub struct Vm<'p> {
     pub(crate) snap_fuel: u64,
     snap_trigger: SnapshotTrigger,
     snap_polls: u32,
+    /// ordering descriptors by (type id, part): see `crate::ord`
+    pub(crate) ord_cache: std::collections::HashMap<(u32, u8), crate::ord::Ord_>,
 }
 
 /// When to stop the program and take a snapshot. The VM stops at the first
@@ -398,6 +400,7 @@ impl<'p> Vm<'p> {
             },
             snap_trigger: limits.snapshot.clone(),
             snap_polls: 0,
+            ord_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -718,7 +721,7 @@ impl<'p> Vm<'p> {
                     }
                 }
                 Value::BMap(m) => {
-                    for (k, x) in m.m.iter() {
+                    for (k, x) in m.iter() {
                         if holds_owner(k) || holds_owner(x) {
                             work.push(k.clone());
                             work.push(x.clone());
@@ -2131,7 +2134,7 @@ pub fn holds_owner(v: &Value) -> bool {
         Value::Closure(c) => c.owns,
         Value::Tuple(h) | Value::Vec(h) | Value::Enum(_, h) => h.v.iter().any(holds_owner),
         Value::Map(m) => m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
-        Value::BMap(m) => m.m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
+        Value::BMap(m) => m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
         _ => false,
     }
 }
@@ -2158,7 +2161,7 @@ fn step<'a>(v: &'a Value, el: &PathElem) -> Option<&'a Value> {
         (Value::Vec(h), PathElem::Index(i)) => h.v.get(*i),
         (Value::Map(m), PathElem::Key(k)) => m.get(k),
         (Value::Map(m), PathElem::Index(i)) => m.entries.get(*i)?.as_ref().map(|e| &e.1),
-        (Value::BMap(m), PathElem::Key(k)) => m.m.get(k),
+        (Value::BMap(m), PathElem::Key(k)) => m.get(k),
         _ => None,
     }
 }
@@ -2169,7 +2172,7 @@ fn step_mut<'a>(v: &'a mut Value, el: &PathElem) -> Option<&'a mut Value> {
         (Value::Vec(h), PathElem::Index(i)) => Rc::make_mut(h).v.get_mut(*i),
         (Value::Map(m), PathElem::Key(k)) => Rc::make_mut(m).get_mut(k),
         (Value::Map(m), PathElem::Index(i)) => Rc::make_mut(m).entries.get_mut(*i)?.as_mut().map(|e| &mut e.1),
-        (Value::BMap(m), PathElem::Key(k)) => Rc::make_mut(m).m.get_mut(k),
+        (Value::BMap(m), PathElem::Key(k)) => Rc::make_mut(m).get_mut(k),
         _ => None,
     }
 }

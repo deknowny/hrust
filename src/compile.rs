@@ -375,6 +375,8 @@ impl<'a> Compiler<'a> {
         }
         match aux {
             Aux::None => 0,
+            // `any.cmp` & co. compare by the type (`u64` above `i64::MAX`)
+            Aux::Int(i) if key.starts_with("any.") => self.tyid(&Ty::Int(*i)),
             Aux::Int(i) => i.code(),
             Aux::Float(FloatTy::F32) => 0,
             Aux::Float(FloatTy::F64) => 1,
@@ -2044,6 +2046,25 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+            && !matches!(lt, Ty::Int(_) | Ty::Float(_))
+            && self.has_unsigned(&lt, 0)
+        {
+            // tuples/structs holding `u64`: the order depends on the type
+            let key = match op {
+                BinOp::Lt => "any.lt",
+                BinOp::Le => "any.le",
+                BinOp::Gt => "any.gt",
+                _ => "any.ge",
+            };
+            let base = self.alloc_n(2);
+            self.expr(l, base)?;
+            self.expr(r, base + 1)?;
+            let id = self.nat(key, pos)?;
+            let ax = self.tyid(&lt);
+            self.emit_at(Op::Native(id, base, 2, dst, ax), pos);
+            return Ok(());
+        }
         let a = self.expr_tmp(l)?;
         let b = self.expr_tmp(r)?;
         if let Some(c) = cmp_op(op) {
@@ -2066,6 +2087,45 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad operand type", pos)),
         }
         Ok(())
+    }
+
+    /// `sort_by_key(f)`, `max_by_key(f)`, ...: the aux operand is the key type (the
+    /// return type of `f`), which decides the order.
+    fn by_key_aux(&mut self, key: &str, args: &[Expr]) -> Option<u32> {
+        let m = key.rsplit('.').next().unwrap_or(key);
+        if !matches!(m, "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" | "min_by_key" | "max_by_key") {
+            return None;
+        }
+        match self.ty(args.first()?.id) {
+            Ty::Fn(_, ret) => Some(self.tyid(&ret)),
+            _ => None,
+        }
+    }
+
+    /// The type holds a `u64`/`usize` somewhere (its order is not the plain value order).
+    fn has_unsigned(&self, t: &Ty, depth: u32) -> bool {
+        if depth > 12 {
+            return false;
+        }
+        let d = depth + 1;
+        match t {
+            Ty::Int(IntTy::U64 | IntTy::Usize) => true,
+            Ty::Ref(_, i) | Ty::Array(i, _) => self.has_unsigned(i, d),
+            Ty::Tuple(ts) | Ty::App(_, ts) => ts.iter().any(|x| self.has_unsigned(x, d)),
+            Ty::Adt(id) => match self.adts.get(*id as usize) {
+                Some(a) => a.variants.iter().any(|v| v.fields.iter().any(|(_, ft)| self.has_unsigned(ft, d))),
+                None => false,
+            },
+            Ty::Inst(a, args) => {
+                args.iter().any(|x| self.has_unsigned(x, d))
+                    || self
+                        .ck
+                        .adts
+                        .get(*a as usize)
+                        .is_some_and(|a| a.variants.iter().any(|v| v.fields.iter().any(|(_, ft)| self.has_unsigned(ft, d))))
+            }
+            _ => false,
+        }
     }
 
     fn vec_repeat(&mut self, x: &Expr, n: &Expr, dst: Reg) -> CResult<()> {
@@ -2205,7 +2265,10 @@ impl<'a> Compiler<'a> {
                 // register 0 and the VM puts it back when it returns (no `&mut`
                 // place in the callee, so field access is direct). The return
                 // value cannot borrow from `self`, so nothing outlives the swap.
-                let ret_scalar = {
+                // (`-> &mut u32` looks like `u32` to the checker's types: the raw
+                // signature tells a returned borrow of `self` apart)
+                let ret_borrows = matches!(&target, MethodTarget::User(f) if matches!(self.ck.fns[*f as usize].raw_ret, Ty::Ref(..)));
+                let ret_scalar = !ret_borrows && {
                     let t = self.ty(e.id);
                     matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(&t, Ty::Tuple(v) if v.is_empty())
                 };
@@ -2263,7 +2326,10 @@ impl<'a> Compiler<'a> {
                             }
                             _ => {
                                 let id = self.nat(&key, name_pos)?;
-                                let ax = self.aux(&key, &aux);
+                                let ax = match self.by_key_aux(&key, args) {
+                                    Some(ax) => ax,
+                                    None => self.aux(&key, &aux),
+                                };
                                 self.emit_at(Op::Native(id, base, n, dst, ax), name_pos);
                             }
                         }

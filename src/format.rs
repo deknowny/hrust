@@ -484,7 +484,7 @@ impl<'p> Vm<'p> {
                 list("{", "}", parts, pretty)
             }
             (Ty::App(Con::BTreeSet, a), Value::BMap(m)) => {
-                let keys: Vec<Value> = m.m.keys().cloned().collect();
+                let keys: Vec<Value> = m.iter().map(|e| e.0.clone()).collect();
                 let mut parts = Vec::new();
                 for k in keys {
                     parts.push(self.debug(&k, &a[0], spec)?);
@@ -494,7 +494,7 @@ impl<'p> Vm<'p> {
             (Ty::App(Con::HashMap, a), Value::Map(_)) | (Ty::App(Con::BTreeMap, a), Value::BMap(_)) => {
                 let pairs: Vec<(Value, Value)> = match &v {
                     Value::Map(m) => m.iter().cloned().collect(),
-                    Value::BMap(m) => m.m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    Value::BMap(m) => m.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
                     _ => unreachable!(),
                 };
                 let mut parts = Vec::new();
