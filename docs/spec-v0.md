@@ -79,7 +79,7 @@ structs/enums, closure types above. `i128`/`u128` are rejected (H010).
 
 Not in v0 (rejected by `check`): user generics and traits, lifetimes in
 user signatures (accepted and ignored: `'a` on references), modules, `unsafe`,
-`static`, `Rc`/`RefCell`/`Cell`, threads, async, `macro_rules!`, I/O beyond
+`static`, threads, async, `macro_rules!`, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
 
 ## 3. Types and semantics
@@ -101,8 +101,15 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
   `enum payload`). Reading or writing through it walks the path. A place that no
   longer exists (only possible in programs rustc would reject) panics
   with `dangling reference`, never corrupts memory.
-- Drops are not observable in v0 (no `Drop` impls); memory is reclaimed by
-  reference counting.
+- `Rc<T>`, `Weak<T>`, `RefCell<T>`, `Cell<T>` (`std::rc`, `std::cell`) are
+  shared heap cells. `Rc` keeps Rust's strong/weak counts: the compiler inserts
+  drops at scope exit (and for overwritten places, consumed temporaries and
+  `drop(x)`), so `Rc::strong_count` and `Weak::upgrade` behave as in Rust.
+  `RefCell` borrow conflicts are reported as Rust's panics only while a
+  `borrow_mut()` place is being accessed; guards are not tracked across
+  statements (correct programs never hit the difference).
+- Other drops are not observable in v0 (no `Drop` impls); memory is
+  reclaimed by reference counting.
 - `HashMap`/`HashSet` iterate in **insertion order** (removal keeps the order
   of the rest). Rust leaves this order unspecified; programs must not depend on
   it to stay inside the contract. Differential tests never print unsorted

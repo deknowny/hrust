@@ -447,6 +447,19 @@ ordering fn is_gt(self) -> bool
 ordering fn is_ge(self) -> bool
 ordering fn is_eq(self) -> bool
 ordering fn is_ne(self) -> bool
+rc fn clone(&self) -> Rc<T>
+weak fn upgrade(&self) -> Option<Rc<T>>
+weak fn clone(&self) -> Weak<T>
+weak fn strong_count(&self) -> usize
+refcell fn borrow(&self) -> &T
+refcell fn borrow_mut(&self) -> &mut T
+refcell fn replace(&self, x: T) -> T
+refcell fn into_inner(self) -> T
+refcell fn swap(&self, o: &RefCell<T>)
+cell fn get(&self) -> T
+cell fn set(&self, x: T)
+cell fn replace(&self, x: T) -> T
+cell fn into_inner(self) -> T
 fmt fn write_str(&mut self, s: &str) -> Result<(), FmtError>
 fmt fn alternate(&self) -> bool
 "#;
@@ -467,4 +480,14 @@ VecDeque fn new() -> VecDeque<T>
 VecDeque fn with_capacity(n: usize) -> VecDeque<T>
 char fn from_u32(u: u32) -> Option<char>
 char fn from_digit(d: u32, r: u32) -> Option<char>
+Rc fn new(x: T) -> Rc<T>
+Rc fn clone(x: &Rc<T>) -> Rc<T>
+Rc fn strong_count(x: &Rc<T>) -> usize
+Rc fn weak_count(x: &Rc<T>) -> usize
+Rc fn downgrade(x: &Rc<T>) -> Weak<T>
+Rc fn ptr_eq(a: &Rc<T>, b: &Rc<T>) -> bool
+Rc fn try_unwrap(x: Rc<T>) -> Result<T, Rc<T>>
+Weak fn new() -> Weak<T>
+RefCell fn new(x: T) -> RefCell<T>
+Cell fn new(x: T) -> Cell<T>
 "#;

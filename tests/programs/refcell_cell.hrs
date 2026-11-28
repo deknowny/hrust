@@ -1,0 +1,77 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Debug)]
+struct Counter {
+    hits: Cell<u32>,
+    log: RefCell<Vec<String>>,
+}
+
+impl Counter {
+    fn hit(&self, what: &str) {
+        self.hits.set(self.hits.get() + 1);
+        self.log.borrow_mut().push(what.to_uppercase());
+    }
+}
+
+struct Bank {
+    accounts: RefCell<HashMap<String, i64>>,
+}
+
+impl Bank {
+    fn deposit(&self, who: &str, amount: i64) {
+        let mut acc = self.accounts.borrow_mut();
+        *acc.entry(who.to_string()).or_insert(0) += amount;
+    }
+    fn balance(&self, who: &str) -> i64 {
+        *self.accounts.borrow().get(who).unwrap_or(&0)
+    }
+}
+
+fn main() {
+    let c = Counter { hits: Cell::new(0), log: RefCell::new(vec![]) };
+    c.hit("a");
+    c.hit("b");
+    println!("{} {:?}", c.hits.get(), c.log.borrow());
+    println!("{:?}", c);
+
+    let shared = Rc::new(RefCell::new(vec![1, 2, 3]));
+    let a = Rc::clone(&shared);
+    let b = Rc::clone(&shared);
+    a.borrow_mut().push(4);
+    b.borrow_mut().push(5);
+    println!("{:?} len {}", shared.borrow(), shared.borrow().len());
+    {
+        let mut v = shared.borrow_mut();
+        v[0] = 100;
+        v.retain(|x| *x != 2);
+    }
+    println!("{:?}", a.borrow());
+    let total: i32 = b.borrow().iter().sum();
+    println!("total {} refs {}", total, Rc::strong_count(&shared));
+
+    let bank = Bank { accounts: RefCell::new(HashMap::new()) };
+    bank.deposit("ann", 10);
+    bank.deposit("bob", 5);
+    bank.deposit("ann", 7);
+    println!("{} {} {}", bank.balance("ann"), bank.balance("bob"), bank.balance("cy"));
+
+    let cell = Cell::new(5);
+    let old = cell.replace(6);
+    println!("{} {}", old, cell.get());
+    let r = RefCell::new(String::from("x"));
+    r.borrow_mut().push('y');
+    let prev = r.replace(String::from("new"));
+    println!("{} {}", prev, r.borrow());
+    let copy = r.clone();
+    copy.borrow_mut().push('!');
+    println!("{} {}", r.borrow(), copy.borrow());
+    println!("{}", r.into_inner());
+
+    let counters: Vec<Rc<Cell<i32>>> = (0..3).map(Rc::new).map(|r| Rc::new(Cell::new(*r))).collect();
+    for c in &counters {
+        c.set(c.get() * 10);
+    }
+    println!("{:?}", counters.iter().map(|c| c.get()).collect::<Vec<_>>());
+}

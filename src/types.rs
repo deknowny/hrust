@@ -122,6 +122,10 @@ pub enum Con {
     ParseFloatError,
     Formatter,
     FmtError,
+    Rc,
+    Weak,
+    RefCell,
+    Cell,
 }
 
 impl Con {
@@ -146,6 +150,10 @@ impl Con {
             Con::ParseFloatError => "ParseFloatError",
             Con::Formatter => "Formatter",
             Con::FmtError => "fmt::Error",
+            Con::Rc => "Rc",
+            Con::Weak => "Weak",
+            Con::RefCell => "RefCell",
+            Con::Cell => "Cell",
         }
     }
 }

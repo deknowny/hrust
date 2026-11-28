@@ -83,6 +83,10 @@ pub enum Op {
     Field(Reg, Reg, u32),
     Proj(Reg, Reg, u32),
     ProjDeref(Reg, Reg),
+    /// follow `&mut` references only (`&e`): an `Rc` stays an `Rc`
+    Unref(Reg, Reg),
+    /// release ownership held by a register (scope end): Rc counts, drops
+    Drop(Reg),
     Tag(Reg, Reg),
     IsTag(Reg, Reg, u32),
     Index(Reg, Reg, Reg),
@@ -152,7 +156,8 @@ impl Op {
         let m = |xs: &[u32]| xs.iter().map(|x| x + 1).max().unwrap_or(0);
         match *self {
             Fuel(_) | Jmp(_) | Unreachable => 0,
-            Const(d, _) | Int(d, _) | Unit(d) | Variant(d, _) | FuncRef(d, _) => m(&[d]),
+            Const(d, _) | Int(d, _) | Unit(d) | Variant(d, _) | FuncRef(d, _) | Drop(d) => m(&[d]),
+            Unref(a, b) => m(&[a, b]),
             Move(a, b)
             | Take(a, b)
             | Load(a, b)

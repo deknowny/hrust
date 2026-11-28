@@ -99,6 +99,43 @@ fn charge_mem(bytes: u64) -> VResult<()> {
     }
     Ok(())
 }
+/// `Rc` handle behind an argument (following `&mut` references, not unwrapping the Rc).
+fn rc_handle(vm: &Vm, a: Args, i: usize) -> VResult<Rc<HCell>> {
+    match vm.unref(&vm.raw(a, i))? {
+        Value::Rc(h) => Ok(h),
+        v => Err(type_err("Rc", &v)),
+    }
+}
+
+/// `RefCell` / `Cell` handle behind an argument (through `&mut` and `Rc`).
+fn cell_handle(vm: &Vm, a: Args, i: usize) -> VResult<Rc<HCell>> {
+    match vm.arg(a, i)? {
+        Value::Cell(h) => Ok(h),
+        v => Err(type_err("RefCell", &v)),
+    }
+}
+
+/// `Clone::clone`: cells are copied (a new cell), `Rc`s are shared (strong + 1).
+pub fn deep_clone(v: &Value) -> Value {
+    match v {
+        Value::Cell(c) => Value::Cell(HCell::new(deep_clone(&c.v.borrow()))),
+        Value::Rc(h) => {
+            h.strong.set(h.strong.get() + 1);
+            Value::Rc(h.clone())
+        }
+        Value::Weak(Some(h)) => {
+            h.weak.set(h.weak.get() + 1);
+            v.clone()
+        }
+        Value::Tuple(h) if h.v.iter().any(crate::vm::holds_owner) => Value::tuple(h.v.iter().map(deep_clone).collect()),
+        Value::Vec(h) if h.v.iter().any(crate::vm::holds_owner) => Value::vec(h.v.iter().map(deep_clone).collect()),
+        Value::Enum(t, h) if h.v.iter().any(crate::vm::holds_owner) => {
+            Value::Enum(*t, Rc::new(HVec::new(h.v.iter().map(deep_clone).collect())))
+        }
+        _ => v.clone(),
+    }
+}
+
 fn n(f: NativeFn) -> Option<NativeFn> {
     Some(f)
 }
@@ -721,7 +758,89 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         | "slice.as_slice"
         | "string.as_mut_str" => n(|vm, a, _| vm.arg(a, 0)),
         "iter.by_ref" => n(|vm, a, _| vm.iter_of(a, 0)),
-        "drop" => n(|_, _, _| Ok(Value::Unit)),
+        "drop" => n(|vm, a, _| {
+            let v = vm.unref(&vm.raw(a, 0))?;
+            vm.release(v);
+            Ok(Value::Unit)
+        }),
+        // ---------------------------------------------------------- Rc / Weak / RefCell / Cell
+        "Rc::new" => n(|vm, a, _| Ok(Value::Rc(HCell::new(vm.unref(&vm.raw(a, 0))?)))),
+        "rc.clone" | "Rc::clone" => n(|vm, a, _| {
+            let h = rc_handle(vm, a, 0)?;
+            h.strong.set(h.strong.get() + 1);
+            Ok(Value::Rc(h))
+        }),
+        "Rc::strong_count" => n(|vm, a, _| Ok(Value::Int(rc_handle(vm, a, 0)?.strong.get() as i64))),
+        "Rc::weak_count" => n(|vm, a, _| Ok(Value::Int(rc_handle(vm, a, 0)?.weak.get() as i64))),
+        "Rc::downgrade" => n(|vm, a, _| {
+            let h = rc_handle(vm, a, 0)?;
+            h.weak.set(h.weak.get() + 1);
+            Ok(Value::Weak(Some(h)))
+        }),
+        "Rc::ptr_eq" => n(|vm, a, _| Ok(Value::Bool(Rc::ptr_eq(&rc_handle(vm, a, 0)?, &rc_handle(vm, a, 1)?)))),
+        "Rc::try_unwrap" => n(|vm, a, _| {
+            let h = rc_handle(vm, a, 0)?;
+            if h.strong.get() == 1 {
+                h.strong.set(0);
+                let inner = std::mem::take(&mut *h.v.borrow_mut());
+                Ok(Value::ok(inner))
+            } else {
+                Ok(Value::err(Value::Rc(h)))
+            }
+        }),
+        "Weak::new" => n(|_, _, _| Ok(Value::Weak(None))),
+        "weak.upgrade" => n(|vm, a, _| match vm.unref(&vm.raw(a, 0))? {
+            Value::Weak(Some(h)) if h.strong.get() > 0 => {
+                h.strong.set(h.strong.get() + 1);
+                Ok(Value::some(Value::Rc(h)))
+            }
+            Value::Weak(_) => Ok(Value::none()),
+            v => Err(type_err("Weak", &v)),
+        }),
+        "weak.clone" => n(|vm, a, _| match vm.unref(&vm.raw(a, 0))? {
+            Value::Weak(Some(h)) => {
+                h.weak.set(h.weak.get() + 1);
+                Ok(Value::Weak(Some(h)))
+            }
+            v => Ok(v),
+        }),
+        "weak.strong_count" => n(|vm, a, _| match vm.unref(&vm.raw(a, 0))? {
+            Value::Weak(Some(h)) => Ok(Value::Int(h.strong.get() as i64)),
+            _ => Ok(Value::Int(0)),
+        }),
+        "RefCell::new" | "Cell::new" => n(|vm, a, _| Ok(Value::Cell(HCell::new(vm.unref(&vm.raw(a, 0))?)))),
+        "refcell.borrow" | "cell.get" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let v = c.v.try_borrow().map_err(|_| Trap::panic("already mutably borrowed: BorrowError"))?.clone();
+            Ok(v)
+        }),
+        "refcell.borrow_mut" => n(|vm, a, _| Ok(Value::Ref(Rc::new(Place::of_cell(cell_handle(vm, a, 0)?))))),
+        "refcell.replace" | "cell.replace" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let x = vm.unref(&vm.raw(a, 1))?;
+            let old = std::mem::replace(&mut *c.v.try_borrow_mut().map_err(|_| Trap::panic("already borrowed: BorrowMutError"))?, x);
+            Ok(old)
+        }),
+        "cell.set" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let x = vm.unref(&vm.raw(a, 1))?;
+            let old = std::mem::replace(&mut *c.v.try_borrow_mut().map_err(|_| Trap::panic("already borrowed: BorrowMutError"))?, x);
+            vm.release(old);
+            Ok(Value::Unit)
+        }),
+        "refcell.into_inner" | "cell.into_inner" => n(|vm, a, _| {
+            let c = cell_handle(vm, a, 0)?;
+            let v = c.v.borrow().clone();
+            Ok(v)
+        }),
+        "refcell.swap" => n(|vm, a, _| {
+            let x = cell_handle(vm, a, 0)?;
+            let y = cell_handle(vm, a, 1)?;
+            if !Rc::ptr_eq(&x, &y) {
+                std::mem::swap(&mut *x.v.borrow_mut(), &mut *y.v.borrow_mut());
+            }
+            Ok(Value::Unit)
+        }),
         "default" => n(|vm, _, x| {
             let t = vm.ty(x);
             vm.default_value(t)
@@ -839,7 +958,10 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "iter.from_fn" => n(|vm, a, _| Ok(iter_value(IterObj::FromFn(vm.arg(a, 0)?)))),
 
         // ---------------------------------------------------------- any
-        "any.clone" | "any.to_owned" => n(|vm, a, _| vm.arg(a, 0)),
+        "any.clone" | "any.to_owned" => n(|vm, a, _| {
+            let v = vm.arg(a, 0)?;
+            Ok(deep_clone(&v))
+        }),
         "any.to_string" => n(|vm, a, x| {
             let v = vm.arg(a, 0)?;
             let t = vm.ty(x);

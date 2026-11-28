@@ -340,6 +340,9 @@ impl<'p> Vm<'p> {
     fn flatten_place(&self, p: &Place) -> VResult<Place> {
         let mut place = p.clone();
         for _ in 0..64 {
+            if place.cell.is_some() {
+                return Ok(place);
+            }
             let mut cur = match self.stack.get(place.root) {
                 Some(v) => v,
                 None => return Err(Trap::panic("dangling reference")),
@@ -377,6 +380,9 @@ impl<'p> Vm<'p> {
     /// at the root or inside the path (then the slow, flattening path is used).
     #[inline]
     fn walk(&self, p: &Place) -> Option<&Value> {
+        if p.cell.is_some() {
+            return None;
+        }
         let mut cur = self.stack.get(p.root)?;
         for el in &p.path {
             if let Value::Ref(_) = cur {
@@ -389,6 +395,9 @@ impl<'p> Vm<'p> {
 
     #[inline]
     fn is_flat(&self, p: &Place) -> bool {
+        if p.cell.is_some() {
+            return false;
+        }
         let mut cur = match self.stack.get(p.root) {
             Some(v) => v,
             None => return false,
@@ -412,6 +421,14 @@ impl<'p> Vm<'p> {
             }
         }
         let place = self.flatten_place(p)?;
+        if let Some(c) = &place.cell {
+            let g = c.v.try_borrow().map_err(|_| Trap::panic("already mutably borrowed: BorrowError"))?;
+            let mut cur: &Value = &g;
+            for el in &place.path {
+                cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+            }
+            return Ok(cur.clone());
+        }
         let mut cur = &self.stack[place.root];
         for el in &place.path {
             cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
@@ -441,6 +458,14 @@ impl<'p> Vm<'p> {
             return f(cur);
         }
         let place = self.flatten_place(p)?;
+        if let Some(c) = &place.cell {
+            let mut g = c.v.try_borrow_mut().map_err(|_| Trap::panic("already borrowed: BorrowMutError"))?;
+            let mut cur: &mut Value = &mut g;
+            for el in &place.path {
+                cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+            }
+            return f(cur);
+        }
         let mut cur: &mut Value = &mut self.stack[place.root];
         for el in &place.path {
             cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
@@ -488,12 +513,91 @@ impl<'p> Vm<'p> {
         match v {
             Value::Ref(p) => {
                 let x = self.load_place(p)?;
-                if let Value::Ref(_) = x {
+                if let Value::Ref(_) | Value::Rc(_) = x {
+                    return self.deref(&x);
+                }
+                Ok(x)
+            }
+            Value::Rc(c) => {
+                let x = c.v.try_borrow().map_err(|_| Trap::panic("already mutably borrowed: BorrowError"))?.clone();
+                if let Value::Ref(_) | Value::Rc(_) = x {
                     return self.deref(&x);
                 }
                 Ok(x)
             }
             _ => Ok(v.clone()),
+        }
+    }
+
+    /// Follow `&mut` references only (an `Rc` stays an `Rc`).
+    pub fn unref(&self, v: &Value) -> VResult<Value> {
+        match v {
+            Value::Ref(p) => {
+                let x = self.load_place(p)?;
+                if let Value::Ref(_) = x {
+                    return self.unref(&x);
+                }
+                Ok(x)
+            }
+            _ => Ok(v.clone()),
+        }
+    }
+
+    /// Release ownership held by a value going out of scope: `Rc` strong
+    /// counts drop, and contents of the last owner are released recursively.
+    pub fn release(&mut self, v: Value) {
+        let mut work = vec![v];
+        let mut budget = 1_000_000usize;
+        while let Some(v) = work.pop() {
+            budget = match budget.checked_sub(1) {
+                Some(b) => b,
+                None => break,
+            };
+            match v {
+                Value::Rc(c) => {
+                    let n = c.strong.get();
+                    if n > 0 {
+                        c.strong.set(n - 1);
+                        if n == 1 {
+                            let inner = std::mem::take(&mut *c.v.borrow_mut());
+                            work.push(inner);
+                        }
+                    }
+                }
+                Value::Cell(c) => {
+                    if Rc::strong_count(&c) == 1 {
+                        let inner = std::mem::take(&mut *c.v.borrow_mut());
+                        work.push(inner);
+                    } else {
+                        work.push(c.v.borrow().clone());
+                    }
+                }
+                Value::Tuple(h) | Value::Vec(h) | Value::Enum(_, h) => {
+                    if h.v.iter().any(holds_owner) {
+                        work.extend(h.v.iter().cloned());
+                    }
+                }
+                Value::Map(m) => {
+                    for (k, x) in m.iter() {
+                        if holds_owner(k) || holds_owner(x) {
+                            work.push(k.clone());
+                            work.push(x.clone());
+                        }
+                    }
+                }
+                Value::BMap(m) => {
+                    for (k, x) in m.m.iter() {
+                        if holds_owner(k) || holds_owner(x) {
+                            work.push(k.clone());
+                            work.push(x.clone());
+                        }
+                    }
+                }
+                Value::Weak(Some(h)) => {
+                    h.weak.set(h.weak.get().saturating_sub(1));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -908,11 +1012,11 @@ impl<'p> Vm<'p> {
                     Op::Field(d, s, i) => {
                         let v = match &st[r!(s)] {
                             Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
-                            Value::Ref(_) => {
+                            Value::Ref(_) | Value::Rc(_) => {
                                 give!();
                                 let res = match &self.stack[r!(s)] {
                                     Value::Ref(p) => self.load_place_field(p, i),
-                                    _ => Ok(None),
+                                    v => self.deref(v).map(|x| x.fields().and_then(|f| f.get(i as usize).cloned())),
                                 };
                                 takeback!();
                                 tr!(res)
@@ -1071,10 +1175,22 @@ impl<'p> Vm<'p> {
                         Some(Value::Ref(Rc::new(np)))
                     }
                     Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
+                    Value::Rc(_) => {
+                        let d = self.deref(&self.stack[r!(s)])?;
+                        d.fields().and_then(|f| f.get(i as usize).cloned())
+                    }
                     _ => None,
                 };
                 let v = tr!(v.ok_or_else(|| Trap::internal("bad projection")));
                 self.stack[r!(d)] = v;
+            }
+            Op::Unref(d, s) => {
+                let v = tr!(self.unref(&self.stack[r!(s)]));
+                self.stack[r!(d)] = v;
+            }
+            Op::Drop(s) => {
+                let v = std::mem::take(&mut self.stack[r!(s)]);
+                self.release(v);
             }
             Op::ProjDeref(d, s) => {
                 let v = tr!(self.deref(&self.stack[r!(s)]));
@@ -1089,8 +1205,8 @@ impl<'p> Vm<'p> {
                 let idx = tr!(self.int_at(r!(i))) as u64 as usize;
                 let v = match &self.stack[r!(b)] {
                     Value::Vec(h) => index_vec(&h.v, idx),
-                    Value::Ref(p) => {
-                        let x = tr!(self.load_place(p));
+                    v @ (Value::Ref(_) | Value::Rc(_)) => {
+                        let x = tr!(self.deref(v));
                         match x {
                             Value::Vec(h) => index_vec(&h.v, idx),
                             v => Err(type_err("vec", &v)),
@@ -1144,7 +1260,7 @@ impl<'p> Vm<'p> {
             Op::RefLocal(d, s) => {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => Value::Ref(p.clone()),
-                    _ => Value::Ref(Rc::new(Place { root: r!(s), path: vec![] })),
+                    _ => Value::Ref(Rc::new(Place::stack(r!(s)))),
                 };
                 self.stack[r!(d)] = v;
             }
@@ -1242,6 +1358,17 @@ fn index_vec(v: &[Value], idx: usize) -> VResult<Value> {
     match v.get(idx) {
         Some(x) => Ok(x.clone()),
         None => Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", v.len(), idx))),
+    }
+}
+
+/// Does a value (shallowly) contain something whose drop is observable?
+pub fn holds_owner(v: &Value) -> bool {
+    match v {
+        Value::Rc(_) | Value::Cell(_) | Value::Weak(_) => true,
+        Value::Tuple(h) | Value::Vec(h) | Value::Enum(_, h) => h.v.iter().any(holds_owner),
+        Value::Map(m) => m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
+        Value::BMap(m) => m.m.iter().any(|(k, x)| holds_owner(k) || holds_owner(x)),
+        _ => false,
     }
 }
 
