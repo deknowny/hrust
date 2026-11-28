@@ -769,11 +769,11 @@ impl<'a> R<'a> {
 
     fn frame(&mut self) -> RResult<Frame> {
         let func = self.uv()? as u32;
-        let pc = self.us()?;
-        let base = self.us()?;
+        let pc = self.uv()? as u32;
+        let base = self.uv()? as u32;
         let ret = match self.uv()? {
             0 => NATIVE_RET,
-            r => (r - 1) as usize,
+            r => (r - 1) as u32,
         };
         let closure = if self.u8()? == 0 { None } else { Some(self.closure()?) };
         Ok(Frame { func, pc, base, ret, closure })
@@ -975,7 +975,7 @@ impl<'p> Vm<'p> {
             let mut frames = Vec::with_capacity(nf.min(1 << 16));
             for _ in 0..nf {
                 let f = r.frame()?;
-                if f.func as usize >= self.prog.funcs.len() || f.pc >= self.prog.funcs[f.func as usize].code.len() {
+                if f.func as usize >= self.prog.funcs.len() || f.pc as usize >= self.prog.funcs[f.func as usize].code.len() {
                     return Err("snapshot does not match the program".into());
                 }
                 frames.push(f);
@@ -987,7 +987,7 @@ impl<'p> Vm<'p> {
             }
             for f in &frames {
                 let regs = self.prog.funcs[f.func as usize].nregs as usize;
-                if f.base + regs > stack.len() || (f.ret != NATIVE_RET && f.ret >= stack.len()) {
+                if f.base as usize + regs > stack.len() || (f.ret != NATIVE_RET && f.ret as usize >= stack.len()) {
                     return Err("snapshot does not match the program".into());
                 }
             }

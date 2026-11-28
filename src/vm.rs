@@ -64,13 +64,13 @@ pub enum Sink {
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
     pub(crate) func: u32,
-    pub(crate) pc: usize,
-    pub(crate) base: usize,
-    pub(crate) ret: usize,
+    pub(crate) pc: u32,
+    pub(crate) base: u32,
+    pub(crate) ret: u32,
     pub(crate) closure: Option<Rc<Closure>>,
 }
 
-pub(crate) const NATIVE_RET: usize = usize::MAX;
+pub(crate) const NATIVE_RET: u32 = u32::MAX;
 
 pub struct Vm<'p> {
     pub prog: &'p Program,
@@ -791,7 +791,7 @@ impl<'p> Vm<'p> {
 
     // ------------------------------------------------------------------ calls
 
-    fn push_frame(&mut self, func: u32, base: usize, ret: usize, closure: Option<Rc<Closure>>) -> VResult<()> {
+    fn push_frame(&mut self, func: u32, base: usize, ret: u32, closure: Option<Rc<Closure>>) -> VResult<()> {
         if self.frames.len() >= MAX_FRAMES {
             return Err(Trap { kind: TrapKind::StackOverflow, pos: None });
         }
@@ -810,7 +810,9 @@ impl<'p> Vm<'p> {
                 self.stack[base + np + i] = v.clone();
             }
         }
-        self.frames.push(Frame { func, pc: 0, base, ret, closure });
+        // the frame keeps the closure only to write its captures back on return
+        let closure = closure.filter(|c| c.writeback);
+        self.frames.push(Frame { func, pc: 0, base: base as u32, ret, closure });
         Ok(())
     }
 
@@ -819,11 +821,14 @@ impl<'p> Vm<'p> {
         if self.native_depth >= MAX_NATIVE_DEPTH {
             return Err(Trap { kind: TrapKind::StackOverflow, pos: None });
         }
-        let f = self.deref(f)?;
-        let (func, closure) = match &f {
+        let (func, closure) = match f {
             Value::Func(id) => (*id, None),
             Value::Closure(c) => (c.func, Some(c.clone())),
-            v => return Err(type_err("function", v)),
+            _ => match self.deref(f)? {
+                Value::Func(id) => (id, None),
+                Value::Closure(c) => (c.func, Some(c)),
+                v => return Err(type_err("function", &v)),
+            },
         };
         let base = self.stack.len();
         for a in args {
@@ -908,7 +913,7 @@ impl<'p> Vm<'p> {
 
     fn blocked_pos(&self) -> Option<Pos> {
         let f = self.frames.last()?;
-        self.prog.funcs[f.func as usize].spans.get(f.pc).cloned()
+        self.prog.funcs[f.func as usize].spans.get(f.pc as usize).cloned()
     }
 
     fn swap_fiber(&mut self, id: u32) {
@@ -1057,7 +1062,7 @@ impl<'p> Vm<'p> {
         if t.pos.is_none() {
             if let Some(f) = self.frames.last() {
                 let func = &self.prog.funcs[f.func as usize];
-                let pc = f.pc.saturating_sub(1);
+                let pc = (f.pc as usize).saturating_sub(1);
                 if let Some(p) = func.spans.get(pc) {
                     t.pos = Some(*p);
                 }
@@ -1087,7 +1092,7 @@ impl<'p> Vm<'p> {
             let fi = self.frames.len() - 1;
             let (func_id, base, mut pc) = {
                 let f = &self.frames[fi];
-                (f.func, f.base, f.pc)
+                (f.func, f.base as usize, f.pc as usize)
             };
             let func = &prog.funcs[func_id as usize];
             let code = &func.code[..];
@@ -1102,11 +1107,11 @@ impl<'p> Vm<'p> {
                         Ok(v) => v,
                         Err(t) => {
                             if t.kind == TrapKind::Block || t.kind == TrapKind::Snapshot {
-                                self.frames[fi].pc = pc - 1;
+                                self.frames[fi].pc = (pc - 1) as u32;
                                 give!();
                                 return Err(t);
                             }
-                            self.frames[fi].pc = pc;
+                            self.frames[fi].pc = pc as u32;
                             give!();
                             return Err(self.locate(t));
                         }
@@ -1155,6 +1160,13 @@ impl<'p> Vm<'p> {
                         *slot = Value::$variant(v);
                     }
                 }};
+            }
+            macro_rules! jmp_if {
+                ($c:expr, $t:expr) => {
+                    if $c {
+                        pc = $t as usize;
+                    }
+                };
             }
             loop {
                 pc += 1;
@@ -1231,6 +1243,139 @@ impl<'p> Vm<'p> {
                             pc = target as usize;
                         }
                     }
+                    // ---- P1 specialized forms (see `specialize`)
+                    Op::AddS(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match x.checked_add(y) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Add, IntTy::I64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::SubS(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match x.checked_sub(y) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::I64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::MulS(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match x.checked_mul(y) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Mul, IntTy::I64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::AddU(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match (x as u64).checked_add(y as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Add, IntTy::U64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::SubU(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match (x as u64).checked_sub(y as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::U64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::MulU(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match (x as u64).checked_mul(y as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Mul, IntTy::U64, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::AddSK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match x.checked_add(k as i64) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Add, IntTy::I64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::SubSK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match x.checked_sub(k as i64) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::I64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::AddUK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match (x as u64).checked_add(k as i64 as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Add, IntTy::U64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::SubUK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match (x as u64).checked_sub(k as i64 as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::U64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::MulSK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match x.checked_mul(k as i64) {
+                            Some(v) => v,
+                            None => tr!(int_bin(IntOp::Mul, IntTy::I64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::MulUK(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match (x as u64).checked_mul(k as i64 as u64) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Mul, IntTy::U64, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::RemUK(d, a, k) => {
+                        let x = int!(r!(a));
+                        put!(r!(d), Int, ((x as u64) % (k as u64)) as i64);
+                    }
+                    Op::WAdd64(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        put!(r!(d), Int, x.wrapping_add(y));
+                    }
+                    Op::WSub64(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        put!(r!(d), Int, x.wrapping_sub(y));
+                    }
+                    Op::WMul64(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        put!(r!(d), Int, x.wrapping_mul(y));
+                    }
+                    Op::JmpEq(a, b, t) => jmp_if!(int!(r!(a)) == int!(r!(b)), t),
+                    Op::JmpNe(a, b, t) => jmp_if!(int!(r!(a)) != int!(r!(b)), t),
+                    Op::JmpLtS(a, b, t) => jmp_if!(int!(r!(a)) < int!(r!(b)), t),
+                    Op::JmpLeS(a, b, t) => jmp_if!(int!(r!(a)) <= int!(r!(b)), t),
+                    Op::JmpGtS(a, b, t) => jmp_if!(int!(r!(a)) > int!(r!(b)), t),
+                    Op::JmpGeS(a, b, t) => jmp_if!(int!(r!(a)) >= int!(r!(b)), t),
+                    Op::JmpLtU(a, b, t) => jmp_if!((int!(r!(a)) as u64) < (int!(r!(b)) as u64), t),
+                    Op::JmpLeU(a, b, t) => jmp_if!((int!(r!(a)) as u64) <= (int!(r!(b)) as u64), t),
+                    Op::JmpGtU(a, b, t) => jmp_if!((int!(r!(a)) as u64) > (int!(r!(b)) as u64), t),
+                    Op::JmpGeU(a, b, t) => jmp_if!((int!(r!(a)) as u64) >= (int!(r!(b)) as u64), t),
+                    Op::JmpEqK(a, k, t) => jmp_if!(int!(r!(a)) == k as i64, t),
+                    Op::JmpNeK(a, k, t) => jmp_if!(int!(r!(a)) != k as i64, t),
+                    Op::JmpLtSK(a, k, t) => jmp_if!(int!(r!(a)) < k as i64, t),
+                    Op::JmpLeSK(a, k, t) => jmp_if!(int!(r!(a)) <= k as i64, t),
+                    Op::JmpGtSK(a, k, t) => jmp_if!(int!(r!(a)) > k as i64, t),
+                    Op::JmpGeSK(a, k, t) => jmp_if!(int!(r!(a)) >= k as i64, t),
+                    Op::JmpLtUK(a, k, t) => jmp_if!((int!(r!(a)) as u64) < (k as i64 as u64), t),
+                    Op::JmpLeUK(a, k, t) => jmp_if!((int!(r!(a)) as u64) <= (k as i64 as u64), t),
+                    Op::JmpGtUK(a, k, t) => jmp_if!((int!(r!(a)) as u64) > (k as i64 as u64), t),
+                    Op::JmpGeUK(a, k, t) => jmp_if!((int!(r!(a)) as u64) >= (k as i64 as u64), t),
                     Op::FBin(o, t, d, a, b) => {
                         let x = float!(r!(a));
                         let y = float!(r!(b));
@@ -1270,7 +1415,7 @@ impl<'p> Vm<'p> {
                         }
                     }
                     Op::Call(f, a, _n, d) => {
-                        self.frames[fi].pc = pc;
+                        self.frames[fi].pc = pc as u32;
                         let callee = &prog.funcs[f as usize];
                         let nb = r!(a);
                         let need = nb + callee.nregs as usize;
@@ -1280,19 +1425,45 @@ impl<'p> Vm<'p> {
                         if st.len() < need {
                             st.resize(need, Value::Unit);
                         }
-                        self.frames.push(Frame { func: f, pc: 0, base: nb, ret: r!(d), closure: None });
+                        self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, closure: None });
                         continue 'outer;
                     }
                     Op::CallValue(fr, a, _n, d) => {
-                        self.frames[fi].pc = pc;
+                        self.frames[fi].pc = pc as u32;
+                        // fast path: a fn item or a closure in the register itself
+                        let (f, clo) = match &st[r!(fr)] {
+                            Value::Func(f) => (*f, None),
+                            Value::Closure(c) => (c.func, Some(c.clone())),
+                            _ => (u32::MAX, None),
+                        };
+                        if f != u32::MAX {
+                            let callee = &prog.funcs[f as usize];
+                            let nb = r!(a);
+                            let need = nb + callee.nregs as usize;
+                            if self.frames.len() >= MAX_FRAMES || need > MAX_SLOTS {
+                                tr!(Err(Trap { kind: TrapKind::StackOverflow, pos: None }));
+                            }
+                            if st.len() < need {
+                                st.resize(need, Value::Unit);
+                            }
+                            if let Some(c) = &clo {
+                                let np = nb + callee.nparams as usize;
+                                for (i, v) in c.env.borrow().iter().enumerate() {
+                                    st[np + i] = v.clone();
+                                }
+                            }
+                            let closure = clo.filter(|c| c.writeback);
+                            self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, closure });
+                            continue 'outer;
+                        }
                         let fv = match &st[r!(fr)] {
                             Value::Ref(_) => with_self!(self.deref(&self.stack[r!(fr)])),
                             v => v.clone(),
                         };
                         give!();
                         let res = match fv {
-                            Value::Func(f) => self.push_frame(f, r!(a), r!(d), None),
-                            Value::Closure(c) => self.push_frame(c.func, r!(a), r!(d), Some(c.clone())),
+                            Value::Func(f) => self.push_frame(f, r!(a), r!(d) as u32, None),
+                            Value::Closure(c) => self.push_frame(c.func, r!(a), r!(d) as u32, Some(c.clone())),
                             v => Err(type_err("function", &v)),
                         };
                         takeback!();
@@ -1300,7 +1471,7 @@ impl<'p> Vm<'p> {
                         continue 'outer;
                     }
                     Op::Native(id, a, n, d, aux) => {
-                        self.frames[fi].pc = pc;
+                        self.frames[fi].pc = pc as u32;
                         let f = prog.natives[id as usize].1;
                         let v = with_self!(f(self, Args { base: r!(a), n: n as usize }, aux));
                         st[r!(d)] = v;
@@ -1313,22 +1484,32 @@ impl<'p> Vm<'p> {
                                 let np = prog.funcs[fr.func as usize].nparams as usize;
                                 let mut env = c.env.borrow_mut();
                                 for (i, slot) in env.iter_mut().enumerate() {
-                                    *slot = std::mem::take(&mut st[fr.base + np + i]);
+                                    *slot = std::mem::take(&mut st[fr.base as usize + np + i]);
                                 }
                             }
                         }
                         if fr.ret == NATIVE_RET {
                             self.native_ret = v;
-                            st.truncate(fr.base);
+                            st.truncate(fr.base as usize);
                         } else {
                             // registers of the finished frame are dead: release heap values
-                            let fend = (fr.base + func.nregs as usize).min(st.len());
-                            for slot in &mut st[fr.base..fend] {
-                                if !matches!(slot, Value::Unit | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_)) {
-                                    *slot = Value::Unit;
+                            match &func.heap_regs {
+                                Some(regs) => {
+                                    for &r in regs {
+                                        st[fr.base as usize + r as usize] = Value::Unit;
+                                    }
+                                }
+                                None => {
+                                    let fend = (fr.base as usize + func.nregs as usize).min(st.len());
+                                    for slot in &mut st[fr.base as usize..fend] {
+                                        if !matches!(slot, Value::Unit | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_))
+                                        {
+                                            *slot = Value::Unit;
+                                        }
+                                    }
                                 }
                             }
-                            st[fr.ret] = v;
+                            st[fr.ret as usize] = v;
                         }
                         if self.frames.len() <= stop {
                             give!();
@@ -1373,7 +1554,7 @@ impl<'p> Vm<'p> {
                         with_self!(self.set_field(r!(b), i, v));
                     }
                     Op::IterNext(d, it, target) => {
-                        self.frames[fi].pc = pc;
+                        self.frames[fi].pc = pc as u32;
                         let itv = st[r!(it)].clone();
                         let next = with_self!(self.iter_next_value(&itv));
                         match next {
@@ -1382,7 +1563,7 @@ impl<'p> Vm<'p> {
                         }
                     }
                     _ => {
-                        self.frames[fi].pc = pc;
+                        self.frames[fi].pc = pc as u32;
                         with_self!(self.exec_cold(code[pc - 1], base));
                     }
                 }

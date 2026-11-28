@@ -248,7 +248,16 @@ impl<'a> Compiler<'a> {
 
     pub fn compile(mut self, file: &str) -> CResult<crate::bytecode::Program> {
         for f in &self.ck.fns {
-            self.funcs.push(Function { name: f.name.clone(), nparams: f.params.len() as u32, nregs: 0, code: vec![], spans: vec![] });
+            self.funcs.push(Function {
+                name: f.name.clone(),
+                nparams: f.params.len() as u32,
+                nregs: 0,
+                code: vec![],
+                spans: vec![],
+                heap_regs: None,
+                scalar_params: 0,
+                scalar_ret: false,
+            });
         }
         for i in 0..self.ck.fns.len() {
             let f = &self.ck.fns[i];
@@ -791,6 +800,15 @@ impl<'a> Compiler<'a> {
         let np = f.params.len() as u32;
         let new_subst: HashMap<ParamId, Ty> = f.generics.iter().cloned().zip(args).collect();
         let saved_subst = std::mem::replace(&mut self.subst, new_subst);
+        // scalar signature: lets `specialize::heap_regs` skip these registers at `Ret`
+        let scalar = |t: &Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(t, Ty::Tuple(v) if v.is_empty());
+        let mut scalar_params = 0u64;
+        for (i, t) in f.params.iter().enumerate().take(64) {
+            if scalar(&self.concrete(t)) {
+                scalar_params |= 1 << i;
+            }
+        }
+        let scalar_ret = scalar(&self.concrete(&f.ret));
         let saved = self.begin_fn(np, f.decl.pos);
         let mut pi = 0;
         if f.decl.self_param.is_some() {
@@ -825,6 +843,8 @@ impl<'a> Compiler<'a> {
         self.emit_drops_to(0, Some(dst));
         self.emit(Op::Ret(dst));
         self.end_fn(out, saved);
+        self.funcs[out as usize].scalar_params = scalar_params;
+        self.funcs[out as usize].scalar_ret = scalar_ret;
         self.subst = saved_subst;
         Ok(())
     }
@@ -1041,6 +1061,27 @@ impl<'a> Compiler<'a> {
             }
         }
         None
+    }
+
+    /// A local of type `&mut T` used where `&mut T` is expected: pass the
+    /// reference itself (reborrow) instead of a reference to its slot, so
+    /// field access in the callee does not go through two levels.
+    fn reborrow_local(&mut self, e: &Expr) -> Option<Reg> {
+        if !matches!(e.kind, ExprKind::Path(_)) || self.ck.t.coerce.contains_key(&e.id) {
+            return None;
+        }
+        let lid = match self.ck.t.res.get(&e.id) {
+            Some(Res::Local(lid)) => *lid,
+            _ => return None,
+        };
+        match self.ck.t.raw_locals.get(lid as usize) {
+            Some(Ty::Ref(true, inner)) if !matches!(**inner, Ty::Ref(..)) => {}
+            _ => return None,
+        }
+        match self.st.locals.get(&lid) {
+            Some(Slot::Reg(r)) => Some(*r),
+            _ => None,
+        }
     }
 
     fn place_ref(&mut self, e: &Expr) -> CResult<Reg> {
@@ -1730,7 +1771,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn new_func(&mut self, name: String, nparams: u32) -> u32 {
-        self.funcs.push(Function { name, nparams, nregs: 0, code: vec![], spans: vec![] });
+        self.funcs.push(Function {
+            name,
+            nparams,
+            nregs: 0,
+            code: vec![],
+            spans: vec![],
+            heap_regs: None,
+            scalar_params: 0,
+            scalar_ret: false,
+        });
         self.funcs.len() as u32 - 1
     }
 
@@ -1914,12 +1964,38 @@ impl<'a> Compiler<'a> {
             Some(r) => r.clone(),
             None => return Err(Diag::new("H900", "internal: unresolved method", e.pos)),
         };
+        // `x.wrapping_add(y)` on integers: one instruction on the operands' own registers
+        if let Res::Method { target: MethodTarget::Native(key, _), .. } = &res {
+            let wrap_op = match key.as_str() {
+                "int.wrapping_add" => Some(IntOp::Add),
+                "int.wrapping_sub" => Some(IntOp::Sub),
+                "int.wrapping_mul" => Some(IntOp::Mul),
+                _ => None,
+            };
+            if let (Some(o), Ty::Int(it), [arg]) = (wrap_op, self.ty(recv.id), args) {
+                // the receiver may stay in its local only if the argument cannot change it
+                let simple = matches!(arg.kind, ExprKind::Path(_) | ExprKind::Lit(_));
+                let a = if simple {
+                    self.expr_tmp(recv)?
+                } else {
+                    let t = self.alloc();
+                    self.expr(recv, t)?;
+                    t
+                };
+                let b = self.expr_tmp(arg)?;
+                self.emit_at(Op::IBinW(o, it, dst, a, b), name_pos);
+                return Ok(());
+            }
+        }
         let n = args.len() as u32 + 1;
         let base = self.alloc_n(n);
         match res {
             Res::Method { target, self_kind, recv_iter } => {
                 if self_kind == SelfKind::RefMut && !recv_iter {
-                    let r = self.place_ref(recv)?;
+                    let r = match self.reborrow_local(recv) {
+                        Some(r) => r,
+                        None => self.place_ref(recv)?,
+                    };
                     self.emit(Op::Move(base, r));
                 } else if self_kind == SelfKind::Value {
                     self.expr_move(recv, base)?;

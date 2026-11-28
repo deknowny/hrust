@@ -96,3 +96,24 @@ fn fs_without_permission_is_rejected_by_check() {
     let err = hrust::check_source(&src).err().expect("must be rejected");
     assert_eq!(err.code, "H013");
 }
+
+/// Overflow panics like a debug build (`rustc -O`, used by the differential
+/// tests, wraps instead), also on the specialized 64-bit opcodes.
+#[test]
+fn integer_overflow_panics_with_location() {
+    let out = run("overflow_u64.hrs", Limits::default());
+    assert_eq!(out.code, hrust::EXIT_PANIC);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "start\n");
+    assert!(
+        out.stderr.starts_with("thread 'main' panicked at tests/limits/overflow_u64.hrs:8:13:\nattempt to subtract with overflow\n"),
+        "{}",
+        out.stderr
+    );
+    let out = run("overflow_i64_mul.hrs", Limits::default());
+    assert_eq!(out.code, hrust::EXIT_PANIC);
+    assert!(
+        out.stderr.starts_with("thread 'main' panicked at tests/limits/overflow_i64_mul.hrs:7:13:\nattempt to multiply with overflow\n"),
+        "{}",
+        out.stderr
+    );
+}
