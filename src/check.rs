@@ -3744,6 +3744,18 @@ impl Checker {
                     self.unify(&Ty::Str, &rt, r.pos)?;
                     return Ok(Ty::string());
                 }
+                if let Ty::App(c @ (Con::Instant | Con::SystemTime), _) = lr {
+                    // `t + d`, `t - d` -> the same kind of time; `Instant - Instant` -> Duration
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let rt = self.check_expr(r, None)?;
+                        let rr = strip_top(&self.resolve(&rt));
+                        if op == BinOp::Sub && c == Con::Instant && matches!(rr, Ty::App(Con::Instant, _)) {
+                            return Ok(Ty::App(Con::Duration, vec![]));
+                        }
+                        self.unify(&Ty::App(Con::Duration, vec![]), &rt, r.pos)?;
+                        return Ok(Ty::App(c, vec![]));
+                    }
+                }
                 if let Ty::App(Con::Duration, _) = lr {
                     if matches!(op, BinOp::Add | BinOp::Sub) {
                         let rt = self.check_expr(r, Some(&lt))?;
@@ -6078,6 +6090,7 @@ impl Checker {
             Ty::Adt(_) | Ty::Inst(..) => self.derives_all(t, "Copy"),
             Ty::App(Con::Option, a) => self.is_copy_ty(&a[0]),
             Ty::App(Con::Ordering, _) => true,
+            Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
             Ty::Param(p) => self.bounds_imply(&self.params[*p as usize].bounds, "Copy"),
             _ => false,
         }

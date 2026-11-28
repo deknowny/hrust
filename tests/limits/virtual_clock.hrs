@@ -1,0 +1,13 @@
+use std::time::{Duration, Instant, SystemTime};
+
+fn main() {
+    let start = Instant::now();
+    let t0 = SystemTime::now();
+    println!("{}", humantime::format_rfc3339(t0));
+    std::thread::sleep(Duration::from_millis(1500));
+    let t1 = SystemTime::now();
+    println!("{}", humantime::format_rfc3339(t1));
+    println!("{:?} {:?}", start.elapsed(), t1.duration_since(t0).unwrap());
+    println!("{:?}", t0.elapsed().unwrap());
+    println!("{}", humantime::format_duration(Instant::now() - start));
+}

@@ -1,0 +1,48 @@
+// humantime subset on std time: RFC 3339 timestamps and durations.
+use std::time::{Duration, UNIX_EPOCH};
+
+fn main() {
+    let stamps = [(0u64, 0u32), (1518568087, 0), (1518568087, 123_000_000), (1518568087, 123_456_789), (951782400, 5),
+        (4102444799, 999_999_999), (68169600, 0), (16725225599, 0), (1700000000, 1_000)];
+    for (s, n) in stamps.iter() {
+        let t = UNIX_EPOCH + Duration::new(*s, *n);
+        println!(
+            "{} | {} | {} | {} | {}",
+            humantime::format_rfc3339(t),
+            humantime::format_rfc3339_seconds(t),
+            humantime::format_rfc3339_millis(t),
+            humantime::format_rfc3339_micros(t),
+            humantime::format_rfc3339_nanos(t)
+        );
+        let back = humantime::parse_rfc3339(&humantime::format_rfc3339(t).to_string()).unwrap();
+        println!("  round trip {}", back == t);
+    }
+    let inputs = ["2018-02-14T00:28:07Z", "2018-02-14T00:28:07.5Z", "2018-02-14 00:28:07", "2018-02-14T00:28:07+03:00",
+        "1970-01-01T00:00:00Z", "2018-13-14T00:28:07Z", "2020-02-30T00:00:00Z", "2020-02-29T23:59:59Z", "x",
+        "2018-02-14T00:28:07.123456789Z", "2018-02-14T00:28:07.1234567891Z", "2018-02-14T24:00:00Z", "2018-0a-14T00:28:07Z",
+        "1969-12-31T23:59:59Z", "2018-02-14t00:28:07z"];
+    for s in inputs.iter() {
+        match humantime::parse_rfc3339(s) {
+            Ok(t) => println!("ok {:?}", t.duration_since(UNIX_EPOCH).unwrap()),
+            Err(e) => println!("err {} | {:?}", e, e),
+        }
+        match humantime::parse_rfc3339_weak(s) {
+            Ok(t) => println!("weak ok {:?}", t.duration_since(UNIX_EPOCH).unwrap()),
+            Err(e) => println!("weak err {} | {:?}", e, e),
+        }
+    }
+    let durs = [Duration::new(0, 0), Duration::new(3725, 0), Duration::new(90061, 500_000_000), Duration::from_millis(1500),
+        Duration::from_nanos(1_002_003), Duration::new(31_557_600 * 2 + 2_630_016 + 86400, 0), Duration::from_secs(86400 * 2 + 1),
+        Duration::from_secs(31_557_600)];
+    for d in durs.iter() {
+        println!("{}", humantime::format_duration(*d));
+    }
+    let texts = ["1h 30m", "2days", "15min 2s", "100ms", "3 weeks", "1y", "1M", "", "   ", "abc", "5", "1h30m",
+        "2 hours 3 minutes", "1000000000000000000000s", "10 fortnights", "1d 2h 3m 4s 5ms 6us 7ns", "1sec", "7d", "2hrs"];
+    for s in texts.iter() {
+        match humantime::parse_duration(s) {
+            Ok(d) => println!("{:?} -> {:?} = {}", s, d, humantime::format_duration(d)),
+            Err(e) => println!("{:?} -> err {} | {:?}", s, e, e),
+        }
+    }
+}

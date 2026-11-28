@@ -436,6 +436,15 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   and nested classes, `(?x)`, `RegexSet`, `RegexBuilder`, byte regexes;
   `replace*` return `String` where the crate returns `Cow<str>`: code that
   prints the result or calls `.to_string()` on it works in both.
+- `humantime` (time formatting on std time): `format_rfc3339`,
+  `format_rfc3339_seconds/millis/micros/nanos` (UTC, `Display`),
+  `parse_rfc3339`, `parse_rfc3339_weak`, `TimestampError`; `format_duration`
+  (`1day 2h 3m 4s 5ms`), `parse_duration` (`1h 30m`, `2days`, `1.5s`, `100ms`),
+  `DurationError`. The clock is std's: `Instant`, `SystemTime` and
+  `Duration` (`t + d`, `t - d`, `Instant - Instant`, `duration_since`,
+  `elapsed`) run on the real clock with `--allow-time` and on the virtual
+  clock without it. In the VM a time or duration is a `u64` of nanoseconds:
+  `SystemTime` reaches year 2554 and `Duration` 584 years.
 
 ## 7. CLI
 

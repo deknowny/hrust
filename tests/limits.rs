@@ -129,3 +129,12 @@ fn i32_overflow_panics() {
         out.stderr
     );
 }
+
+#[test]
+fn time_without_permission_is_the_virtual_clock() {
+    let mut perms = hrust::perms::Permissions::default();
+    perms.parse_flag("--epoch=1518568087").unwrap();
+    let out = run("virtual_clock.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default() });
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2018-02-14T00:28:07Z\n2018-02-14T00:28:08.500000000Z\n1.5s 1.5s\n1.5s\n1s 500ms\n");
+}

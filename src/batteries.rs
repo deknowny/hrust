@@ -12,6 +12,7 @@ use crate::lexer::{Tok, Token};
 pub const BATTERIES: &[(&str, &str, &str)] = &[
     ("serde_json", "<batteries>/serde_json.hrs", include_str!("../batteries/serde_json.hrs")),
     ("regex", "<batteries>/regex.hrs", include_str!("../batteries/regex.hrs")),
+    ("humantime", "<batteries>/humantime.hrs", include_str!("../batteries/humantime.hrs")),
 ];
 
 /// Battery crates named in a token stream (`name ::`).

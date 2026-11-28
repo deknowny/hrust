@@ -1022,9 +1022,9 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(Value::Int(now.saturating_sub(t).max(0)))
         }),
         "instant.duration_since" => n(|vm, a, _| {
-            let t = int(&vm.arg(a, 0)?)?;
-            let e = int(&vm.arg(a, 1)?)?;
-            Ok(Value::Int(t.saturating_sub(e).max(0)))
+            let t = int(&vm.arg(a, 0)?)? as u64;
+            let e = int(&vm.arg(a, 1)?)? as u64;
+            Ok(Value::Int(t.saturating_sub(e) as i64))
         }),
         "SystemTime::now" => n(|vm, _, _| {
             if !vm.perms.time {
@@ -1034,15 +1034,20 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             Ok(Value::Int(d.as_nanos() as i64))
         }),
+        // times and durations are u64 nanoseconds (compare unsigned)
         "systemtime.duration_since" => n(|vm, a, _| {
-            let t = int(&vm.arg(a, 0)?)?;
-            let e = int(&vm.arg(a, 1)?)?;
-            Ok(if t >= e { Value::ok(Value::Int(t - e)) } else { Value::err(Value::Int(e - t)) })
+            let t = int(&vm.arg(a, 0)?)? as u64;
+            let e = int(&vm.arg(a, 1)?)? as u64;
+            Ok(if t >= e { Value::ok(Value::Int((t - e) as i64)) } else { Value::err(Value::Int((e - t) as i64)) })
         }),
         "systemtime.elapsed" => n(|vm, a, _| {
-            let t = int(&vm.arg(a, 0)?)?;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as i64;
-            Ok(Value::ok(Value::Int((now - t).max(0))))
+            let t = int(&vm.arg(a, 0)?)? as u64;
+            let now = if vm.perms.time {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+            } else {
+                vm.perms.epoch.saturating_mul(1_000_000_000).saturating_add(vm.clock)
+            };
+            Ok(if now >= t { Value::ok(Value::Int((now - t) as i64)) } else { Value::err(Value::Int((t - now) as i64)) })
         }),
         "stdin.read_line" => n(|vm, a, _| {
             let r = vm.raw(a, 1);

@@ -234,6 +234,7 @@ impl<'a> Builder<'a> {
             Ty::Array(e, _) => self.is_copy(e),
             Ty::App(Con::Option, a) => self.is_copy(&a[0]),
             Ty::App(Con::Ordering, _) => true,
+            Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
             Ty::Adt(a) => self.ck.adts[*a as usize].derives.contains("Copy"),
             Ty::Inst(a, args) => self.ck.adts[*a as usize].derives.contains("Copy") && args.iter().all(|x| self.is_copy(x)),
             Ty::Param(p) => self.ck.params[*p as usize].bounds.iter().any(|b| matches!(b, TraitRef::Std(n) if n == "Copy")),
