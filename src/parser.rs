@@ -271,7 +271,7 @@ impl Parser {
                 "impl" => self.impl_decl(),
                 "const" => Ok(Item::Const(self.const_decl()?)),
                 "use" => self.use_decl(),
-                "trait" => Err(Diag::new("H010", "user traits are not supported in v0", pos)),
+                "trait" => self.trait_decl(),
                 "mod" => Err(Diag::new("H010", "modules are not supported in v0", pos)),
                 "static" => Err(Diag::new("H010", "`static` items are not supported in v0 (use `const`)", pos)),
                 "type" => Err(Diag::new("H010", "type aliases are not supported in v0", pos)),
@@ -375,9 +375,96 @@ impl Parser {
         }
     }
 
-    fn no_generics(&mut self) -> PResult<()> {
-        if self.is_punct("<") {
-            return Err(Diag::new("H010", "generic parameters are not supported in v0", self.pos()));
+    /// `<'a, T: Bound + 'a, U>`; lifetimes are accepted and dropped.
+    fn generic_params(&mut self) -> PResult<Vec<GenericParam>> {
+        let mut out = Vec::new();
+        if !self.eat_punct("<") {
+            return Ok(out);
+        }
+        while !self.is_punct(">") {
+            if let Tok::Lifetime(_) = self.peek() {
+                self.bump();
+                if self.eat_punct(":") {
+                    while let Tok::Lifetime(_) = self.peek() {
+                        self.bump();
+                        if !self.eat_punct("+") {
+                            break;
+                        }
+                    }
+                }
+            } else if self.is_kw("const") {
+                return Err(Diag::new("H010", "const generics are not supported in v0", self.pos()));
+            } else {
+                let (name, pos) = self.ident()?;
+                let bounds = if self.eat_punct(":") { self.bound_list()? } else { vec![] };
+                if self.is_punct("=") {
+                    return Err(Diag::new("H010", "default type parameters are not supported in v0", self.pos()));
+                }
+                out.push(GenericParam { name, bounds, pos });
+            }
+            if !self.eat_punct(",") {
+                break;
+            }
+        }
+        self.expect_gt()?;
+        Ok(out)
+    }
+
+    /// `Trait + Trait<X> + Fn(A) -> B + 'a + ?Sized`; lifetimes and `?Sized` are dropped.
+    fn bound_list(&mut self) -> PResult<Vec<TypeExpr>> {
+        let mut out = Vec::new();
+        loop {
+            if let Tok::Lifetime(_) = self.peek() {
+                self.bump();
+            } else if self.eat_punct("?") {
+                self.path(false)?;
+            } else if self.is_punct("(") {
+                self.bump();
+                out.extend(self.bound_list()?);
+                self.expect_punct(")")?;
+            } else {
+                out.push(self.ty_path_or_fn()?);
+            }
+            if !self.eat_punct("+") {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `where T: A + B, 'a: 'b` — bounds are added to the generic parameters.
+    fn where_clause(&mut self, generics: &mut [GenericParam], self_bounds: Option<&mut Vec<TypeExpr>>) -> PResult<()> {
+        if !self.eat_kw("where") {
+            return Ok(());
+        }
+        let mut self_bounds = self_bounds;
+        while !self.is_punct("{") && !self.is_punct(";") && !self.at_eof() {
+            if let Tok::Lifetime(_) = self.peek() {
+                self.bump();
+                self.expect_punct(":")?;
+                self.bound_list()?;
+            } else {
+                let pos = self.pos();
+                let t = self.ty()?;
+                self.expect_punct(":")?;
+                let b = self.bound_list()?;
+                let name = match &t {
+                    TypeExpr::Path(p) if p.segs.len() == 1 && p.segs[0].generics.is_empty() => p.segs[0].name.clone(),
+                    _ => String::new(),
+                };
+                if let Some(g) = generics.iter_mut().find(|g| g.name == name) {
+                    g.bounds.extend(b);
+                } else if let (true, Some(sb)) = (name == "Self", self_bounds.as_mut()) {
+                    sb.extend(b);
+                } else if name == "Self" {
+                    // `where Self: Sized` on trait methods
+                } else {
+                    return Err(Diag::new("H010", "`where` bounds on types other than generic parameters are not supported in v0", pos));
+                }
+            }
+            if !self.eat_punct(",") {
+                break;
+            }
         }
         Ok(())
     }
@@ -385,18 +472,21 @@ impl Parser {
     fn struct_decl(&mut self, derives: Vec<String>) -> PResult<Item> {
         self.expect_kw("struct")?;
         let (name, pos) = self.ident()?;
-        self.no_generics()?;
+        let mut generics = self.generic_params()?;
+        self.where_clause(&mut generics, None)?;
         let fields = self.fields()?;
         if !matches!(fields, Fields::Named(_)) {
+            self.where_clause(&mut generics, None)?;
             self.expect_punct(";")?;
         }
-        Ok(Item::Struct(StructDecl { name, pos, fields, derives }))
+        Ok(Item::Struct(StructDecl { name, pos, fields, derives, generics }))
     }
 
     fn enum_decl(&mut self, derives: Vec<String>) -> PResult<Item> {
         self.expect_kw("enum")?;
         let (name, pos) = self.ident()?;
-        self.no_generics()?;
+        let mut generics = self.generic_params()?;
+        self.where_clause(&mut generics, None)?;
         self.expect_punct("{")?;
         let mut variants = Vec::new();
         while !self.is_punct("}") {
@@ -410,12 +500,49 @@ impl Parser {
             }
         }
         self.expect_punct("}")?;
-        Ok(Item::Enum(EnumDecl { name, pos, variants, derives }))
+        Ok(Item::Enum(EnumDecl { name, pos, variants, derives, generics }))
+    }
+
+    fn trait_decl(&mut self) -> PResult<Item> {
+        self.expect_kw("trait")?;
+        let (name, pos) = self.ident()?;
+        let mut generics = self.generic_params()?;
+        let mut supertraits = if self.eat_punct(":") { self.bound_list()? } else { vec![] };
+        self.where_clause(&mut generics, Some(&mut supertraits))?;
+        self.expect_punct("{")?;
+        let mut methods = Vec::new();
+        let mut assoc_types = Vec::new();
+        while !self.is_punct("}") {
+            self.attrs()?;
+            if self.is_kw("fn") {
+                methods.push(self.fn_decl_opt(true, true)?);
+            } else if self.is_kw("type") {
+                self.bump();
+                let (n, p) = self.ident()?;
+                if self.eat_punct(":") {
+                    self.bound_list()?;
+                }
+                if self.is_punct("=") {
+                    return Err(Diag::new("H010", "default associated types are not supported", self.pos()));
+                }
+                self.expect_punct(";")?;
+                assoc_types.push((n, p));
+            } else if self.is_kw("const") {
+                return Err(Diag::new("H010", "associated constants in traits are not supported in v0", self.pos()));
+            } else {
+                return self.err(format!("expected `fn` or `type` in trait, found {}", self.describe()));
+            }
+        }
+        self.expect_punct("}")?;
+        Ok(Item::Trait(TraitDecl { name, pos, generics, supertraits, methods, assoc_types }))
     }
 
     fn impl_decl(&mut self) -> PResult<Item> {
         let pos = self.expect_kw("impl")?;
-        self.no_generics()?;
+        let mut generics = self.generic_params()?;
+        if self.is_punct("!") {
+            return Err(Diag::new("H010", "negative impls are not supported", self.pos()));
+        }
         let first = self.ty()?;
         let (ty, trait_) = if self.eat_kw("for") {
             let t = self.ty()?;
@@ -427,9 +554,11 @@ impl Parser {
         } else {
             (first, None)
         };
+        self.where_clause(&mut generics, None)?;
         self.expect_punct("{")?;
         let mut fns = Vec::new();
         let mut consts = Vec::new();
+        let mut assoc_types = Vec::new();
         while !self.is_punct("}") {
             self.attrs()?;
             self.eat_kw("pub");
@@ -441,45 +570,29 @@ impl Parser {
             } else if self.is_kw("fn") {
                 fns.push(self.fn_decl(true)?);
             } else if self.is_kw("type") {
-                return Err(Diag::new("H010", "associated types are not supported in v0", self.pos()));
+                self.bump();
+                let (n, p) = self.ident()?;
+                self.expect_punct("=")?;
+                let t = self.ty()?;
+                self.expect_punct(";")?;
+                assoc_types.push((n, t, p));
             } else {
                 return self.err(format!("expected `fn` or `const` in impl, found {}", self.describe()));
             }
         }
         self.expect_punct("}")?;
-        Ok(Item::Impl(ImplDecl { pos, ty, trait_, fns, consts }))
+        Ok(Item::Impl(ImplDecl { pos, ty, trait_, fns, consts, generics, assoc_types }))
     }
 
     fn fn_decl(&mut self, in_impl: bool) -> PResult<FnDecl> {
+        Ok(self.fn_decl_opt(in_impl, false)?.0)
+    }
+
+    /// Function item; with `decl_ok`, `fn f(..);` without a body is accepted (trait methods).
+    fn fn_decl_opt(&mut self, in_impl: bool, decl_ok: bool) -> PResult<(FnDecl, bool)> {
         self.expect_kw("fn")?;
         let (name, pos) = self.ident()?;
-        let mut generics = Vec::new();
-        if self.eat_punct("<") {
-            while !self.is_punct(">") {
-                if let Tok::Lifetime(_) = self.peek() {
-                    self.bump();
-                    if self.eat_punct(":") {
-                        while let Tok::Lifetime(_) = self.peek() {
-                            self.bump();
-                            if !self.eat_punct("+") {
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    let (g, gp) = self.ident()?;
-                    let mut bound = None;
-                    if self.eat_punct(":") {
-                        bound = Some(self.bounds()?);
-                    }
-                    generics.push((g, bound, gp));
-                }
-                if !self.eat_punct(",") {
-                    break;
-                }
-            }
-            self.expect_gt()?;
-        }
+        let mut generics = self.generic_params()?;
         self.expect_punct("(")?;
         let mut self_param = None;
         let mut params = Vec::new();
@@ -525,48 +638,17 @@ impl Parser {
         }
         self.expect_punct(")")?;
         let ret = if self.eat_punct("->") { Some(self.ty()?) } else { None };
-        if self.eat_kw("where") {
-            while !self.is_punct("{") {
-                let (g, gp) = self.ident()?;
-                self.expect_punct(":")?;
-                let b = self.bounds()?;
-                if let Some(e) = generics.iter_mut().find(|x| x.0 == g) {
-                    e.1 = Some(b);
-                } else {
-                    return Err(Diag::new("H002", format!("unknown generic parameter `{}`", g), gp));
-                }
-                if !self.eat_punct(",") {
-                    break;
-                }
-            }
+        self.where_clause(&mut generics, None)?;
+        // `impl Trait` in argument position: an anonymous generic parameter
+        for p in params.iter_mut() {
+            desugar_impl_arg(&mut p.ty, &mut generics);
+        }
+        if decl_ok && self.eat_punct(";") {
+            let body = Block { stmts: vec![], tail: None, pos };
+            return Ok((FnDecl { name, pos, self_param, params, ret, body, generics }, false));
         }
         let body = self.block()?;
-        Ok(FnDecl { name, pos, self_param, params, ret, body, generics })
-    }
-
-    /// Trait bounds: we accept `Fn(..) -> ..` (+ lifetimes / Copy / Clone markers ignored).
-    fn bounds(&mut self) -> PResult<TypeExpr> {
-        let mut result: Option<TypeExpr> = None;
-        loop {
-            if let Tok::Lifetime(_) = self.peek() {
-                self.bump();
-            } else {
-                let pos = self.pos();
-                let t = self.ty_path_or_fn()?;
-                match &t {
-                    TypeExpr::Fn(..) => result = Some(t),
-                    TypeExpr::Path(p) if matches!(p.last(), "Copy" | "Clone" | "Send" | "Sync") => {}
-                    _ => return Err(Diag::new("H010", "only `Fn`/`FnMut`/`FnOnce` bounds are supported in v0", pos)),
-                }
-            }
-            if !self.eat_punct("+") {
-                break;
-            }
-        }
-        match result {
-            Some(t) => Ok(t),
-            None => Err(Diag::new("H010", "generic parameters without an `Fn` bound are not supported in v0", self.pos())),
-        }
+        Ok((FnDecl { name, pos, self_param, params, ret, body, generics }, true))
     }
 
     // ---------------------------------------------------------------- types
@@ -622,33 +704,20 @@ impl Parser {
             return Ok(TypeExpr::Infer(pos));
         }
         if self.is_kw("impl") || self.is_kw("dyn") {
+            let is_dyn = self.is_kw("dyn");
             self.bump();
-            let mut t = None;
-            loop {
-                if let Tok::Lifetime(_) = self.peek() {
-                    self.bump();
-                } else {
-                    let p = self.ty_path_or_fn()?;
-                    match &p {
-                        TypeExpr::Path(pp) if matches!(pp.last(), "Send" | "Sync" | "Copy" | "Clone") => {}
-                        _ => {
-                            if t.is_none() {
-                                t = Some(p)
-                            }
-                        }
-                    }
-                }
-                if !self.eat_punct("+") {
-                    break;
-                }
+            let bounds: Vec<TypeExpr> = self
+                .bound_list()?
+                .into_iter()
+                .filter(|b| !matches!(b, TypeExpr::Path(pp) if matches!(pp.last(), "Send" | "Sync" | "Unpin")))
+                .collect();
+            if let Some(TypeExpr::Fn(a, b, _)) = bounds.iter().find(|b| matches!(b, TypeExpr::Fn(..))).cloned() {
+                return Ok(TypeExpr::Fn(a, b, pos));
             }
-            return match t {
-                Some(TypeExpr::Fn(a, b, _)) => Ok(TypeExpr::Fn(a, b, pos)),
-                Some(TypeExpr::Path(p)) if matches!(p.last(), "Display" | "Debug" | "Error") => {
-                    Err(Diag::new("H010", "`impl/dyn Trait` other than `Fn` is not supported in v0", pos))
-                }
-                _ => Err(Diag::new("H010", "`impl/dyn Trait` other than `Fn` is not supported in v0", pos)),
-            };
+            if bounds.is_empty() {
+                return Err(Diag::new("H010", "`impl/dyn` needs a trait", pos));
+            }
+            return Ok(if is_dyn { TypeExpr::Dyn(bounds, pos) } else { TypeExpr::Impl(bounds, pos) });
         }
         if self.is_kw("fn") {
             self.bump();
@@ -697,6 +766,7 @@ impl Parser {
                 _ => return self.err(format!("expected identifier, found {}", self.describe())),
             };
             let mut generics = Vec::new();
+            let mut assoc = Vec::new();
             let has_generics = if expr_ctx {
                 self.is_punct("::") && self.is_punct_at(1, "<")
             } else {
@@ -710,6 +780,11 @@ impl Parser {
                 while !self.is_punct(">") && !self.is_punct(">>") && !self.is_punct(">=") && !self.is_punct(">>=") {
                     if let Tok::Lifetime(_) = self.peek() {
                         self.bump();
+                    } else if matches!(self.peek(), Tok::Ident(_)) && self.is_punct_at(1, "=") {
+                        let (an, _) = self.ident()?;
+                        self.bump();
+                        let t = self.ty()?;
+                        assoc.push((an, t));
                     } else {
                         generics.push(self.ty()?);
                     }
@@ -719,7 +794,7 @@ impl Parser {
                 }
                 self.expect_gt()?;
             }
-            segs.push(PathSeg { name, generics, pos: p });
+            segs.push(PathSeg { name, generics, assoc, pos: p });
             if self.is_punct("::") && matches!(self.peek_at(1), Tok::Ident(_)) {
                 self.bump();
                 continue;
@@ -1322,7 +1397,7 @@ impl Parser {
             let value = if self.eat_punct(":") {
                 self.expr_ns(false)?
             } else {
-                let p = Path { segs: vec![PathSeg { name: name.clone(), generics: vec![], pos: fpos }], pos: fpos };
+                let p = Path { segs: vec![PathSeg { name: name.clone(), generics: vec![], assoc: vec![], pos: fpos }], pos: fpos };
                 self.mk(fpos, ExprKind::Path(p))
             };
             fields.push((name, value, fpos));
@@ -1701,7 +1776,7 @@ impl Parser {
             return Err(Diag::new("H001", format!("invalid format argument `{}`", s), pos));
         }
         // implicit capture
-        let path = Path { segs: vec![PathSeg { name: s.to_string(), generics: vec![], pos }], pos };
+        let path = Path { segs: vec![PathSeg { name: s.to_string(), generics: vec![], assoc: vec![], pos }], pos };
         let e = self.mk(pos, ExprKind::Path(path));
         args.push(e);
         names.push(Some(s.to_string()));
@@ -1953,4 +2028,24 @@ fn tok_text(t: &Tok) -> String {
 
 fn tok_len(t: &Tok) -> u32 {
     tok_text(t).chars().count() as u32
+}
+
+/// Replace `impl Trait` in a parameter type with a fresh generic parameter.
+fn desugar_impl_arg(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
+    match t {
+        TypeExpr::Impl(bounds, pos) => {
+            let name = format!("impl#{}", generics.len());
+            let pos = *pos;
+            generics.push(GenericParam { name: name.clone(), bounds: std::mem::take(bounds), pos });
+            *t = TypeExpr::Path(Path { segs: vec![PathSeg { name, generics: vec![], assoc: vec![], pos }], pos });
+        }
+        TypeExpr::Ref(_, inner, _) | TypeExpr::Slice(inner, _) | TypeExpr::Array(inner, _, _) => desugar_impl_arg(inner, generics),
+        TypeExpr::Tuple(ts, _) => ts.iter_mut().for_each(|x| desugar_impl_arg(x, generics)),
+        TypeExpr::Path(p) => {
+            for s in p.segs.iter_mut() {
+                s.generics.iter_mut().for_each(|x| desugar_impl_arg(x, generics));
+            }
+        }
+        _ => {}
+    }
 }

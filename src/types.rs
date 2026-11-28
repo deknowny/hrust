@@ -173,6 +173,12 @@ pub enum Ty {
     App(Con, Vec<Ty>),
     Adt(u32),
     Fn(Vec<Ty>, Box<Ty>),
+    /// Generic type parameter (checker only: the compiler substitutes it).
+    Param(u32),
+    /// Instance of a generic user type (checker only: the compiler monomorphizes it to `Adt`).
+    Inst(u32, Vec<Ty>),
+    /// Trait object `dyn Trait` (checker only).
+    Dyn(u32),
 }
 
 impl Ty {
@@ -219,11 +225,13 @@ impl Ty {
 pub struct TyDisplay<'a> {
     pub ty: &'a Ty,
     pub adt_names: &'a dyn Fn(u32) -> String,
+    /// names of generic parameters (`'p'`) and traits (`'t'`)
+    pub other_names: &'a dyn Fn(char, u32) -> String,
 }
 
 impl fmt::Display for TyDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let sub = |t: &Ty| TyDisplay { ty: t, adt_names: self.adt_names }.to_string();
+        let sub = |t: &Ty| TyDisplay { ty: t, adt_names: self.adt_names, other_names: self.other_names }.to_string();
         match self.ty {
             Ty::Var(_) => write!(f, "_"),
             Ty::Int(i) => write!(f, "{}", i.name()),
@@ -267,6 +275,18 @@ impl fmt::Display for TyDisplay<'_> {
                 Ok(())
             }
             Ty::Adt(id) => write!(f, "{}", (self.adt_names)(*id)),
+            Ty::Param(id) => write!(f, "{}", (self.other_names)('p', *id)),
+            Ty::Dyn(id) => write!(f, "dyn {}", (self.other_names)('t', *id)),
+            Ty::Inst(id, args) => {
+                write!(f, "{}<", (self.adt_names)(*id))?;
+                for (i, t) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", sub(t))?;
+                }
+                write!(f, ">")
+            }
             Ty::Fn(ps, r) => {
                 write!(f, "fn(")?;
                 for (i, t) in ps.iter().enumerate() {

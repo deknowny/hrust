@@ -5,7 +5,7 @@
 //! that it never rejects a match that rustc accepts.
 
 use crate::ast::*;
-use crate::check::{AdtDef, Res, Tables, VariantRef};
+use crate::check::{variant_field_tys, AdtDef, Res, Tables, VariantRef};
 use crate::types::{Con, IntTy, Ty};
 
 #[derive(Clone, Debug)]
@@ -50,6 +50,9 @@ impl Ex<'_> {
             Ty::App(Con::Result, a) => Some(vec![vec![a[0].clone()], vec![a[1].clone()]]),
             Ty::App(Con::Ordering, _) => Some(vec![vec![], vec![], vec![]]),
             Ty::Adt(a) => Some(self.adts[*a as usize].variants.iter().map(|v| v.fields.iter().map(|f| f.1.clone()).collect()).collect()),
+            Ty::Inst(a, args) => {
+                Some((0..self.adts[*a as usize].variants.len()).map(|i| variant_field_tys(self.adts, *a, i as u32, args)).collect())
+            }
             _ => None,
         }
     }
@@ -163,10 +166,8 @@ impl Ex<'_> {
 
     fn lower_res(&self, r: &Res, ps: &[Pat], t: &Ty) -> SP {
         let fields: Vec<Ty> = match r {
-            Res::Variant(VariantRef::Adt(a, i)) => {
-                self.adts[*a as usize].variants[*i as usize].fields.iter().map(|f| f.1.clone()).collect()
-            }
-            Res::StructCtor(a) => self.adts[*a as usize].variants[0].fields.iter().map(|f| f.1.clone()).collect(),
+            Res::Variant(VariantRef::Adt(a, i)) => variant_field_tys(self.adts, *a, *i, inst_args(t)),
+            Res::StructCtor(a) => variant_field_tys(self.adts, *a, 0, inst_args(t)),
             Res::Variant(VariantRef::Builtin(_, i)) => match (t, i) {
                 (Ty::App(Con::Option, a), 1) => vec![a[0].clone()],
                 (Ty::App(Con::Result, a), k) => vec![a[*k as usize].clone()],
@@ -276,5 +277,12 @@ impl Ex<'_> {
 
     fn default_rows(rows: &[Vec<SP>]) -> Vec<Vec<SP>> {
         rows.iter().filter(|r| matches!(r[0], SP::Wild)).map(|r| r[1..].to_vec()).collect()
+    }
+}
+
+fn inst_args(t: &Ty) -> &[Ty] {
+    match t {
+        Ty::Inst(_, args) => args,
+        _ => &[],
     }
 }

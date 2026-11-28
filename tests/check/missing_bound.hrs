@@ -1,0 +1,7 @@
+// ERROR H006 3:19
+fn show<T>(x: T) -> String {
+    format!("{}", x)
+}
+fn main() {
+    show(1);
+}

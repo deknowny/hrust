@@ -1,0 +1,93 @@
+// User types implementing Iterator: next(), for loops, adapters and
+// consumers, generic iterator structs, impl Iterator in return position.
+struct Countdown {
+    n: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.n == 0 {
+            None
+        } else {
+            self.n -= 1;
+            Some(self.n + 1)
+        }
+    }
+}
+
+struct Fib {
+    a: u64,
+    b: u64,
+}
+
+impl Iterator for Fib {
+    type Item = u64;
+    fn next(&mut self) -> Option<u64> {
+        let r = self.a;
+        self.a = self.b;
+        self.b += r;
+        Some(r)
+    }
+}
+
+struct Cycle<T> {
+    items: Vec<T>,
+    i: usize,
+    left: usize,
+}
+
+impl<T: Clone> Iterator for Cycle<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        if self.left == 0 || self.items.is_empty() {
+            return None;
+        }
+        self.left -= 1;
+        let x = self.items[self.i % self.items.len()].clone();
+        self.i += 1;
+        Some(x)
+    }
+}
+
+fn evens(limit: u32) -> impl Iterator<Item = u32> {
+    (0..limit).filter(|x| x % 2 == 0)
+}
+
+fn countdown(n: u32) -> impl Iterator<Item = u32> {
+    Countdown { n }
+}
+
+fn main() {
+    let mut c = Countdown { n: 3 };
+    println!("{:?} {:?}", c.next(), c.next());
+    for x in (Countdown { n: 4 }) {
+        print!("{} ", x);
+    }
+    println!();
+    let v: Vec<u32> = Countdown { n: 5 }.map(|x| x * 10).collect();
+    println!("{:?}", v);
+    let s: u32 = Countdown { n: 10 }.filter(|x| x % 3 == 0).sum();
+    println!("{}", s);
+    let fibs: Vec<u64> = Fib { a: 0, b: 1 }.take(12).collect();
+    println!("{:?}", fibs);
+    let big = Fib { a: 0, b: 1 }.skip_while(|x| *x < 1000).next();
+    println!("{:?}", big);
+    let pairs: Vec<(usize, u32)> = Countdown { n: 3 }.enumerate().collect();
+    println!("{:?}", pairs);
+    let z: Vec<(u32, u64)> = Countdown { n: 4 }.zip(Fib { a: 5, b: 8 }).collect();
+    println!("{:?}", z);
+    let cy = Cycle { items: vec!["a", "b", "c"], i: 0, left: 7 };
+    let joined: Vec<&str> = cy.collect();
+    println!("{}", joined.join(""));
+    let total: i32 = Cycle { items: vec![1, 2], i: 0, left: 5 }.sum();
+    println!("{}", total);
+    println!("{:?}", evens(9).collect::<Vec<_>>());
+    println!("{:?}", countdown(3).map(|x| x + 100).collect::<Vec<_>>());
+    let mut it = Countdown { n: 2 };
+    while let Some(x) = it.next() {
+        println!("got {}", x);
+    }
+    println!("{}", Countdown { n: 6 }.count());
+    println!("{:?}", Countdown { n: 6 }.max());
+}

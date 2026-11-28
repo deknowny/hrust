@@ -1,0 +1,212 @@
+// Generic functions, structs, enums and impls with trait bounds; turbofish;
+// generic Display impls; monomorphized per instance.
+use std::collections::HashMap;
+use std::fmt::{self, Debug, Display};
+
+fn largest<T: PartialOrd + Copy>(items: &[T]) -> T {
+    let mut best = items[0];
+    for &x in items {
+        if x > best {
+            best = x;
+        }
+    }
+    best
+}
+
+fn show_all<T: Debug>(xs: &[T]) -> String {
+    let parts: Vec<String> = xs.iter().map(|x| format!("{:?}", x)).collect();
+    parts.join(" | ")
+}
+
+fn pick<T>(flag: bool, a: T, b: T) -> T {
+    if flag {
+        a
+    } else {
+        b
+    }
+}
+
+fn count_where<T, F>(xs: &[T], f: F) -> usize
+where
+    F: Fn(&T) -> bool,
+{
+    let mut n = 0;
+    for x in xs {
+        if f(x) {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn make_default<T: Default + Debug>() -> String {
+    let v: T = T::default();
+    format!("{:?}", v)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Stack<T> {
+    items: Vec<T>,
+}
+
+impl<T: Clone + Debug> Stack<T> {
+    fn new() -> Self {
+        Stack { items: Vec::new() }
+    }
+    fn push(&mut self, x: T) {
+        self.items.push(x);
+    }
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+    fn peek(&self) -> Option<&T> {
+        self.items.last()
+    }
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    fn map_all<U, F: Fn(&T) -> U>(&self, f: F) -> Stack<U> {
+        Stack { items: self.items.iter().map(f).collect() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A: Display, B: Display> Display for Pair<A, B> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "<{}, {}>", self.first, self.second)
+    }
+}
+
+impl<A: Copy, B: Copy> Pair<A, B> {
+    fn swap(&self) -> Pair<B, A> {
+        Pair { first: self.second, second: self.first }
+    }
+}
+
+#[derive(Debug)]
+enum Tree<T> {
+    Leaf,
+    Node(Box<Tree<T>>, T, Box<Tree<T>>),
+}
+
+impl<T: PartialOrd + Copy + Debug> Tree<T> {
+    fn insert(self, v: T) -> Tree<T> {
+        match self {
+            Tree::Leaf => Tree::Node(Box::new(Tree::Leaf), v, Box::new(Tree::Leaf)),
+            Tree::Node(l, x, r) => {
+                if v < x {
+                    Tree::Node(Box::new(l.insert(v)), x, r)
+                } else {
+                    Tree::Node(l, x, Box::new(r.insert(v)))
+                }
+            }
+        }
+    }
+    fn walk(&self, out: &mut Vec<T>) {
+        if let Tree::Node(l, x, r) = self {
+            l.walk(out);
+            out.push(*x);
+            r.walk(out);
+        }
+    }
+    fn depth(&self) -> usize {
+        match self {
+            Tree::Leaf => 0,
+            Tree::Node(l, _, r) => 1 + l.depth().max(r.depth()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Maybe<T> {
+    Nothing,
+    Just(T),
+}
+
+impl<T: Clone> Maybe<T> {
+    fn unwrap_or(&self, d: T) -> T {
+        match self {
+            Maybe::Just(x) => x.clone(),
+            Maybe::Nothing => d,
+        }
+    }
+}
+
+struct Counter<K> {
+    counts: HashMap<K, usize>,
+}
+
+impl Counter<String> {
+    fn add(&mut self, k: &str) {
+        *self.counts.entry(k.to_string()).or_insert(0) += 1;
+    }
+    fn get(&self, k: &str) -> usize {
+        *self.counts.get(k).unwrap_or(&0)
+    }
+}
+
+fn main() {
+    println!("{} {} {}", largest(&[3, 9, 2]), largest(&[1.5, -2.0]), largest(&['x', 'b', 'q']));
+    println!("{}", show_all(&["a", "b"]));
+    println!("{}", show_all(&vec![Some(1), None]));
+    println!("{} {}", pick(true, "yes", "no"), pick::<i64>(false, 1, 2));
+    println!("{}", count_where(&[1, 5, 8, 10], |x| *x > 4));
+    println!("{} {} {}", make_default::<i32>(), make_default::<String>(), make_default::<Pair<u8, bool>>());
+
+    let mut s: Stack<i32> = Stack::new();
+    for i in 1..=5 {
+        s.push(i * i);
+    }
+    println!("{:?} len={} top={:?}", s, s.len(), s.peek());
+    let doubled = s.map_all(|x| x * 2);
+    println!("{:?}", doubled.items);
+    let names = s.map_all(|x| format!("#{}", x));
+    println!("{:?}", names);
+    while let Some(x) = s.pop() {
+        print!("{} ", x);
+    }
+    println!("empty={}", s.is_empty());
+    let mut words = Stack::<String>::new();
+    words.push("hi".to_string());
+    println!("{:?}", words.peek());
+
+    let p = Pair { first: 1, second: "one" };
+    println!("{} {} {:?}", p, p.swap(), p);
+    let q: Pair<Pair<i32, char>, f64> = Pair { first: Pair { first: 7, second: 'z' }, second: 0.5 };
+    println!("{}", q);
+    println!("{}", p == Pair { first: 1, second: "one" });
+
+    let mut t = Tree::Leaf;
+    for v in [5, 2, 8, 1, 9, 3] {
+        t = t.insert(v);
+    }
+    let mut out = Vec::new();
+    t.walk(&mut out);
+    println!("{:?} depth={}", out, t.depth());
+    let mut ft: Tree<f64> = Tree::Leaf;
+    ft = ft.insert(0.5).insert(-1.0);
+    println!("{:?}", ft);
+
+    let m: Maybe<String> = Maybe::Just("x".to_string());
+    let n: Maybe<String> = Maybe::Nothing;
+    println!("{} {} {}", m.unwrap_or("d".to_string()), n.unwrap_or("d".to_string()), m == n);
+    match m {
+        Maybe::Just(ref s) if s.len() == 1 => println!("one char"),
+        Maybe::Just(_) => println!("long"),
+        Maybe::Nothing => println!("nothing"),
+    }
+
+    let mut c = Counter { counts: HashMap::new() };
+    c.add("a");
+    c.add("b");
+    c.add("a");
+    println!("{} {} {}", c.get("a"), c.get("b"), c.get("z"));
+}

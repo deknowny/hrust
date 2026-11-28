@@ -17,6 +17,26 @@ pub enum Item {
     Impl(ImplDecl),
     Const(ConstDecl),
     Use(UseDecl),
+    Trait(TraitDecl),
+}
+
+/// Generic parameter `T: Bound + Bound` (lifetimes are parsed and dropped).
+#[derive(Clone, Debug)]
+pub struct GenericParam {
+    pub name: String,
+    pub bounds: Vec<TypeExpr>,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraitDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub generics: Vec<GenericParam>,
+    pub supertraits: Vec<TypeExpr>,
+    /// methods; `has_body` = default method
+    pub methods: Vec<(FnDecl, bool)>,
+    pub assoc_types: Vec<(String, Pos)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +54,7 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
-    /// Generic params bounded by Fn traits: name -> Fn type.
-    pub generics: Vec<(String, Option<TypeExpr>, Pos)>,
+    pub generics: Vec<GenericParam>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +76,7 @@ pub struct StructDecl {
     pub pos: Pos,
     pub fields: Fields,
     pub derives: Vec<String>,
+    pub generics: Vec<GenericParam>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +93,7 @@ pub struct EnumDecl {
     pub pos: Pos,
     pub variants: Vec<Variant>,
     pub derives: Vec<String>,
+    pub generics: Vec<GenericParam>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +103,9 @@ pub struct ImplDecl {
     pub trait_: Option<Path>,
     pub fns: Vec<FnDecl>,
     pub consts: Vec<ConstDecl>,
+    pub generics: Vec<GenericParam>,
+    /// `type Item = T;`
+    pub assoc_types: Vec<(String, TypeExpr, Pos)>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +127,8 @@ pub struct UseDecl {
 pub struct PathSeg {
     pub name: String,
     pub generics: Vec<TypeExpr>,
+    /// associated type bindings in generics: `Iterator<Item = u32>`
+    pub assoc: Vec<(String, TypeExpr)>,
     pub pos: Pos,
 }
 
@@ -132,6 +158,10 @@ pub enum TypeExpr {
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Pos),
     Never(Pos),
     Infer(Pos),
+    /// `dyn Trait + ..` (other than `dyn Fn`)
+    Dyn(Vec<TypeExpr>, Pos),
+    /// `impl Trait + ..` (other than `impl Fn`)
+    Impl(Vec<TypeExpr>, Pos),
 }
 
 impl TypeExpr {
@@ -144,7 +174,9 @@ impl TypeExpr {
             | TypeExpr::Slice(_, p)
             | TypeExpr::Fn(_, _, p)
             | TypeExpr::Never(p)
-            | TypeExpr::Infer(p) => *p,
+            | TypeExpr::Infer(p)
+            | TypeExpr::Dyn(_, p)
+            | TypeExpr::Impl(_, p) => *p,
         }
     }
 }

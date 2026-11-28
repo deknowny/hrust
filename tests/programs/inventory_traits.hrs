@@ -1,0 +1,164 @@
+// A small inventory system: generic cache, trait objects in maps,
+// Option<Box<dyn Trait>>, derives on generic types, sorting.
+use std::collections::HashMap;
+use std::fmt;
+use std::hash::Hash;
+
+trait Priced {
+    fn price(&self) -> u64;
+    fn label(&self) -> String;
+    fn discounted(&self, pct: u64) -> u64 {
+        self.price() * (100 - pct) / 100
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Book {
+    title: String,
+    pages: u32,
+}
+
+#[derive(Debug, Clone)]
+struct Gadget {
+    name: String,
+    watts: u32,
+}
+
+impl Priced for Book {
+    fn price(&self) -> u64 {
+        500 + self.pages as u64
+    }
+    fn label(&self) -> String {
+        format!("book '{}'", self.title)
+    }
+}
+
+impl Priced for Gadget {
+    fn price(&self) -> u64 {
+        1000 * self.watts as u64
+    }
+    fn label(&self) -> String {
+        format!("gadget {}", self.name)
+    }
+    fn discounted(&self, pct: u64) -> u64 {
+        let p = self.price();
+        if pct > 50 {
+            p / 2
+        } else {
+            p * (100 - pct) / 100
+        }
+    }
+}
+
+struct Cache<K, V> {
+    map: HashMap<K, V>,
+    hits: u32,
+    misses: u32,
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
+    fn new() -> Self {
+        Cache { map: HashMap::new(), hits: 0, misses: 0 }
+    }
+    fn get_or<F: Fn(&K) -> V>(&mut self, k: K, make: F) -> V {
+        if let Some(v) = self.map.get(&k) {
+            self.hits += 1;
+            return v.clone();
+        }
+        self.misses += 1;
+        let v = make(&k);
+        self.map.insert(k, v.clone());
+        v
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Ranked<T> {
+    score: u32,
+    item: T,
+}
+
+#[derive(Debug)]
+enum Slot<T> {
+    Empty,
+    Full(T, u32),
+}
+
+impl<T: fmt::Debug> fmt::Display for Slot<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Slot::Empty => write!(f, "-"),
+            Slot::Full(x, n) => write!(f, "{:?}x{}", x, n),
+        }
+    }
+}
+
+fn cheapest(items: &[Box<dyn Priced>]) -> Option<&Box<dyn Priced>> {
+    let mut best: Option<&Box<dyn Priced>> = None;
+    for it in items {
+        match best {
+            Some(b) if b.price() <= it.price() => {}
+            _ => best = Some(it),
+        }
+    }
+    best
+}
+
+fn featured(n: u32) -> Option<Box<dyn Priced>> {
+    match n % 3 {
+        0 => None,
+        1 => Some(Box::new(Book { title: format!("Vol {}", n), pages: n * 10 })),
+        _ => Some(Box::new(Gadget { name: format!("G{}", n), watts: n })),
+    }
+}
+
+fn main() {
+    let items: Vec<Box<dyn Priced>> = vec![
+        Box::new(Book { title: "Rust".into(), pages: 550 }),
+        Box::new(Gadget { name: "lamp".into(), watts: 2 }),
+        Box::new(Book { title: "Go".into(), pages: 300 }),
+    ];
+    for it in items.iter() {
+        println!("{:<20} {:>6} {:>6}", it.label(), it.price(), it.discounted(60));
+    }
+    if let Some(c) = cheapest(&items) {
+        println!("cheapest: {}", c.label());
+    }
+    let mut by_name: HashMap<String, Box<dyn Priced>> = HashMap::new();
+    by_name.insert("a".to_string(), Box::new(Gadget { name: "fan".into(), watts: 1 }));
+    by_name.insert("b".to_string(), Box::new(Book { title: "C".into(), pages: 1 }));
+    let mut keys: Vec<&String> = by_name.keys().collect();
+    keys.sort();
+    for k in keys {
+        println!("{} => {}", k, by_name[k].label());
+    }
+    for n in 0..4 {
+        match featured(n) {
+            Some(p) => println!("featured {}: {}", n, p.label()),
+            None => println!("featured {}: none", n),
+        }
+    }
+
+    let mut cache: Cache<u64, String> = Cache::new();
+    for k in [3u64, 5, 3, 3, 7, 5] {
+        let v = cache.get_or(k, |x| format!("v{}", x * x));
+        print!("{} ", v);
+    }
+    println!("hits={} misses={}", cache.hits, cache.misses);
+
+    let mut ranked = vec![
+        Ranked { score: 3, item: "c" },
+        Ranked { score: 1, item: "z" },
+        Ranked { score: 3, item: "a" },
+    ];
+    ranked.sort();
+    println!("{:?}", ranked);
+    let top = ranked.iter().max().unwrap();
+    println!("top {} {}", top.score, top.item);
+    println!("{}", Ranked { score: 1, item: 2.5 } < Ranked { score: 1, item: 3.0 });
+
+    let slots: Vec<Slot<char>> = vec![Slot::Full('x', 2), Slot::Empty, Slot::Full('y', 1)];
+    let shown: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+    println!("{}", shown.join(" "));
+    println!("{:?}", slots[0]);
+}

@@ -1,0 +1,149 @@
+// Trait objects: Box<dyn Trait>, &dyn Trait, &mut dyn Trait, Vec<Box<dyn Trait>>,
+// dynamic dispatch with default methods and supertraits.
+trait Animal {
+    fn name(&self) -> String;
+    fn sound(&self) -> String;
+    fn speak(&self) -> String {
+        format!("{} says {}", self.name(), self.sound())
+    }
+    fn legs(&self) -> u32 {
+        4
+    }
+}
+
+struct Dog {
+    name: String,
+}
+
+struct Bird;
+
+impl Animal for Dog {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn sound(&self) -> String {
+        "woof".into()
+    }
+}
+
+impl Animal for Bird {
+    fn name(&self) -> String {
+        String::from("bird")
+    }
+    fn sound(&self) -> String {
+        "tweet".to_string()
+    }
+    fn legs(&self) -> u32 {
+        2
+    }
+}
+
+trait Counter {
+    fn bump(&mut self, by: i64);
+    fn value(&self) -> i64;
+}
+
+struct Simple {
+    n: i64,
+}
+
+struct Doubling {
+    n: i64,
+    calls: u32,
+}
+
+impl Counter for Simple {
+    fn bump(&mut self, by: i64) {
+        self.n += by;
+    }
+    fn value(&self) -> i64 {
+        self.n
+    }
+}
+
+impl Counter for Doubling {
+    fn bump(&mut self, by: i64) {
+        self.n += 2 * by;
+        self.calls += 1;
+    }
+    fn value(&self) -> i64 {
+        self.n * 10 + self.calls as i64
+    }
+}
+
+trait Describe: Animal {
+    fn card(&self) -> String {
+        format!("[{} / {} legs]", self.name(), self.legs())
+    }
+}
+
+impl Describe for Bird {}
+
+fn loudest(zoo: &[Box<dyn Animal>]) -> String {
+    let mut best = String::new();
+    for a in zoo {
+        let s = a.speak();
+        if s.len() > best.len() {
+            best = s;
+        }
+    }
+    best
+}
+
+fn bump_all(cs: &mut Vec<Box<dyn Counter>>, by: i64) {
+    for c in cs.iter_mut() {
+        c.bump(by);
+    }
+}
+
+fn use_ref(a: &dyn Animal) -> u32 {
+    a.legs() * 10
+}
+
+fn poke(c: &mut dyn Counter) {
+    c.bump(1);
+    c.bump(1);
+}
+
+fn make(kind: u32) -> Box<dyn Animal> {
+    if kind == 0 {
+        Box::new(Bird)
+    } else {
+        Box::new(Dog { name: format!("dog{}", kind) })
+    }
+}
+
+fn main() {
+    let zoo: Vec<Box<dyn Animal>> = vec![Box::new(Dog { name: "Rex".to_string() }), Box::new(Bird), make(7)];
+    for a in &zoo {
+        println!("{} ({} legs)", a.speak(), a.legs());
+    }
+    println!("{}", loudest(&zoo));
+    let total: u32 = zoo.iter().map(|a| a.legs()).sum();
+    println!("legs {}", total);
+
+    let mut cs: Vec<Box<dyn Counter>> = Vec::new();
+    cs.push(Box::new(Simple { n: 1 }));
+    cs.push(Box::new(Doubling { n: 0, calls: 0 }));
+    bump_all(&mut cs, 5);
+    bump_all(&mut cs, 1);
+    let vals: Vec<i64> = cs.iter().map(|c| c.value()).collect();
+    println!("{:?}", vals);
+
+    let d = Dog { name: "Fido".into() };
+    println!("{} {}", use_ref(&d), use_ref(&Bird));
+    let mut s = Simple { n: 100 };
+    poke(&mut s);
+    println!("{}", s.n);
+    {
+        let r: &mut dyn Counter = &mut s;
+        r.bump(-50);
+        println!("{}", r.value());
+    }
+    println!("{}", s.value());
+    let b = Bird;
+    println!("{}", b.card());
+    let mut boxed: Box<dyn Counter> = Box::new(Doubling { n: 1, calls: 0 });
+    boxed.bump(3);
+    println!("{}", boxed.value());
+}

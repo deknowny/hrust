@@ -1,0 +1,9 @@
+// ERROR H006 8:5
+use std::fmt::Display;
+struct P;
+fn show<T: Display>(x: T) -> String {
+    format!("{}", x)
+}
+fn main() {
+    show(P);
+}

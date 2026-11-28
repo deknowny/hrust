@@ -1,0 +1,14 @@
+// ERROR H014 10:8
+trait Shape {
+    fn area(&self) -> f64;
+}
+struct Sq;
+impl Shape for Sq {
+    fn area(&self) -> f64 {
+        1.0
+    }
+    fn perimeter(&self) -> f64 {
+        4.0
+    }
+}
+fn main() {}
