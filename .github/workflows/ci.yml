@@ -55,6 +55,35 @@ jobs:
           name: bench-${{ matrix.os }}
           path: bench-${{ matrix.os }}.md
 
+  profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install perf
+        run: |
+          sudo apt-get install -y linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" >/dev/null || sudo apt-get install -y linux-tools-generic >/dev/null
+          sudo sysctl kernel.perf_event_paranoid=-1
+          sudo sysctl kernel.kptr_restrict=0
+      - name: build release with symbols
+        run: CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release
+      - name: profile
+        run: |
+          PERF=$(ls /usr/lib/linux-tools/*/perf | head -1)
+          for b in fib loop structs closures sort; do
+            echo "## $b" >> profile.md
+            $PERF record -g -o perf-$b.data target/release/hrust run benches/$b.hrs > /dev/null 2>&1 || true
+            echo '```' >> profile.md
+            $PERF report -i perf-$b.data --no-children --stdio --percent-limit 1.5 2>/dev/null | grep -v '^$' | grep -E '^ +[0-9]' | head -25 >> profile.md || true
+            echo '```' >> profile.md
+          done
+          cat profile.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profile
+          path: profile.md
+
   gitleaks:
     runs-on: ubuntu-latest
     steps:

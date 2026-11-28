@@ -278,4 +278,3 @@ impl Ex<'_> {
         rows.iter().filter(|r| matches!(r[0], SP::Wild)).map(|r| r[1..].to_vec()).collect()
     }
 }
-

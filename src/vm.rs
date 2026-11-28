@@ -73,6 +73,7 @@ pub struct Vm<'p> {
     pub capture_err: bool,
     native_ret: Value,
     native_depth: usize,
+    mem_tick: u32,
 }
 
 pub struct Limits {
@@ -121,49 +122,57 @@ pub fn wrap(t: IntTy, v: i128) -> i64 {
     }
 }
 
+#[inline]
 pub fn int_bin(op: IntOp, t: IntTy, a: i64, b: i64) -> VResult<i64> {
-    let (wa, wb) = (widen(t, a), widen(t, b));
-    let r = match op {
-        IntOp::Add => narrow(t, wa + wb).ok_or_else(|| Trap::panic("attempt to add with overflow"))?,
-        IntOp::Sub => narrow(t, wa - wb).ok_or_else(|| Trap::panic("attempt to subtract with overflow"))?,
-        IntOp::Mul => wa.checked_mul(wb).and_then(|v| narrow(t, v)).ok_or_else(|| Trap::panic("attempt to multiply with overflow"))?,
-        IntOp::Div => {
-            if wb == 0 {
-                return Err(Trap::panic("attempt to divide by zero"));
+    macro_rules! typed {
+        ($ty:ty) => {{
+            let (x, y) = (a as $ty, b as $ty);
+            match op {
+                IntOp::Add => x.checked_add(y).map(|v| v as i64).ok_or_else(|| Trap::panic("attempt to add with overflow")),
+                IntOp::Sub => x.checked_sub(y).map(|v| v as i64).ok_or_else(|| Trap::panic("attempt to subtract with overflow")),
+                IntOp::Mul => x.checked_mul(y).map(|v| v as i64).ok_or_else(|| Trap::panic("attempt to multiply with overflow")),
+                IntOp::Div => {
+                    if y == 0 {
+                        return Err(Trap::panic("attempt to divide by zero"));
+                    }
+                    x.checked_div(y).map(|v| v as i64).ok_or_else(|| Trap::panic("attempt to divide with overflow"))
+                }
+                IntOp::Rem => {
+                    if y == 0 {
+                        return Err(Trap::panic("attempt to calculate the remainder with a divisor of zero"));
+                    }
+                    x.checked_rem(y).map(|v| v as i64).ok_or_else(|| Trap::panic("attempt to calculate the remainder with overflow"))
+                }
+                IntOp::And => Ok((x & y) as i64),
+                IntOp::Or => Ok((x | y) as i64),
+                IntOp::Xor => Ok((x ^ y) as i64),
+                IntOp::Shl | IntOp::Shr => {
+                    if b < 0 || b >= t.bits() as i64 {
+                        return Err(Trap::panic(if op == IntOp::Shl {
+                            "attempt to shift left with overflow"
+                        } else {
+                            "attempt to shift right with overflow"
+                        }));
+                    }
+                    if op == IntOp::Shl {
+                        Ok(x.wrapping_shl(b as u32) as i64)
+                    } else {
+                        Ok(x.wrapping_shr(b as u32) as i64)
+                    }
+                }
             }
-            narrow(t, wa / wb).ok_or_else(|| Trap::panic("attempt to divide with overflow"))?
-        }
-        IntOp::Rem => {
-            if wb == 0 {
-                return Err(Trap::panic("attempt to calculate the remainder with a divisor of zero"));
-            }
-            if t.signed() && wa == t.min() && wb == -1 {
-                return Err(Trap::panic("attempt to calculate the remainder with overflow"));
-            }
-            narrow(t, wa % wb).unwrap_or(0)
-        }
-        IntOp::And => a & b,
-        IntOp::Or => a | b,
-        IntOp::Xor => a ^ b,
-        IntOp::Shl | IntOp::Shr => {
-            // b is the raw shift amount (already canonical for its own type)
-            if b < 0 || b >= t.bits() as i64 {
-                return Err(Trap::panic(if op == IntOp::Shl {
-                    "attempt to shift left with overflow"
-                } else {
-                    "attempt to shift right with overflow"
-                }));
-            }
-            if op == IntOp::Shl {
-                wrap(t, ((a as u64 as u128) << b) as i128)
-            } else if t.signed() {
-                a >> b
-            } else {
-                ((a as u64) >> b) as i64
-            }
-        }
-    };
-    Ok(r)
+        }};
+    }
+    match t {
+        IntTy::I8 => typed!(i8),
+        IntTy::I16 => typed!(i16),
+        IntTy::I32 => typed!(i32),
+        IntTy::I64 | IntTy::Isize => typed!(i64),
+        IntTy::U8 => typed!(u8),
+        IntTy::U16 => typed!(u16),
+        IntTy::U32 => typed!(u32),
+        IntTy::U64 | IntTy::Usize => typed!(u64),
+    }
 }
 
 #[inline]
@@ -217,6 +226,7 @@ impl<'p> Vm<'p> {
             capture_err: false,
             native_ret: Value::Unit,
             native_depth: 0,
+            mem_tick: 0,
         }
     }
 
@@ -503,8 +513,15 @@ impl<'p> Vm<'p> {
                 pc += 1;
                 match op {
                     Op::Fuel(n) => {
-                        tr!(self.charge(n as u64));
-                        if mem_exceeded() {
+                        match self.fuel.checked_sub(n as u64) {
+                            Some(f) => self.fuel = f,
+                            None => {
+                                self.fuel = 0;
+                                tr!(Err(Trap { kind: TrapKind::Fuel, pos: None }));
+                            }
+                        }
+                        self.mem_tick = self.mem_tick.wrapping_add(1);
+                        if self.mem_tick & 63 == 0 && mem_exceeded() {
                             tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                         }
                     }
@@ -528,6 +545,24 @@ impl<'p> Vm<'p> {
                         let y = tr!(self.int_at(r!(b)));
                         let v = tr!(int_bin(o, t, x, y));
                         self.stack[r!(d)] = Value::Int(v);
+                    }
+                    Op::IBinK(o, t, d, a, k) => {
+                        let x = tr!(self.int_at(r!(a)));
+                        let v = tr!(int_bin(o, t, x, k as i64));
+                        self.stack[r!(d)] = Value::Int(v);
+                    }
+                    Op::JmpICmpNot(o, t, a, b, target) => {
+                        let x = widen(t, tr!(self.int_at(r!(a))));
+                        let y = widen(t, tr!(self.int_at(r!(b))));
+                        if !cmp_holds(o, x.cmp(&y)) {
+                            pc = target as usize;
+                        }
+                    }
+                    Op::JmpICmpKNot(o, t, a, k, target) => {
+                        let x = widen(t, tr!(self.int_at(r!(a))));
+                        if !cmp_holds(o, x.cmp(&(k as i128))) {
+                            pc = target as usize;
+                        }
                     }
                     Op::FBin(o, t, d, a, b) => {
                         let x = tr!(self.float_at(r!(a)));

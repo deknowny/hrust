@@ -267,7 +267,12 @@ impl<'a> Compiler<'a> {
     fn patch(&mut self, at: usize, target: usize) {
         let t = target as u32;
         match &mut self.st.code[at] {
-            Op::Jmp(x) | Op::JmpIf(_, x) | Op::JmpIfNot(_, x) | Op::IterNext(_, _, x) => *x = t,
+            Op::Jmp(x)
+            | Op::JmpIf(_, x)
+            | Op::JmpIfNot(_, x)
+            | Op::IterNext(_, _, x)
+            | Op::JmpICmpNot(_, _, _, _, x)
+            | Op::JmpICmpKNot(_, _, _, _, x) => *x = t,
             _ => {}
         }
     }
@@ -654,6 +659,17 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::AssignOp(op, l, r) => {
                 let lt = self.ty(l.id);
+                if let Ty::Int(it) = lt {
+                    if !matches!(op, BinOp::Shl | BinOp::Shr) {
+                        if let Some(k) = self.imm_of(r, it) {
+                            if let PlaceC::Local(reg) = self.place(l)? {
+                                self.emit_at(Op::IBinK(bin_int_op(*op).unwrap(), it, reg, reg, k), pos);
+                                self.emit(Op::Unit(dst));
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
                 let rv = self.expr_tmp(r)?;
                 let rv = if let ExprKind::Path(_) = r.kind {
                     // copy: the operand register may be the place itself
@@ -1143,6 +1159,15 @@ impl<'a> Compiler<'a> {
             self.emit_at(Op::StrAdd(dst, a, b), pos);
             return Ok(());
         }
+        if let (Ty::Int(it), Some(io)) = (&lt, bin_int_op(op)) {
+            if !matches!(op, BinOp::Shl | BinOp::Shr) {
+                if let Some(k) = self.imm_of(r, *it) {
+                    let a = self.expr_tmp(l)?;
+                    self.emit_at(Op::IBinK(io, *it, dst, a, k), pos);
+                    return Ok(());
+                }
+            }
+        }
         let a = self.expr_tmp(l)?;
         let b = self.expr_tmp(r)?;
         if let Some(c) = cmp_op(op) {
@@ -1376,11 +1401,48 @@ impl<'a> Compiler<'a> {
             };
             return self.pat(p, src, fail);
         }
+        if let ExprKind::Binary(op, l, rhs) = &c.kind {
+            if *op == BinOp::And {
+                self.cond(l, fail)?;
+                return self.cond(rhs, fail);
+            }
+            if let (Some(cop), Ty::Int(it)) = (cmp_op(*op), self.ty(l.id)) {
+                let saved = self.st.pos;
+                self.st.pos = c.pos;
+                let a = self.expr_tmp(l)?;
+                let j = match self.imm_of(rhs, it) {
+                    Some(k) => self.emit(Op::JmpICmpKNot(cop, it, a, k, 0)),
+                    None => {
+                        let b = self.expr_tmp(rhs)?;
+                        self.emit(Op::JmpICmpNot(cop, it, a, b, 0))
+                    }
+                };
+                self.st.pos = saved;
+                fail.push(j);
+                return Ok(());
+            }
+        }
         let r = self.alloc();
         self.expr(c, r)?;
         let j = self.emit(Op::JmpIfNot(r, 0));
         fail.push(j);
         Ok(())
+    }
+
+    /// Integer literal usable as an immediate operand for type `t`.
+    fn imm_of(&self, e: &Expr, t: IntTy) -> Option<i32> {
+        let v: i128 = match &e.kind {
+            ExprKind::Lit(Lit::Int(v, _)) => *v as i128,
+            ExprKind::Unary(UnOp::Neg, x) => match &x.kind {
+                ExprKind::Lit(Lit::Int(v, _)) => -(*v as i128),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if v < t.min() || v > t.max() || v < i32::MIN as i128 || v > i32::MAX as i128 {
+            return None;
+        }
+        Some(v as i32)
     }
 
     fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], dst: Reg) -> CResult<()> {
@@ -1430,11 +1492,8 @@ impl<'a> Compiler<'a> {
                     self.expr(lo, ctr)?;
                     self.expr(hi, end)?;
                     let c = self.alloc();
-                    let one = self.alloc();
-                    self.emit(Op::Int(one, 1));
                     let start = self.label();
-                    self.emit(Op::ICmp(if *incl { CmpOp::Le } else { CmpOp::Lt }, ity, c, ctr, end));
-                    let exit_j = self.emit(Op::JmpIfNot(c, 0));
+                    let exit_j = self.emit(Op::JmpICmpNot(if *incl { CmpOp::Le } else { CmpOp::Lt }, ity, ctr, end, 0));
                     self.st.loops.push(LoopCx { label: label.clone(), result: None, breaks: vec![], continues: vec![], cont_target: None });
                     let bmark = self.st.next;
                     let mut fail = vec![];
@@ -1448,7 +1507,7 @@ impl<'a> Compiler<'a> {
                         let j = self.emit(Op::JmpIf(c, 0));
                         self.st.loops.last_mut().unwrap().breaks.push(j);
                     }
-                    self.emit(Op::IBin(IntOp::Add, ity, ctr, ctr, one));
+                    self.emit(Op::IBinK(IntOp::Add, ity, ctr, ctr, 1));
                     self.emit(Op::Jmp(start as u32));
                     let exit = self.label();
                     let cx = self.st.loops.pop().unwrap();

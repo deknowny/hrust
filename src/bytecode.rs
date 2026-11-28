@@ -50,6 +50,11 @@ pub enum Op {
     Take(Reg, Reg),
     Load(Reg, Reg),
     IBin(IntOp, IntTy, Reg, Reg, Reg),
+    /// integer op with an immediate right operand
+    IBinK(IntOp, IntTy, Reg, Reg, i32),
+    /// jump to target unless `a <op> b` (fused compare + branch)
+    JmpICmpNot(CmpOp, IntTy, Reg, Reg, u32),
+    JmpICmpKNot(CmpOp, IntTy, Reg, i32, u32),
     FBin(IntOp, FloatTy, Reg, Reg, Reg),
     ICmp(CmpOp, IntTy, Reg, Reg, Reg),
     FCmp(CmpOp, Reg, Reg, Reg),
@@ -156,6 +161,9 @@ impl Op {
             | StoreRef(a, b) => m(&[a, b]),
             INeg(_, a, b) | INot(_, a, b) | Cast(_, _, a, b) => m(&[a, b]),
             IBin(_, _, d, a, b) | FBin(_, _, d, a, b) | ICmp(_, _, d, a, b) => m(&[d, a, b]),
+            IBinK(_, _, d, a, _) => m(&[d, a]),
+            JmpICmpNot(_, _, a, b, _) => m(&[a, b]),
+            JmpICmpKNot(_, _, a, _, _) => m(&[a]),
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
             JmpIf(c, _) | JmpIfNot(c, _) | Ret(c) | Print(c, _) | Panic(c) => m(&[c]),
             Call(_, a, n, d) => m(&[d]).max(a + n),
