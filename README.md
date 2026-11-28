@@ -67,6 +67,20 @@ Exit codes: the program's own (0, or 101 on panic like Rust), 1 check error, 102
 Not yet: user generics and traits, modules, lifetimes on structs, threads, async, `macro_rules!`, I/O beyond stdout/stderr.
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
+## Modes
+
+| mode | command | purpose | limits | permissions | speed |
+|---|---|---|---|---|---|
+| run | `hrust run FILE.hrs` | isolation: untrusted code | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`), deterministic | enforced by the VM; nothing to bypass them with (no `unsafe`, no external crates) | interpreter |
+| build | `hrust build FILE.hrs` | speed: your own code | no fuel, not deterministic; `--mem-limit` sets `RLIMIT_AS` (Linux; on macOS only what `setrlimit` honours — `RLIMIT_AS` is not enforced there) | checked before rustc and enforced at run time by the battery wrappers; a guard against mistakes, not against a malicious author | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+
+### Permissions
+
+Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
+
+- `hrust run` and `hrust build` both type-check with the same `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (and before rustc in `build`).
+- At run time the path and host are checked on every call — by the VM in `run`, by the `fs`/`net` battery wrappers of the generated crate in `build`.
+
 ## Sandbox
 
 - The implementation is `#![forbid(unsafe_code)]`; a bug in a script can only affect that script.
@@ -104,6 +118,22 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [ ] Snapshot and resume: `--snapshot-at`, `--snapshot-on-signal`, `hrust resume`
 - [ ] Async on fibers, tokio-style API: `#[tokio::main]`, `spawn`, `sleep`, `mpsc`, `oneshot`, `join!`, `select!`, `timeout`
 
+### Modes
+
+- [x] run: sandbox with fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
+- [ ] build: generated crate (`main.rs` + pure-Rust stubs of the batteries) → rustc → native binary; `--eject` writes the crate only; differential test "run == build" on all tests/programs (after traits and generics)
+
+### Permissions
+
+- [ ] `--allow-fs[=PATH]`: `std::fs` limited to PATH
+- [ ] `--allow-net[=HOST]`: networking limited to HOST
+- [ ] `--allow-env`: `std::env`
+- [ ] `--allow-time`: real clock (`Instant`, `SystemTime`); without it a deterministic virtual clock
+- [ ] `--allow-threads`: OS threads; without it threads run as deterministic fibers
+- [ ] `--fuel=unlimited`, `--mem-limit`
+- [ ] the same permissions from an embedding host config
+- [ ] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both
+
 ### Performance
 
 Median wall time in ms (Linux CI runner, process start included; full tables and method in [docs/perf.md](docs/perf.md)). Target: at least 3× faster than CPython on every task.
@@ -134,7 +164,6 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - [x] `check` with rustc-like errors and `line:col` — [tests/check.rs](https://github.com/deknowny/hrust/blob/main/tests/check.rs)
 - [ ] `hrust fmt`
 - [ ] rust-analyzer support (`hrust ide` generates `rust-project.json`)
-- [ ] `hrust eject`: export to a normal Cargo project
 
 ### Embedding
 
@@ -150,6 +179,12 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - [ ] `hash` (sha2, crc)
 - [ ] `csv`
 - [ ] Packages from git with a hash lock
+
+## Non-goals
+
+- A JIT compiler.
+- `unsafe` code, in hrust programs or in the implementation (`#![forbid(unsafe_code)]`).
+- Full compatibility with crates.io: hrust ships its own batteries instead.
 
 ## License
 
