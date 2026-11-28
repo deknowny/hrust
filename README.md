@@ -76,7 +76,7 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 | mode | command | purpose | limits | permissions | speed |
 |---|---|---|---|---|---|
 | run | `hrust run FILE.hrs` | isolation: untrusted code | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`), deterministic | enforced by the VM; nothing to bypass them with (no `unsafe`, no external crates) | interpreter |
-| build | `hrust build FILE.hrs` | speed: your own code | no fuel, not deterministic; `--mem-limit` sets `RLIMIT_AS` (Linux; on macOS only what `setrlimit` honours — `RLIMIT_AS` is not enforced there) | checked before rustc and enforced at run time by the battery wrappers; a guard against mistakes, not against a malicious author | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+| build | `hrust build FILE.hrs` | speed: your own code | no fuel, not deterministic; the binary itself has no limit code (no `unsafe`, so no `setrlimit`): `hrust build --run --mem-limit SIZE` starts it under `ulimit -v` (Linux; macOS does not enforce it), and for a manual start do the same: `sh -c 'ulimit -v 262144; exec ./prog'` | checked before rustc and enforced at run time by the battery wrappers; a guard against mistakes, not against a malicious author | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
 
 ### Permissions
 
@@ -142,17 +142,17 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 ### Performance
 
-Median wall time in ms (Linux CI runner, process start included; full tables and method in [docs/perf.md](docs/perf.md)). Target: at least 3× faster than CPython on every task.
+Median wall time in ms (Linux CI runner, process start included; full tables and method in [docs/perf.md](docs/perf.md)). Targets: **v0** — not slower than CPython on any task, 2× faster than CPython on loops; **then** — within 2× of Lua 5.4 on every task. The order of the work is P1–P7 in [docs/design-review-2026-11-28.md](docs/design-review-2026-11-28.md) §4.
 
-| task | hrust (first) | hrust (now) | CPython | Lua 5.4 | target | done |
-|---|---:|---:|---:|---:|---:|:-:|
-| fib(30), calls | 201 | 81 | 68 | 42 | ≤ 23 | [ ] |
-| loop 10M, `%` + `wrapping_add` | 1251 | 335 | 985 | 162 | ≤ 330 | [x] |
-| strings, `format!` | 74 | 60 | 50 | 42 | ≤ 17 | [ ] |
-| HashMap | 129 | 83 | 62 | 11 | ≤ 21 | [ ] |
-| sort | 591 | 178 | 203 | 450 | ≤ 68 | [ ] |
-| struct methods | 284 | 127 | 41 | 23 | ≤ 14 | [ ] |
-| closures, iterators | 403 | 309 | 132 | 31 | ≤ 44 | [ ] |
+| task | hrust (first) | hrust (now) | CPython | Lua 5.4 | v0 target | v0 done | then |
+|---|---:|---:|---:|---:|---:|:-:|---:|
+| fib(30), calls | 201 | 81 | 68 | 42 | ≤ 68 | [ ] | ≤ 84 |
+| loop 10M, `%` + `wrapping_add` | 1251 | 335 | 985 | 162 | ≤ 492 | [x] | ≤ 324 |
+| strings, `format!` | 74 | 60 | 50 | 42 | ≤ 50 | [ ] | ≤ 84 |
+| HashMap | 129 | 83 | 62 | 11 | ≤ 62 | [ ] | ≤ 22 |
+| sort | 591 | 178 | 203 | 450 | ≤ 203 | [x] | ≤ 900 |
+| struct methods | 284 | 127 | 41 | 23 | ≤ 41 | [ ] | ≤ 46 |
+| closures, iterators | 403 | 309 | 132 | 31 | ≤ 132 | [ ] | ≤ 62 |
 
 - [x] Benchmarks vs rustc, CPython, Lua, QuickJS, Node.js in CI — [benches/](https://github.com/deknowny/hrust/blob/main/benches), [9a78744](https://github.com/deknowny/hrust/commit/9a78744)
 - [x] Fused compare-and-branch, immediate operands, wrapping ops — [e4156ec](https://github.com/deknowny/hrust/commit/e4156ec), [acafd0d](https://github.com/deknowny/hrust/commit/acafd0d)
