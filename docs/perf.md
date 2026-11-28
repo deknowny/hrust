@@ -42,6 +42,70 @@ Linux CI runner (AMD EPYC 9V74), ms. "Before R0" is CI run
 Callgrind instructions (Linux): fib 1.28 G → 1.06 G after P1+P2 alone
 (before the start-up fix), loop 4.43 G → 3.44 G.
 
+### After P3, P6 and method inlining (v0 reached)
+
+Linux CI runner (AMD EPYC 9V45), ms, run 46172505433 (PR #32).
+
+| bench | hrust | CPython 3.14 | Lua 5.4 | QuickJS | Node.js (JIT) | CPython / hrust |
+|---|---:|---:|---:|---:|---:|---:|
+| hello | 4 | 10 | 1 | 1 | 24 | 2.5× |
+| fib | 56 | 60 | 32 | 95 | 30 | 1.1× |
+| loop | 193 | 910 | 119 | 514 | 43 | 4.7× |
+| strings | 23 | 48 | 37 | 30 | 31 | 2.1× |
+| hashmap | 38 | 59 | 10 | 50 | 45 | 1.6× |
+| sort | 73 | 203 | 546 | 422 | 153 | 2.8× |
+| structs | 29 | 36 | 21 | 53 | 33 | 1.2× |
+| closures | 85 | 123 | 24 | 114 | 32 | 1.5× |
+
+Callgrind instructions (x86-64, CI `profile` job), after P5 (#20) → now
+(#32): fib 1.02 G → 1.01 G, loop 2.92 G → 3.09 G, structs 1.18 G → 0.49 G,
+closures 1.59 G → 1.62 G, sort 1.49 G → 0.88 G, hashmap 0.81 G → 0.46 G.
+strings (not in the profile job; aarch64 callgrind locally): 1.23 G → 0.43 G.
+loop grew ~5 % with the larger dispatch loop (code layout); it stays 4.7×
+faster than CPython.
+
+Still above "within 2× of Lua": hashmap (38 vs ≤ 20) and closures (85 vs
+≤ 48); see "Where the time goes now".
+
+## P3: references without allocation (lowered cases)
+
+- **`iter_mut` loops** (#22). `for p in v.iter_mut()` over an owned local
+  `Vec`/array becomes an index loop: `TakeElem` moves the element into p's
+  register for the iteration, `PutElem` moves it back at the end and on
+  `break`/`continue`. `v` is mutably borrowed for the loop, so the hole is
+  unobservable; snapshots carry both. `AliasWalk` (`src/compile.rs`) keeps
+  this sound: `p` only under a field access, `*p`, or as a receiver whose
+  result (checked on `raw_ty`) holds no `&mut`; bare `p`, `&mut p.f`,
+  closures, `return`/`?` and labels leaving the loop take the general path.
+- **HashMap entry updates** (#27). `*m.entry(k).or_insert(d) op= x` on an
+  owned local `HashMap` of integers is one native call on the map moved
+  (`Take`) into its argument register: no place, no `Entry`, one lookup.
+- **`v.push(x)`** (#30) on an owned local Vec: the same move-in/move-out.
+- **Integer `sort`** (#30) sorts the numbers directly (u64/usize unsigned —
+  this fixed sorting of u64 values above `i64::MAX`); `sort_by_key` keeps
+  (key, item) pairs without a tuple per element.
+
+## P6: formatting
+
+`format()` appends `{}` of integers, strings, chars and bools without flags
+straight into its output (integers through a two-digit table), with the
+buffer sized from the literal pieces (#24). Memory accounting stays
+thread-local: tests run VMs on parallel threads.
+
+## Method inlining and the dispatch loop
+
+- Small non-generic `&self`/`&mut self` methods with scalar results are
+  compiled inline (#32): `self` is the receiver's register (an alias when it
+  holds the value), parameters are fresh registers, callee locals are
+  forgotten afterwards; no `return`/`?`/closures, depth ≤ 2, not recursive.
+- `Call`/`CallSwap` switch base/pc/code in place instead of reloading the
+  frame; `Ret` consumes the frame by value (no drop glue for
+  `Extra::None`); register stores skip drop glue when the old value is a
+  scalar (#22, #31).
+- Float compare-and-branch (`JmpFCmp`, `JmpFCmpK`), f64 `FAdd/FSub/FMul/
+  FDiv`, `FNeg` in the hot loop; `Field`/`SetField` of Int/Float fields in
+  place (#22, #27).
+
 ### After P3 (map entries), P4 (borrow-by-swap) and P5 (iterator fusion)
 
 Linux CI runner (AMD EPYC 7763), ms, run 46164236438 (PR #20). This runner
@@ -116,25 +180,21 @@ and a snapshot safe point, which the native callback path is not.
 
 ## Where the time goes now
 
-- **fib, loop.** The dispatch `match` is ~18 % of fib's instructions, and
-  slice bounds checks (`st[..]`, `code[pc]`) are ~13 %. Next: P7, unboxed
-  scalar registers, only if the targets are still missed after P3–P5.
-- **structs** (3.8× CPython). `p.step()` on `iter_mut` items goes through
-  `Value::Ref(Rc<Place>)`. Every field read walks the place, every field
-  store walks it twice (`is_flat` plus `with_place`), and every iteration
-  allocates a `Place` and its path. Next: P3 (references without
-  allocation: compact local/index/field reference variants) and P4
-  (borrow-by-swap for `&mut self` methods).
-- **closures** (1.4× faster than CPython after P5). The fused chains are
-  now plain loops; what remains is `apply(|x| ..)`, a generic function
-  calling its closure argument through `CallValue` 1M times. Closures
-  called by natives outside fused chains (non-literal closures, `collect`,
-  `for` over adapters, `enumerate`/`zip`) still re-enter the dispatch loop
-  through `call_value` for every element.
-- **hashmap** (1.4× CPython). Value hashing and the entry API go through
-  `PathElem::Key` places, with repeated hashing. Next: P3 (`Entry` holds the
-  slot index).
-- **strings** (1.1× CPython). `format!` builds intermediate `String`s, and
-  memory accounting uses a thread-local per allocation. Next: P6.
-- **sort** already beats CPython. `Value::cmp` dominates; the key closures
-  of `sort_by_key` pay the same native → closure cost as above.
+- **All tasks.** The dispatch `match` is ~20 % of instructions and slice
+  bounds checks on registers ~13–15 %; both are the price of safe Rust
+  (no unchecked indexing, no tail-call threading). Fewer opcodes per unit
+  of work (fusion, inlining) is what still pays.
+- **closures** (85 vs Lua×2 ≤ 48). The fused chains are plain loops; what
+  remains is `apply(|x| ..)`, a generic function calling its closure through
+  `CallValue` 1M times. Next: inline literal closures passed to generic
+  functions (monomorphized `F`), and extend fusion to `collect`, `for` over
+  adapters, `enumerate`/`zip`.
+- **hashmap** (38 vs ≤ 20). The update loop is one native call; the lookup
+  loop pays an `Option` allocation per hit for `if let Some(v) = m.get(&k)`.
+  Lua's tables are native; getting to 2× would need P7 and a flatter `HMap`.
+- **fib** (1.1× CPython, runner-dependent). Calls: frame push/pop, fuel at
+  entry, register clearing. P7 (unboxed scalar registers) is the remaining
+  lever.
+- Natives still compare `Value::Int` as `i64`: `max`/`min`, `sort_by_key`
+  with u64 keys above `i64::MAX` and BTreeMap order of such keys are wrong
+  (pre-existing; `sort` is fixed).

@@ -163,18 +163,18 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 Median wall time in ms (Linux CI runner, process start included; full tables and method in [docs/perf.md](docs/perf.md)). Targets: **v0** — not slower than CPython on any task, 2× faster than CPython on loops; **then** — within 2× of Lua 5.4 on every task. The order of the work is P1–P7 in [docs/design-review-2026-11-28.md](docs/design-review-2026-11-28.md) §4.
 
-| task | hrust (first) | hrust (now) | CPython | Lua 5.4 | v0 target | v0 done | then |
-|---|---:|---:|---:|---:|---:|:-:|---:|
-| hello (start-up floor) | — | 4 | 12 | 1 | — | — | — |
-| fib(30), calls | 201 | 129 | 114 | 58 | ≤ 114 | [ ] | ≤ 116 |
-| loop 10M, `%` + `wrapping_add` | 1251 | 293 | 1461 | 253 | ≤ 730 | [x] | ≤ 506 |
-| strings, `format!` | 74 | 89 | 83 | 66 | ≤ 83 | [ ] | ≤ 132 |
-| HashMap | 129 | 112 | 101 | 15 | ≤ 101 | [ ] | ≤ 30 |
-| sort | 591 | 278 | 278 | 662 | ≤ 278 | [x] | ≤ 1324 |
-| struct methods | 284 | 192 | 59 | 35 | ≤ 59 | [ ] | ≤ 70 |
-| closures, iterators | 403 | 154 | 208 | 46 | ≤ 208 | [x] | ≤ 92 |
+| task | hrust (first) | hrust (now) | CPython | Lua 5.4 | v0 target | v0 done | then | then done |
+|---|---:|---:|---:|---:|---:|:-:|---:|:-:|
+| hello (start-up floor) | — | 4 | 10 | 1 | — | — | — | — |
+| fib(30), calls | 201 | 56 | 60 | 32 | ≤ 60 | [x] | ≤ 64 | [x] |
+| loop 10M, `%` + `wrapping_add` | 1251 | 193 | 910 | 119 | ≤ 455 | [x] | ≤ 238 | [x] |
+| strings, `format!` | 74 | 23 | 48 | 37 | ≤ 48 | [x] | ≤ 74 | [x] |
+| HashMap | 129 | 38 | 59 | 10 | ≤ 59 | [x] | ≤ 20 | [ ] |
+| sort | 591 | 73 | 203 | 546 | ≤ 203 | [x] | ≤ 1092 | [x] |
+| struct methods | 284 | 29 | 36 | 21 | ≤ 36 | [x] | ≤ 42 | [x] |
+| closures, iterators | 403 | 85 | 123 | 24 | ≤ 123 | [x] | ≤ 48 | [ ] |
 
-"now" and the other columns come from one CI run (run 46164236438, AMD EPYC 7763; "first" is from an older, faster runner). The runner's CPU changes between runs and shifts the ratios too (fib was 72 vs CPython 89 on an EPYC 9V74 with the same bytecode; its callgrind count is unchanged at 1.02 G instructions), so compare only within one run.
+"now" and the other columns come from one CI run (run 46172505433, PR #32, AMD EPYC 9V45; "first" is from an older runner). The runner's CPU changes between runs and shifts the ratios too (fib is 1.1× CPython on this runner and 0.8–1.2× on others with the same bytecode), so compare only within one run; callgrind instruction counts in [docs/perf.md](docs/perf.md) are the stable signal.
 
 - [x] Benchmarks vs rustc, CPython, Lua, QuickJS, Node.js in CI — [benches/](https://github.com/deknowny/hrust/blob/main/benches), [9a78744](https://github.com/deknowny/hrust/commit/9a78744)
 - [x] Fused compare-and-branch, immediate operands, wrapping ops — [e4156ec](https://github.com/deknowny/hrust/commit/e4156ec), [acafd0d](https://github.com/deknowny/hrust/commit/acafd0d)
@@ -184,7 +184,10 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - [ ] Unboxed number registers
 - [x] Iterator fusion: range + `map`/`filter` with literal closures + `sum`/`count`/`fold`/`for_each` as one loop (P5) — [#20](https://github.com/deknowny/hrust/pull/20)
 - [ ] Closures called from natives without re-entering the dispatch loop (non-literal closures, `collect`, `for`)
-- [ ] `iter_mut` and `&mut` places without allocation
+- [x] `iter_mut` loops without per-element references, fused `HashMap` entry updates, `push` on owned Vecs (P3) — [#22](https://github.com/deknowny/hrust/pull/22), [#27](https://github.com/deknowny/hrust/pull/27), [#30](https://github.com/deknowny/hrust/pull/30)
+- [x] `format!` without per-argument strings (P6) — [#24](https://github.com/deknowny/hrust/pull/24)
+- [x] Inlining of small `&self`/`&mut self` methods; calls enter the callee directly — [#32](https://github.com/deknowny/hrust/pull/32), [#22](https://github.com/deknowny/hrust/pull/22)
+- [ ] `&mut` references in general without allocation (`Value::Ref(Rc<Place>)` remains outside the lowered cases)
 - [x] docs/perf.md with profile hot spots — [docs/perf.md](docs/perf.md)
 
 ### Tooling
