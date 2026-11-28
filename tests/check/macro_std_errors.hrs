@@ -1,0 +1,10 @@
+// ERROR H001 8:16, H001 6:23, H001 7:23
+// rustc: - 8:16, - 6:23, - 7:23
+// errors inside std macros (`println!`, `vec!`) are expansion errors too:
+// rustc reports them after the syntax errors of the file
+fn main() {
+    println!("{}", 1 +);
+    let v = vec![1, 2 3];
+    let x = 1 +;
+    println!("{}", v.len());
+}

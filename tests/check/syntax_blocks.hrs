@@ -1,0 +1,24 @@
+// ERROR H001 6:16, H001 13:21, H001 23:19
+// rustc: - 6:16, - 13:21, - 23:19
+// after an error in a statement rustc skips the rest of the block, so the
+// second error of `first` is not reported; other functions are still parsed
+fn first() -> i32 {
+    let a = 1 +;
+    let b = * ;
+    a + b
+}
+
+fn second(n: i32) -> i32 {
+    if n > 0 {
+        let m = n - ;
+        return m;
+    }
+    n
+}
+
+fn main() {
+    let r = first() + second(2);
+    println!("{}", r);
+    let q = (r, );
+    let z = q.0 % ;
+}

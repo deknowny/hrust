@@ -92,6 +92,8 @@ struct Rule {
 pub struct MacroDef {
     pub name: String,
     rules: Vec<Rule>,
+    /// the definition has an error: invocations expand to nothing, silently (as rustc)
+    broken: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +157,11 @@ fn err<X>(msg: impl Into<String>, at: &Token) -> PResult<X> {
 }
 
 impl MacroDef {
+    /// A macro whose definition has an error.
+    pub fn broken(name: String) -> MacroDef {
+        MacroDef { name, rules: vec![], broken: true }
+    }
+
     /// Parse the rules of `macro_rules! name { rules }` (`toks` = inside the braces).
     pub fn parse(name: String, toks: &[Token], end: &Token) -> PResult<MacroDef> {
         let mut rules = Vec::new();
@@ -187,7 +194,7 @@ impl MacroDef {
         if rules.is_empty() {
             return err(format!("macro `{}` has no rules", name), end);
         }
-        Ok(MacroDef { name, rules })
+        Ok(MacroDef { name, rules, broken: false })
     }
 
     /// Match `args` (the tokens inside the invocation's delimiters) against the
@@ -202,6 +209,9 @@ impl MacroDef {
         fresh: u32,
         parse: &mut dyn FnMut(Frag, &[Token]) -> Option<usize>,
     ) -> PResult<Vec<Token>> {
+        if self.broken {
+            return Ok(vec![]);
+        }
         let mut furthest = 0usize;
         for rule in &self.rules {
             let mut cx = Cx { toks: args, parse: &mut *parse, furthest: 0 };

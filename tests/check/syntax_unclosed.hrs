@@ -1,0 +1,8 @@
+// ERROR H001 8:3
+// rustc: - 8:3
+// an unclosed delimiter is reported at the end of the file
+fn main() {
+    let x = 1;
+    if x > 0 {
+        println!("positive");
+}

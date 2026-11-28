@@ -141,7 +141,9 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
             let id = files.len() as u32;
             files.push(p.to_string_lossy().into_owned());
             sources.push(text.clone());
-            lexer::lex_file(&text, id)
+            let toks = lexer::lex_file(&text, id)?;
+            parser::check_delims(&toks)?;
+            Ok(toks)
         };
         parser::parse_program_loading(toks, Some(&mut load))
     };

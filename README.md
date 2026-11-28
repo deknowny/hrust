@@ -44,7 +44,7 @@ The core library (`hrust`) has no dependencies besides the Rust standard library
 
 ```sh
 hrust run [FLAGS] FILE.hrs [ARGS...]   # check, compile to bytecode, run
-hrust check [FLAGS] FILE.hrs           # type-check only: errors with line:col
+hrust check [FLAGS] FILE.hrs           # type-check only: every error with line:col, as rustc
 hrust resume [FLAGS] SNAPSHOT.hsnap               # continue a program from a snapshot
 hrust repl                                          # interactive session
 ```
@@ -71,6 +71,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `fn`, `let` (with patterns, `let … else`), `const`, nested `fn`
 - `struct` (named, tuple, unit), `enum` with data, `impl` blocks: methods (`self`, `&self`, `&mut self`) and associated functions
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`, `impl Display`, `impl Default`, `impl From<T>` (used by `?` and `.into()`), `impl Iterator`
+- every syntax error reported, with rustc's recovery (all positions and messages checked against rustc in `tests/check`)
 - borrow checker at `check` time (NLL-style: moves, borrow conflicts, dangling references; same verdict as rustc on the test corpus)
 - modules: `mod` (inline and `mod name;` → `name.hrs`), `use`, `pub`, `crate::`/`self::`/`super::`, re-exports
 - traits: default methods, supertraits, impls for any type, blanket impls, `Box<dyn Trait>` / `&dyn Trait`; generic `fn`, `struct`, `enum`, `impl` with bounds and `where` (monomorphized, as rustc does)

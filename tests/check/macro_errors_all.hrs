@@ -1,0 +1,22 @@
+// ERROR H001 14:17, H001 12:19, H001 13:22, H001 20:20, H001 21:13
+// rustc: - 14:17, - 12:19, - 13:22, - 20:20, - 21:13
+// every macro error is reported, after the syntax errors (rustc expands
+// macros after parsing)
+macro_rules! add {
+    ($a:expr, $b:expr) => {
+        $a + $b
+    };
+}
+
+fn main() {
+    let a = add!(1);
+    let b = add!(1, 2, 3);
+    let c = 1 + ;
+    let d = add!(4, 5);
+    println!("{} {} {}", a, b, d);
+}
+
+fn other() {
+    let e = add!(1 2);
+    let f = add!();
+}

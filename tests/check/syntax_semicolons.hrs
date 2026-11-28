@@ -1,0 +1,19 @@
+// ERROR H001 6:18, H001 15:22, H001 16:22, H001 18:20
+// rustc: - 6:18, - 15:22, - 16:22, - 18:20
+// missing `;` at the end of a line: rustc reports it after the last token and
+// goes on as if it were there
+fn total(v: &[i32]) -> i32 {
+    let mut s = 0
+    for x in v {
+        s += x;
+    }
+    s
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let t = total(&v)
+    println!("{}", t)
+    println!("{}", v.len());
+    let last = v[2]
+}

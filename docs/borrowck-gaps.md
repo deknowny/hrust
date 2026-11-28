@@ -57,8 +57,16 @@ program of `tests/programs`. This file lists where it is known to differ.
   is not bound in the body resolves at the call site (rustc: at the
   definition, so a body using a caller's local it does not receive is an error
   there). `check` and borrow errors located in a macro body are reported at the
-  invocation; syntax errors stop at the first one (rustc reports every
-  expansion error).
+  invocation.
+- **Syntax errors** are all reported with rustc's main recoveries (see spec
+  §8); rustc has more special cases (`if` without a block, a missing `,`
+  between struct fields or match arms followed by more of them, ...), where
+  hrust may report a different number of errors. Messages of the form
+  "expected one of ..." list rustc's tokens only where rustc's list is known
+  (lists of arguments, elements, parameters, variants, statements). Lexer
+  errors (an unknown character) stop at the first one. After syntax errors
+  hrust does not type-check, while rustc goes on and may report name and
+  type errors of the recovered program.
 - **Drop order of pattern `let` bindings** (`let (tx, rx) = channel();`): MIR
   ends the bindings' storage at the end of the scope, while the compiler
   releases the destructured temporary. The cross-check

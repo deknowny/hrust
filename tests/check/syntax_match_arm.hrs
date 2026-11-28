@@ -1,0 +1,13 @@
+// ERROR H001 8:10, H001 11:18
+// rustc: - 8:10, - 11:18
+// an arm without a body is reported and the `match` goes on
+fn main() {
+    let n = 3;
+    match n {
+        1 => println!("one"),
+        2,
+        _ => println!("many"),
+    }
+    let m = n * 2
+    println!("{}", m);
+}
