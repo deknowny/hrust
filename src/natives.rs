@@ -254,6 +254,16 @@ fn str_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut String) -> VResult<R>)
     })
 }
 
+/// Element type of a Vec/slice/array type (the receiver type of slice methods).
+fn elem_ty(t: &Ty) -> Option<&Ty> {
+    match t {
+        Ty::Ref(_, i) => elem_ty(i),
+        Ty::App(Con::Vec | Con::Slice | Con::Deque, a) => a.first(),
+        Ty::Array(e, _) => Some(e),
+        _ => None,
+    }
+}
+
 fn vec_mut<R>(vm: &mut Vm, r: &Value, f: impl FnOnce(&mut Vec<Value>) -> VResult<R>) -> VResult<R> {
     vm.with_mut(r, |slot| match slot {
         Value::Vec(h) => {
@@ -1826,6 +1836,23 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         // ---------------------------------------------------------- maps & sets
         // `*m.entry(k).or_insert(d) op= x` on an integer HashMap value, fused
         // by the compiler: args [map (moved in), k, d, x], aux = op << 8 | int type
+        // `v.push(x)` on an owned local Vec, fused by the compiler: the Vec is
+        // moved into argument 0 (no reference to the local)
+        "owned.vec_push" => n(|vm, a, _| {
+            let x = std::mem::take(&mut vm.stack[a.base + 1]);
+            match &mut vm.stack[a.base] {
+                Value::Vec(h) => {
+                    let hh = Rc::make_mut(h);
+                    if hh.v.len() == hh.v.capacity() && !mem_fits(((hh.v.len().max(4)) * SLOT) as u64) {
+                        return Err(Trap { kind: TrapKind::Memory, pos: None });
+                    }
+                    hh.v.push(x);
+                    hh.recharge();
+                    Ok(Value::Unit)
+                }
+                v => Err(type_err("Vec", v)),
+            }
+        }),
         "hmap.entry_op" => n(|vm, a, x| {
             let k = vm.arg(a, 1)?;
             let d = vm.arg(a, 2)?;
@@ -2624,10 +2651,29 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             let w = vv(&vm.arg(a, 1)?)?;
             Ok(Value::Bool(v.v.ends_with(&w.v)))
         }),
-        "sort" | "sort_unstable" => n(|vm, a, _| {
+        "sort" | "sort_unstable" => n(|vm, a, x| {
             let r = vm.raw(a, 0);
             let mut items = vv(&vm.deref(&r)?)?.v.clone();
-            let sorted = if items.iter().all(|v| matches!(v, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))) {
+            let unsigned = matches!(elem_ty(vm.ty(x)), Some(Ty::Int(IntTy::U64 | IntTy::Usize)));
+            let ints: Option<Vec<i64>> = items
+                .iter()
+                .map(|v| match v {
+                    Value::Int(i) => Some(*i),
+                    _ => None,
+                })
+                .collect();
+            let sorted = if let Some(mut ks) = ints {
+                // integers: sort the numbers themselves (equal ones are identical);
+                // u64/usize are stored as their bits, so compare them unsigned
+                let n = ks.len() as u64;
+                vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
+                if unsigned {
+                    ks.sort_unstable_by_key(|k| *k as u64);
+                } else {
+                    ks.sort_unstable();
+                }
+                ks.into_iter().map(Value::Int).collect()
+            } else if items.iter().all(|v| matches!(v, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))) {
                 // total order on these: the host's stable sort is safe and fast
                 let n = items.len() as u64;
                 vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
@@ -2660,24 +2706,22 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             let r = vm.raw(a, 0);
             let f = vm.arg(a, 1)?;
             let items = vv(&vm.deref(&r)?)?.v.clone();
-            let mut keyed = Vec::with_capacity(items.len());
+            let mut keyed: Vec<(Value, Value)> = Vec::with_capacity(items.len());
             for it in items {
                 let k = vm.call_value(&f, std::slice::from_ref(&it))?;
-                keyed.push(Value::tuple(vec![vm.deref(&k)?, it]));
+                keyed.push((vm.deref(&k)?, it));
             }
-            let simple = keyed
-                .iter()
-                .all(|t| matches!(t.fields().map(|f| &f[0]), Some(Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_))));
-            let sorted = if simple {
+            let simple = keyed.iter().all(|t| matches!(t.0, Value::Int(_) | Value::Str(_) | Value::Char(_) | Value::Bool(_)));
+            let out: Vec<Value> = if simple {
                 let n = keyed.len() as u64;
                 vm.charge(n * (64 - n.leading_zeros() as u64 + 1))?;
-                let mut k = keyed;
-                k.sort_by(|x, y| x.fields().unwrap()[0].cmp(&y.fields().unwrap()[0]));
-                k
+                keyed.sort_by(|x, y| x.0.cmp(&y.0));
+                keyed.into_iter().map(|t| t.1).collect()
             } else {
-                merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?
+                let keyed: Vec<Value> = keyed.into_iter().map(|(k, v)| Value::tuple(vec![k, v])).collect();
+                let sorted = merge_sort(vm, keyed, &mut |_, x, y| Ok(value_cmp(&x.fields().unwrap()[0], &y.fields().unwrap()[0])))?;
+                sorted.into_iter().map(|t| t.fields().unwrap()[1].clone()).collect()
             };
-            let out: Vec<Value> = sorted.into_iter().map(|t| t.fields().unwrap()[1].clone()).collect();
             vec_mut(vm, &r, |v| {
                 *v = out;
                 Ok(())
