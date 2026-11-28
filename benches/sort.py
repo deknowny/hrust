@@ -1,9 +1,8 @@
 x = 7
-M = 0xFFFFFFFFFFFFFFFF
 v = []
 for _ in range(300_000):
-    x = (x * 6364136223846793005 + 1442695040888963407) & M
-    v.append(x >> 40)
+    x = x * 48271 % 2147483647
+    v.append(x >> 8)
 a = sorted(v)
 b = sorted(v, key=lambda k: k % 1000)
 a = sorted(set(a))

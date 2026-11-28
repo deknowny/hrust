@@ -474,24 +474,6 @@ impl<'p> Vm<'p> {
     }
 
     #[inline(always)]
-    fn put_int(&mut self, i: usize, v: i64) {
-        let slot = &mut self.stack[i];
-        if let Value::Int(x) = slot {
-            *x = v;
-        } else {
-            *slot = Value::Int(v);
-        }
-    }
-    #[inline(always)]
-    fn put_float(&mut self, i: usize, v: f64) {
-        let slot = &mut self.stack[i];
-        if let Value::Float(x) = slot {
-            *x = v;
-        } else {
-            *slot = Value::Float(v);
-        }
-    }
-    #[inline(always)]
     fn put_bool(&mut self, i: usize, v: bool) {
         let slot = &mut self.stack[i];
         if let Value::Bool(x) = slot {
@@ -639,6 +621,19 @@ impl<'p> Vm<'p> {
 
     fn run(&mut self, stop: usize) -> VResult<()> {
         let prog: &'p Program = self.prog;
+        // The hot loop owns the value stack in a local; it is handed back to
+        // `self` around anything that may need it (natives, cold ops, frames).
+        let mut st: Vec<Value> = std::mem::take(&mut self.stack);
+        macro_rules! give {
+            () => {
+                self.stack = std::mem::take(&mut st)
+            };
+        }
+        macro_rules! takeback {
+            () => {
+                st = std::mem::take(&mut self.stack)
+            };
+        }
         'outer: loop {
             let fi = self.frames.len() - 1;
             let (func_id, base, mut pc) = {
@@ -658,10 +653,54 @@ impl<'p> Vm<'p> {
                         Ok(v) => v,
                         Err(t) => {
                             self.frames[fi].pc = pc;
+                            give!();
                             return Err(self.locate(t));
                         }
                     }
                 };
+            }
+            macro_rules! with_self {
+                ($e:expr) => {{
+                    give!();
+                    let res = $e;
+                    takeback!();
+                    tr!(res)
+                }};
+            }
+            macro_rules! int {
+                ($i:expr) => {
+                    match st[$i] {
+                        Value::Int(x) => x,
+                        _ => with_self!(self.int_at_slow($i)),
+                    }
+                };
+            }
+            macro_rules! float {
+                ($i:expr) => {
+                    match st[$i] {
+                        Value::Float(x) => x,
+                        _ => with_self!(self.float_at_slow($i)),
+                    }
+                };
+            }
+            macro_rules! boolean {
+                ($i:expr) => {
+                    match st[$i] {
+                        Value::Bool(x) => x,
+                        _ => with_self!(self.bool_at_slow($i)),
+                    }
+                };
+            }
+            macro_rules! put {
+                ($i:expr, $variant:ident, $v:expr) => {{
+                    let v = $v;
+                    let slot = &mut st[$i];
+                    if let Value::$variant(x) = slot {
+                        *x = v;
+                    } else {
+                        *slot = Value::$variant(v);
+                    }
+                }};
             }
             loop {
                 let op = code[pc];
@@ -680,50 +719,50 @@ impl<'p> Vm<'p> {
                             tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                         }
                     }
-                    Op::Const(d, k) => self.stack[r!(d)] = prog.consts[k as usize].clone(),
-                    Op::Int(d, v) => self.put_int(r!(d), v),
-                    Op::Unit(d) => self.stack[r!(d)] = Value::Unit,
-                    Op::Move(d, s) => match self.stack[r!(s)] {
-                        Value::Int(i) => self.put_int(r!(d), i),
-                        Value::Float(f) => self.put_float(r!(d), f),
-                        Value::Bool(b) => self.put_bool(r!(d), b),
+                    Op::Const(d, k) => st[r!(d)] = prog.consts[k as usize].clone(),
+                    Op::Int(d, v) => put!(r!(d), Int, v),
+                    Op::Unit(d) => st[r!(d)] = Value::Unit,
+                    Op::Move(d, s) => match st[r!(s)] {
+                        Value::Int(i) => put!(r!(d), Int, i),
+                        Value::Float(f) => put!(r!(d), Float, f),
+                        Value::Bool(b) => put!(r!(d), Bool, b),
                         ref other => {
                             let v = other.clone();
-                            self.stack[r!(d)] = v;
+                            st[r!(d)] = v;
                         }
                     },
                     Op::IBin(o, t, d, a, b) => {
-                        let x = tr!(self.int_at(r!(a)));
-                        let y = tr!(self.int_at(r!(b)));
+                        let x = int!(r!(a));
+                        let y = int!(r!(b));
                         let v = tr!(int_bin(o, t, x, y));
-                        self.put_int(r!(d), v);
+                        put!(r!(d), Int, v);
                     }
                     Op::IBinK(o, t, d, a, k) => {
-                        let x = tr!(self.int_at(r!(a)));
+                        let x = int!(r!(a));
                         let v = tr!(int_bin(o, t, x, k as i64));
-                        self.put_int(r!(d), v);
+                        put!(r!(d), Int, v);
                     }
                     Op::IBinW(o, t, d, a, b) => {
-                        let x = tr!(self.int_at(r!(a)));
-                        let y = tr!(self.int_at(r!(b)));
-                        self.put_int(r!(d), int_wrap(o, t, x, y));
+                        let x = int!(r!(a));
+                        let y = int!(r!(b));
+                        put!(r!(d), Int, int_wrap(o, t, x, y));
                     }
                     Op::JmpICmpNot(o, t, a, b, target) => {
-                        let x = tr!(self.int_at(r!(a)));
-                        let y = tr!(self.int_at(r!(b)));
+                        let x = int!(r!(a));
+                        let y = int!(r!(b));
                         if !cmp_holds(o, cmp_int(t, x, y)) {
                             pc = target as usize;
                         }
                     }
                     Op::JmpICmpKNot(o, t, a, k, target) => {
-                        let x = tr!(self.int_at(r!(a)));
+                        let x = int!(r!(a));
                         if !cmp_holds(o, cmp_int(t, x, k as i64)) {
                             pc = target as usize;
                         }
                     }
                     Op::FBin(o, t, d, a, b) => {
-                        let x = tr!(self.float_at(r!(a)));
-                        let y = tr!(self.float_at(r!(b)));
+                        let x = float!(r!(a));
+                        let y = float!(r!(b));
                         let v = match o {
                             IntOp::Add => x + y,
                             IntOp::Sub => x - y,
@@ -732,120 +771,148 @@ impl<'p> Vm<'p> {
                             IntOp::Rem => x % y,
                             _ => tr!(Err(Trap::internal("bad float op"))),
                         };
-                        self.put_float(r!(d), round_f(t, v));
+                        put!(r!(d), Float, round_f(t, v));
                     }
                     Op::ICmp(o, t, d, a, b) => {
-                        let x = tr!(self.int_at(r!(a)));
-                        let y = tr!(self.int_at(r!(b)));
-                        self.put_bool(r!(d), cmp_holds(o, cmp_int(t, x, y)));
+                        let x = int!(r!(a));
+                        let y = int!(r!(b));
+                        put!(r!(d), Bool, cmp_holds(o, cmp_int(t, x, y)));
                     }
                     Op::FCmp(o, d, a, b) => {
-                        let x = tr!(self.float_at(r!(a)));
-                        let y = tr!(self.float_at(r!(b)));
+                        let x = float!(r!(a));
+                        let y = float!(r!(b));
                         let res = match x.partial_cmp(&y) {
                             Some(ord) => cmp_holds(o, ord),
                             None => o == CmpOp::Ne,
                         };
-                        self.put_bool(r!(d), res);
+                        put!(r!(d), Bool, res);
                     }
                     Op::Jmp(t) => pc = t as usize,
                     Op::JmpIf(c, t) => {
-                        if tr!(self.bool_at(r!(c))) {
+                        if boolean!(r!(c)) {
                             pc = t as usize;
                         }
                     }
                     Op::JmpIfNot(c, t) => {
-                        if !tr!(self.bool_at(r!(c))) {
+                        if !boolean!(r!(c)) {
                             pc = t as usize;
                         }
                     }
                     Op::Call(f, a, _n, d) => {
                         self.frames[fi].pc = pc;
-                        tr!(self.push_frame(f, r!(a), r!(d), None));
+                        let callee = &prog.funcs[f as usize];
+                        let nb = r!(a);
+                        let need = nb + callee.nregs as usize;
+                        if self.frames.len() >= MAX_FRAMES || need > MAX_SLOTS {
+                            tr!(Err(Trap { kind: TrapKind::StackOverflow, pos: None }));
+                        }
+                        if st.len() < need {
+                            st.resize(need, Value::Unit);
+                        }
+                        self.frames.push(Frame { func: f, pc: 0, base: nb, ret: r!(d), closure: None });
                         continue 'outer;
                     }
                     Op::CallValue(fr, a, _n, d) => {
-                        let fv = tr!(self.deref(&self.stack[r!(fr)]));
                         self.frames[fi].pc = pc;
-                        match fv {
-                            Value::Func(f) => tr!(self.push_frame(f, r!(a), r!(d), None)),
-                            Value::Closure(c) => tr!(self.push_frame(c.func, r!(a), r!(d), Some(c.clone()))),
-                            v => tr!(Err(type_err("function", &v))),
-                        }
+                        let fv = match &st[r!(fr)] {
+                            Value::Ref(_) => with_self!(self.deref(&self.stack[r!(fr)])),
+                            v => v.clone(),
+                        };
+                        give!();
+                        let res = match fv {
+                            Value::Func(f) => self.push_frame(f, r!(a), r!(d), None),
+                            Value::Closure(c) => self.push_frame(c.func, r!(a), r!(d), Some(c.clone())),
+                            v => Err(type_err("function", &v)),
+                        };
+                        takeback!();
+                        tr!(res);
                         continue 'outer;
                     }
                     Op::Native(id, a, n, d, aux) => {
                         self.frames[fi].pc = pc;
                         let f = prog.natives[id as usize].1;
-                        let v = tr!(f(self, Args { base: r!(a), n: n as usize }, aux));
-                        self.stack[r!(d)] = v;
+                        let v = with_self!(f(self, Args { base: r!(a), n: n as usize }, aux));
+                        st[r!(d)] = v;
                     }
                     Op::Ret(s) => {
-                        let v = std::mem::take(&mut self.stack[r!(s)]);
+                        let v = std::mem::take(&mut st[r!(s)]);
                         let fr = self.frames.pop().unwrap();
                         if let Some(c) = &fr.closure {
                             if c.writeback {
                                 let np = prog.funcs[fr.func as usize].nparams as usize;
                                 let mut env = c.env.borrow_mut();
-                                for i in 0..env.len() {
-                                    env[i] = std::mem::take(&mut self.stack[fr.base + np + i]);
+                                for (i, slot) in env.iter_mut().enumerate() {
+                                    *slot = std::mem::take(&mut st[fr.base + np + i]);
                                 }
                             }
                         }
                         if fr.ret == NATIVE_RET {
                             self.native_ret = v;
-                            self.stack.truncate(fr.base);
+                            st.truncate(fr.base);
                         } else {
-                            // registers of the finished frame are dead: release them
-                            let fend = (fr.base + func.nregs as usize).min(self.stack.len());
-                            for slot in &mut self.stack[fr.base..fend] {
+                            // registers of the finished frame are dead: release heap values
+                            let fend = (fr.base + func.nregs as usize).min(st.len());
+                            for slot in &mut st[fr.base..fend] {
                                 if !matches!(slot, Value::Unit | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Char(_)) {
                                     *slot = Value::Unit;
                                 }
                             }
-                            self.stack[fr.ret] = v;
+                            st[fr.ret] = v;
                         }
                         if self.frames.len() <= stop {
+                            give!();
                             return Ok(());
                         }
                         continue 'outer;
                     }
                     Op::Field(d, s, i) => {
-                        let v = match &self.stack[r!(s)] {
+                        let v = match &st[r!(s)] {
                             Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
-                            Value::Ref(p) => tr!(self.load_place_field(p, i)),
+                            Value::Ref(_) => {
+                                give!();
+                                let res = match &self.stack[r!(s)] {
+                                    Value::Ref(p) => self.load_place_field(p, i),
+                                    _ => Ok(None),
+                                };
+                                takeback!();
+                                tr!(res)
+                            }
                             _ => None,
                         };
-                        let v = tr!(v.ok_or_else(|| Trap::internal(format!("bad field access {} on {}", i, self.stack[r!(s)].kind()))));
-                        self.stack[r!(d)] = v;
+                        let v = match v {
+                            Some(v) => v,
+                            None => tr!(Err(Trap::internal(format!("bad field access {}", i)))),
+                        };
+                        st[r!(d)] = v;
                     }
                     Op::IsTag(d, s, tag) => {
-                        let t = match &self.stack[r!(s)] {
+                        let t = match &st[r!(s)] {
                             Value::Variant(t) | Value::Enum(t, _) => *t,
-                            Value::Ref(p) => {
-                                let v = tr!(self.load_place(p));
-                                tr!(v.tag().ok_or_else(|| type_err("enum", &v)))
+                            _ => {
+                                give!();
+                                let res = self.deref(&self.stack[r!(s)]).and_then(|v| v.tag().ok_or_else(|| type_err("enum", &v)));
+                                takeback!();
+                                tr!(res)
                             }
-                            v => tr!(Err(type_err("enum", v))),
                         };
-                        self.stack[r!(d)] = Value::Bool(t == tag);
+                        put!(r!(d), Bool, t == tag);
                     }
                     Op::SetField(b, i, s) => {
-                        let v = std::mem::take(&mut self.stack[r!(s)]);
-                        tr!(self.set_field(r!(b), i, v));
+                        let v = std::mem::take(&mut st[r!(s)]);
+                        with_self!(self.set_field(r!(b), i, v));
                     }
                     Op::IterNext(d, it, target) => {
                         self.frames[fi].pc = pc;
-                        let itv = self.stack[r!(it)].clone();
-                        let next = tr!(self.iter_next_value(&itv));
+                        let itv = st[r!(it)].clone();
+                        let next = with_self!(self.iter_next_value(&itv));
                         match next {
-                            Some(v) => self.stack[r!(d)] = v,
+                            Some(v) => st[r!(d)] = v,
                             None => pc = target as usize,
                         }
                     }
                     other => {
                         self.frames[fi].pc = pc;
-                        tr!(self.exec_cold(other, base));
+                        with_self!(self.exec_cold(other, base));
                     }
                 }
             }

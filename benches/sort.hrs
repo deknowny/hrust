@@ -2,8 +2,8 @@ fn main() {
     let mut x: u64 = 7;
     let mut v: Vec<u64> = Vec::new();
     for _ in 0..300_000 {
-        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        v.push(x >> 40);
+        x = x * 48271 % 2147483647;
+        v.push(x >> 8);
     }
     let mut a = v.clone();
     a.sort();
