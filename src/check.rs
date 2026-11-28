@@ -121,6 +121,9 @@ pub struct FnDef {
     pub has_body: bool,
     /// module the function is declared in
     pub module: String,
+    /// parameter and return types with reference levels (`params`/`ret` are stripped)
+    pub raw_params: Vec<Ty>,
+    pub raw_ret: Ty,
 }
 
 #[derive(Clone, Debug)]
@@ -220,11 +223,16 @@ pub struct Tables {
     pub inst: HashMap<NodeId, Vec<Ty>>,
     /// final types with reference levels kept (`ty` and `locals` strip them for the compiler)
     pub raw_ty: HashMap<NodeId, Ty>,
+    /// built-in method calls whose result borrows the receiver (the signature
+    /// returns `&..`, an iterator or an entry), as opposed to returning `T`
+    pub borrowing_calls: HashSet<NodeId>,
     pub raw_locals: Vec<Ty>,
     pub coerce: HashMap<NodeId, Coerce>,
 }
 
 pub struct Checked {
+    /// per user type: some field holds a reference (`struct P<'a> { s: &'a str }`)
+    pub adt_refs: Vec<bool>,
     pub files: Vec<String>,
     pub sources: Vec<String>,
     pub adts: Vec<AdtDef>,
@@ -1174,7 +1182,11 @@ impl Checker {
             };
             self.t.res.insert(k, r2);
         }
+        let adt_refs: Vec<bool> =
+            self.adts.iter().map(|a| a.variants.iter().any(|v| v.fields.iter().any(|f| contains_ref(&f.1)))).collect();
         for f in self.fns.iter_mut() {
+            f.raw_params = f.params.clone();
+            f.raw_ret = f.ret.clone();
             f.params = f.params.iter().map(strip_all).collect();
             f.ret = strip_all(&f.ret);
         }
@@ -1195,6 +1207,7 @@ impl Checker {
             }
         }
         Ok(Checked {
+            adt_refs,
             files: prog.files.clone(),
             sources: prog.sources.clone(),
             adts: self.adts,
@@ -1411,6 +1424,8 @@ impl Checker {
             assoc: self.assoc_env.clone(),
             has_body,
             module: self.cur_mod.clone(),
+            raw_params: vec![],
+            raw_ret: Ty::unit(),
         });
         Ok(self.fns.len() as u32 - 1)
     }
@@ -4869,6 +4884,7 @@ impl Checker {
             (Ty::App(Con::Vec, a), "drain") | (Ty::App(Con::Deque, a), "drain") => {
                 self.check_arity(args, 1, pos)?;
                 self.check_place_mut(recv)?;
+                self.t.borrowing_calls.insert(e.id);
                 let at = self.check_expr(&args[0], Some(&Ty::App(Con::Range, vec![Ty::usize()])))?;
                 self.unify(&Ty::App(Con::Range, vec![Ty::usize()]), &at, args[0].pos)?;
                 self.t.res.insert(
@@ -4884,6 +4900,7 @@ impl Checker {
             (Ty::App(Con::String, _), "drain") => {
                 self.check_arity(args, 1, pos)?;
                 self.check_place_mut(recv)?;
+                self.t.borrowing_calls.insert(e.id);
                 let at = self.check_expr(&args[0], Some(&Ty::App(Con::Range, vec![Ty::usize()])))?;
                 self.unify(&Ty::App(Con::Range, vec![Ty::usize()]), &at, args[0].pos)?;
                 self.t.res.insert(
@@ -4968,6 +4985,20 @@ impl Checker {
         }
         match self.lookup_builtin_method(&r, name, pos)? {
             Some((key, sk, params, ret, kind)) => {
+                // `cloned` / `copied` drop the reference of the item (`Option<&T>` -> `Option<T>`)
+                let ret = match (name, &ret) {
+                    ("cloned" | "copied", Ty::App(c, a)) if matches!(c, Con::Option | Con::Iter | Con::Result) => {
+                        let mut a = a.clone();
+                        a[0] = strip_top(&self.resolve_keep_ref(&a[0]));
+                        Ty::App(*c, a)
+                    }
+                    _ => ret,
+                };
+                if let Some(sig) = self.sigs.iter().find(|s| s.kind == kind && s.name == name) {
+                    if sig.ret.as_ref().map(te_borrows).unwrap_or(false) {
+                        self.t.borrowing_calls.insert(e.id);
+                    }
+                }
                 if sk == SelfKind::RefMut {
                     self.check_place_mut(recv)?;
                 }
@@ -5878,6 +5909,17 @@ pub fn contains_ref(t: &Ty) -> bool {
         Ty::Ref(..) => true,
         Ty::Tuple(ts) | Ty::App(_, ts) => ts.iter().any(contains_ref),
         Ty::Array(e, _) => contains_ref(e),
+        _ => false,
+    }
+}
+
+/// A signature type that borrows: contains `&`, an iterator or a map entry.
+fn te_borrows(t: &TypeExpr) -> bool {
+    match t {
+        TypeExpr::Ref(..) => true,
+        TypeExpr::Path(p) => p.segs.iter().any(|s| matches!(s.name.as_str(), "Iter" | "Entry") || s.generics.iter().any(te_borrows)),
+        TypeExpr::Tuple(ts, _) => ts.iter().any(te_borrows),
+        TypeExpr::Slice(x, _) | TypeExpr::Array(x, _, _) => te_borrows(x),
         _ => false,
     }
 }

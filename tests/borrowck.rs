@@ -2,9 +2,8 @@
 //! `// rustc: ok` or `// rustc: E0xxx LINE` (rustc's verdict and the line of
 //! its first error). The test checks that header against
 //! `rustc --edition 2021 --emit=metadata` (the corpus stays true to rustc) and
-//! compares `hrust check`: programs rustc accepts must be accepted, and a
-//! rejection must be on rustc's line. Rejections hrust does not produce yet are
-//! listed as pending; `HRUST_BORROWCK_STRICT=1` turns them into failures.
+//! compares `hrust check`: programs rustc accepts must be accepted, and
+//! programs rustc rejects must be rejected on rustc's line.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,7 +72,6 @@ fn borrowck_corpus() {
     let files = files();
     assert!(files.len() >= 40, "borrowck corpus too small");
     let have_rustc = Command::new("rustc").arg("--version").output().is_ok();
-    let strict = std::env::var("HRUST_BORROWCK_STRICT").is_ok();
     let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("borrowck");
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut failures = Vec::new();
@@ -110,12 +108,7 @@ fn borrowck_corpus() {
             }
         }
     }
-    eprintln!("borrowck corpus: {} of {} agree with rustc, {} pending", agree, files.len(), pending.len());
-    for p in &pending {
-        eprintln!("  pending: {}", p);
-    }
-    if strict {
-        failures.extend(pending);
-    }
+    eprintln!("borrowck corpus: {} of {} agree with rustc", agree, files.len());
+    failures.extend(pending);
     assert!(failures.is_empty(), "{} borrowck corpus failures:\n{}", failures.len(), failures.join("\n"));
 }

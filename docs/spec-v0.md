@@ -25,9 +25,10 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
 
 - hrust is a *subset*: programs outside the subset are rejected by `check`
   with an error pointing at the construct (`H0xx`, see §7).
-- hrust does **not** run a borrow checker. A program that rustc rejects only
-  for borrow/lifetime reasons may still run under hrust; its behaviour is
-  deterministic and memory-safe, but it is outside the contract.
+- `check` includes a borrow checker (§3.2): programs rustc rejects for
+  borrow reasons are rejected too, on the test corpus with rustc's line. The
+  known differences are listed in [docs/borrowck-gaps.md](borrowck-gaps.md);
+  stricter than rustc is allowed there, more lenient is a bug.
 - `check` is a type checker for the subset, not a full rustc. Where it is more
   lenient than rustc, the program is outside the contract; such leniency is a
   bug to be closed, never a feature to rely on.
@@ -187,6 +188,42 @@ stdout/stderr, `std::process`, `std::env`, time, randomness.
 - Coherence is not checked beyond duplicate impls of the same trait for the
   same type (H011); the first matching impl wins.
 
+### 3.2 Borrow checker
+
+`check` lowers every function body (and every closure body) to MIR-lite
+(`src/mir.rs`): basic blocks of statements over places (a local plus field,
+deref and index projections), operands that copy or move, and rvalues that say
+which operands' borrows may flow into the result. The borrow checker
+(`src/borrowck.rs`) runs on it, in the spirit of NLL:
+
+- **Moves.** Maybe-moved and uninitialized place paths flow forward: use after
+  move, including partial (`p.name`), conditional and loop moves and moves
+  into closures (H020, E0382); use of a binding that may be uninitialized
+  (H020, E0381); moving out of a reference, `self.field` or an index (H026,
+  E0507). Fields move separately; elements of `Vec` and values behind
+  references do not.
+- **Loans.** Every `&place` / `&mut place` (explicit, autoref of a method
+  receiver, `ref` bindings and default binding modes) is a loan. The analysis
+  tracks which loans each local's value may hold: copies, aggregates, closures
+  (by their captures), call results by their signatures (a method returning a
+  reference borrows its receiver; elision rules), and `&mut` arguments that
+  store references (`v.push(&x)`). A loan is live where a live local holds
+  it, so borrows end at their last use.
+- **Conflicts** with live loans on overlapping places: a second `&mut`, `&mut`
+  while shared-borrowed, reads while mutably borrowed (H021, E0499 / E0502 /
+  E0503); assignment or move while borrowed (H022, E0506 / E0505).
+  Method receivers taken by `&mut` are borrowed after the arguments are
+  evaluated (two-phase borrows: `v.push(v.len())`); a `&mut` receiver that is
+  already a reference is reborrowed.
+- **Outlives.** A loan on a local still live when the local's storage ends
+  (H023, E0597; E0716 for temporaries, which end with their statement unless a
+  `let x = &temp` extends them to the block); returning a loan on a local
+  (H023, E0515). Constants borrowed as `&[1, 2]` are promoted (`'static`).
+
+Positions follow rustc's primary span line: the use for moves, the second
+borrow for conflicts, the assignment or move for H022, the borrow for
+E0597/E0716 and the returned expression for E0515.
+
 ## 4. VM model
 
 - **Registers.** Each function has a fixed number of registers; frames are
@@ -333,6 +370,11 @@ error[H003]: mismatched types: expected `i32`, found `String`
 | H013 | capability used without permission (`--allow-*`) |
 | H014 | trait impl does not match the trait (missing or extra items, incompatible signature) |
 | H015 | private item or module used outside its module |
+| H020 | use of a moved value or of a possibly uninitialized binding (E0382, E0381) |
+| H021 | borrow conflict: `&mut` while borrowed, use while mutably borrowed (E0499, E0502, E0503) |
+| H022 | assignment or move while borrowed (E0506, E0505) |
+| H023 | reference outlives its value: `does not live long enough`, returning a reference to a local, temporary dropped while borrowed (E0597, E0515, E0716) |
+| H026 | move out of a reference, `self.field` or an index (E0507) |
 | H900 | internal VM error (bug in hrust) |
 
 ## 9. Tests
@@ -345,3 +387,6 @@ error[H003]: mismatched types: expected `i32`, found `String`
 - `examples/*.hrs` — short examples, differential-tested the same way.
 - `tests/limits.rs` (+ `tests/limits/*.hrs`) — fuel, memory, call depth.
 - `tests/check/*.hrs` — expected `check` errors (`// ERROR H003 12:17`).
+- `tests/borrowck/*.hrs` — borrow-checker corpus: `// rustc: ok` or
+  `// rustc: E0xxx LINE`, checked against `rustc --emit=metadata`; hrust must
+  give the same verdict on the same line.

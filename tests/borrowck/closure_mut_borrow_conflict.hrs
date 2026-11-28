@@ -1,0 +1,8 @@
+// rustc: E0499 6
+fn main() {
+    let mut log: Vec<String> = Vec::new();
+    let mut record = |s: &str| log.push(s.to_string());
+    record("a");
+    log.push(String::from("direct"));
+    record("b");
+}

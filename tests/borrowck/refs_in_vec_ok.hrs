@@ -1,0 +1,11 @@
+// rustc: ok
+fn main() {
+    let a = String::from("x");
+    let b = String::from("yy");
+    let mut refs: Vec<&String> = Vec::new();
+    refs.push(&a);
+    refs.push(&b);
+    refs.sort_by_key(|s| s.len());
+    let joined: Vec<&str> = refs.iter().map(|s| s.as_str()).collect();
+    println!("{}", joined.join(","));
+}

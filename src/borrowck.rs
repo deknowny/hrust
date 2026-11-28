@@ -1,0 +1,491 @@
+//! Borrow checker over MIR-lite (`mir.rs`), in the spirit of NLL.
+//!
+//! - **Moves**: a forward "maybe moved / uninitialized" analysis over place
+//!   paths: use after move (H020, E0382), use of an uninitialized binding
+//!   (H020, E0381), moving out of a reference or an index (H026, E0507).
+//! - **Loans**: every `&place` / `&mut place` is a loan. A forward analysis
+//!   tracks which loans each local's value may hold (through copies, calls by
+//!   their signatures, aggregates, closures, and `&mut` arguments that store
+//!   loans). A loan is live where a live local holds it, so borrows end at
+//!   their last use, as with NLL.
+//! - **Conflicts** at each access against the live loans on overlapping
+//!   places: `&mut` while borrowed and reads while mutably borrowed (H021,
+//!   E0499/E0502/E0503), assignments and moves while borrowed (H022,
+//!   E0506/E0505).
+//! - **Outlives**: a live loan on a local whose storage ends (H023, E0597; for
+//!   temporaries E0716) and a returned loan on a local (H023, E0515).
+
+use crate::diag::{Diag, Pos};
+use crate::mir::*;
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct BitSet {
+    w: Vec<u64>,
+}
+
+impl BitSet {
+    fn new(n: usize) -> BitSet {
+        BitSet { w: vec![0; n.div_ceil(64).max(1)] }
+    }
+    fn insert(&mut self, i: usize) {
+        self.w[i / 64] |= 1 << (i % 64);
+    }
+    fn remove(&mut self, i: usize) {
+        self.w[i / 64] &= !(1 << (i % 64));
+    }
+    fn union(&mut self, o: &BitSet) -> bool {
+        let mut changed = false;
+        for (a, b) in self.w.iter_mut().zip(o.w.iter()) {
+            let n = *a | *b;
+            changed |= n != *a;
+            *a = n;
+        }
+        changed
+    }
+    fn clear(&mut self) {
+        self.w.iter_mut().for_each(|x| *x = 0);
+    }
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.w.iter().enumerate().flat_map(|(k, &x)| (0..64).filter(move |b| x & (1 << b) != 0).map(move |b| k * 64 + b))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Loan {
+    place: Place,
+    mutable: bool,
+    pos: Pos,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct MovePath {
+    place: Place,
+    uninit: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct State {
+    holds: Vec<BitSet>,
+    moved: Vec<MovePath>,
+}
+
+impl State {
+    fn join(&mut self, o: &State) -> bool {
+        let mut changed = false;
+        for (a, b) in self.holds.iter_mut().zip(o.holds.iter()) {
+            changed |= a.union(b);
+        }
+        for m in &o.moved {
+            if !self.moved.contains(m) {
+                self.moved.push(m.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// `a` and `b` name overlapping memory (one is a prefix of the other).
+fn overlap(a: &Place, b: &Place) -> bool {
+    a.local == b.local && a.proj.iter().zip(b.proj.iter()).all(|(x, y)| x == y)
+}
+
+fn is_prefix(a: &Place, b: &Place) -> bool {
+    a.local == b.local && a.proj.len() <= b.proj.len() && a.proj.iter().zip(b.proj.iter()).all(|(x, y)| x == y)
+}
+
+fn succs(t: &Term) -> Vec<Bb> {
+    match t {
+        Term::Goto(b) => vec![*b],
+        Term::Branch(bs) => bs.clone(),
+        Term::Return { .. } | Term::Unreachable => vec![],
+    }
+}
+
+fn rv_places(rv: &Rvalue) -> Vec<&Place> {
+    match rv {
+        Rvalue::Use(u) => u.place().into_iter().collect(),
+        Rvalue::Ref { place, .. } => vec![place],
+        Rvalue::Op { ops, .. } => ops.iter().filter_map(|u| u.place()).collect(),
+    }
+}
+
+struct Checker<'a> {
+    b: &'a Body,
+    loans: Vec<Loan>,
+    /// loan id of the `Ref` assignment at (block, statement)
+    loan_at: std::collections::HashMap<(Bb, usize), usize>,
+    errors: Vec<Diag>,
+    closure: bool,
+}
+
+/// Check every body; the first error (bodies in order, earliest position) is returned.
+pub fn check(bodies: &[Body]) -> Result<(), Diag> {
+    for b in bodies {
+        let mut c = Checker { b, loans: vec![], loan_at: Default::default(), errors: vec![], closure: b.name.starts_with("<closure") };
+        c.run();
+        if let Some(e) = c.errors.into_iter().min_by_key(|d| (d.pos.file, d.pos.line, d.pos.col)) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+impl Checker<'_> {
+    fn name(&self, p: &Place) -> String {
+        let n = self.b.locals[p.local as usize].name.clone().unwrap_or_else(|| "value".into());
+        if p.proj.iter().all(|x| matches!(x, Proj::Field(_))) && !p.proj.is_empty() {
+            format!("{} (part)", n)
+        } else {
+            n
+        }
+    }
+
+    fn err(&mut self, code: &'static str, msg: String, pos: Pos) {
+        self.errors.push(Diag::new(code, msg, pos));
+    }
+
+    fn run(&mut self) {
+        let b = self.b;
+        let nb = b.blocks.len();
+        let nl = b.locals.len();
+        for (bi, blk) in b.blocks.iter().enumerate() {
+            for (si, s) in blk.stmts.iter().enumerate() {
+                if let Stmt::Assign { rv: Rvalue::Ref { mutable, place, pos }, .. } = s {
+                    self.loan_at.insert((bi as Bb, si), self.loans.len());
+                    self.loans.push(Loan { place: place.clone(), mutable: *mutable, pos: *pos });
+                }
+            }
+        }
+        let nloans = self.loans.len();
+        // ---------------- liveness (backward)
+        let mut live_in = vec![BitSet::new(nl); nb];
+        loop {
+            let mut changed = false;
+            for bi in (0..nb).rev() {
+                let mut live = self.live_out(bi, &live_in, nl);
+                for s in b.blocks[bi].stmts.iter().rev() {
+                    self.live_step(s, &mut live);
+                }
+                if live != live_in[bi] {
+                    live_in[bi] = live;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // ---------------- forward: holds and moves
+        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![] };
+        for (l, d) in b.locals.iter().enumerate() {
+            if !d.arg {
+                init.moved.push(MovePath { place: Place::local(l as Local), uninit: true });
+            }
+        }
+        let mut entry: Vec<Option<State>> = vec![None; nb];
+        entry[0] = Some(init);
+        let mut work: Vec<usize> = vec![0];
+        while let Some(bi) = work.pop() {
+            let mut st = entry[bi].clone().unwrap();
+            for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
+                self.transfer(bi as Bb, si, s, &mut st);
+            }
+            for t in succs(&b.blocks[bi].term) {
+                let t = t as usize;
+                let changed = match &mut entry[t] {
+                    Some(e) => e.join(&st),
+                    None => {
+                        entry[t] = Some(st.clone());
+                        true
+                    }
+                };
+                if changed && !work.contains(&t) {
+                    work.push(t);
+                }
+            }
+        }
+        // ---------------- checks
+        for (bi, e) in entry.iter().enumerate() {
+            let mut st = match e {
+                Some(s) => s.clone(),
+                None => continue,
+            };
+            // live sets after each statement
+            let mut afters = vec![BitSet::new(nl); b.blocks[bi].stmts.len()];
+            let mut live = self.live_out(bi, &live_in, nl);
+            for (si, s) in b.blocks[bi].stmts.iter().enumerate().rev() {
+                afters[si] = live.clone();
+                self.live_step(s, &mut live);
+            }
+            for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
+                self.check_stmt(s, &st, &afters[si]);
+                self.transfer(bi as Bb, si, s, &mut st);
+            }
+            if let Term::Return { pos } = &b.blocks[bi].term {
+                for l in st.holds[RET as usize].iter() {
+                    let loan = &self.loans[l];
+                    let root = &b.locals[loan.place.local as usize];
+                    if loan.place.through_deref() || (self.closure && root.arg) {
+                        continue;
+                    }
+                    let what =
+                        if root.temp { "a temporary value".to_string() } else { format!("local variable `{}`", self.name(&loan.place)) };
+                    self.err("H023", format!("cannot return reference to {} (it is dropped when the function returns)", what), *pos);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn live_out(&self, bi: usize, live_in: &[BitSet], nl: usize) -> BitSet {
+        let mut live = BitSet::new(nl);
+        let t = &self.b.blocks[bi].term;
+        for s in succs(t) {
+            live.union(&live_in[s as usize]);
+        }
+        if let Term::Return { .. } = t {
+            live.insert(RET as usize);
+        }
+        live
+    }
+
+    fn live_step(&self, s: &Stmt, live: &mut BitSet) {
+        match s {
+            Stmt::Assign { dst, rv, .. } => {
+                if dst.proj.is_empty() {
+                    live.remove(dst.local as usize);
+                } else if dst.proj.contains(&Proj::Deref) {
+                    live.insert(dst.local as usize);
+                }
+                for p in rv_places(rv) {
+                    live.insert(p.local as usize);
+                }
+                if let Rvalue::Op { base, .. } = rv {
+                    for l in base {
+                        live.insert(*l as usize);
+                    }
+                }
+            }
+            Stmt::Read { place, .. } => live.insert(place.local as usize),
+            Stmt::Flow { .. } => {}
+            Stmt::Dead { local, .. } => live.remove(*local as usize),
+        }
+    }
+
+    fn transfer(&self, bi: Bb, si: usize, s: &Stmt, st: &mut State) {
+        match s {
+            Stmt::Assign { dst, rv, .. } => {
+                let nloans = self.loans.len();
+                let mut val = BitSet::new(nloans);
+                match rv {
+                    Rvalue::Use(u) => {
+                        if let Some(p) = u.place() {
+                            val.union(&st.holds[p.local as usize]);
+                        }
+                    }
+                    Rvalue::Ref { place, .. } => {
+                        if let Some(&l) = self.loan_at.get(&(bi, si)) {
+                            val.insert(l);
+                        }
+                        val.union(&st.holds[place.local as usize]);
+                    }
+                    Rvalue::Op { ops, flow, base } => {
+                        for &i in flow {
+                            if let Some(p) = ops.get(i).and_then(|u| u.place()) {
+                                val.union(&st.holds[p.local as usize]);
+                            }
+                        }
+                        for l in base {
+                            val.union(&st.holds[*l as usize]);
+                        }
+                    }
+                }
+                let moves: Vec<Place> = match rv {
+                    Rvalue::Use(Use { op: Operand::Move(p), .. }) => vec![p.clone()],
+                    Rvalue::Op { ops, .. } => ops
+                        .iter()
+                        .filter_map(|u| match &u.op {
+                            Operand::Move(p) => Some(p.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => vec![],
+                };
+                for p in moves {
+                    if !p.through_deref() {
+                        let mp = MovePath { place: p, uninit: false };
+                        if !st.moved.contains(&mp) {
+                            st.moved.push(mp);
+                        }
+                    }
+                }
+                if !self.b.locals[dst.local as usize].may_ref {
+                    val.clear();
+                }
+                if dst.proj.is_empty() {
+                    st.holds[dst.local as usize] = val;
+                    st.moved.retain(|m| m.place.local != dst.local);
+                } else {
+                    st.holds[dst.local as usize].union(&val);
+                    st.moved.retain(|m| !is_prefix(dst, &m.place));
+                }
+            }
+            Stmt::Flow { via, from } => {
+                let mut add = Vec::new();
+                for l in st.holds[*via as usize].iter() {
+                    let loan = &self.loans[l];
+                    let d = &self.b.locals[loan.place.local as usize];
+                    let can_hold = if loan.place.proj.contains(&Proj::Deref) { d.pointee_may_ref } else { d.may_ref };
+                    if loan.mutable && can_hold {
+                        add.push(loan.place.local);
+                    }
+                }
+                for t in add {
+                    for f in from {
+                        let h = st.holds[*f as usize].clone();
+                        st.holds[t as usize].union(&h);
+                    }
+                }
+            }
+            Stmt::Dead { local, .. } => {
+                st.holds[*local as usize].clear();
+                st.moved.retain(|m| m.place.local != *local);
+                st.moved.push(MovePath { place: Place::local(*local), uninit: true });
+            }
+            Stmt::Read { .. } => {}
+        }
+    }
+
+    /// Loans held by locals that are live after the statement (`skip`: overwritten by it).
+    fn active(&self, st: &State, after: &BitSet, skip: Option<Local>) -> Vec<usize> {
+        let mut acc = BitSet::new(self.loans.len());
+        for v in after.iter() {
+            if Some(v as Local) != skip {
+                acc.union(&st.holds[v]);
+            }
+        }
+        acc.iter().collect()
+    }
+
+    fn check_moved(&mut self, st: &State, p: &Place, pos: Pos) {
+        for m in &st.moved {
+            if overlap(&m.place, p) {
+                let n = self.name(&m.place);
+                if m.uninit {
+                    if !self.b.locals[m.place.local as usize].temp {
+                        self.err("H020", format!("used binding `{}` isn't initialized", n), pos);
+                    }
+                } else {
+                    self.err("H020", format!("use of moved value: `{}`", n), pos);
+                }
+                return;
+            }
+        }
+    }
+
+    fn check_stmt(&mut self, s: &Stmt, st: &State, after: &BitSet) {
+        match s {
+            Stmt::Assign { dst, rv, pos } => {
+                let skip = if dst.proj.is_empty() { Some(dst.local) } else { None };
+                let act = self.active(st, after, skip);
+                let uses: Vec<(Place, bool, Pos)> = match rv {
+                    Rvalue::Use(u) => u.place().map(|p| (p.clone(), matches!(u.op, Operand::Move(_)), u.pos)).into_iter().collect(),
+                    Rvalue::Op { ops, .. } => {
+                        ops.iter().filter_map(|u| u.place().map(|p| (p.clone(), matches!(u.op, Operand::Move(_)), u.pos))).collect()
+                    }
+                    Rvalue::Ref { .. } => vec![],
+                };
+                for (p, is_move, upos) in &uses {
+                    self.check_moved(st, p, *upos);
+                    if *is_move {
+                        if p.through_deref() {
+                            self.err(
+                                "H026",
+                                format!("cannot move out of `{}`, which is behind a reference or an index", self.name(p)),
+                                *upos,
+                            );
+                            continue;
+                        }
+                        for &l in &act {
+                            if overlap(&self.loans[l].place, p) {
+                                self.err("H022", format!("cannot move out of `{}` because it is borrowed", self.name(p)), *upos);
+                                break;
+                            }
+                        }
+                    } else {
+                        for &l in &act {
+                            if self.loans[l].mutable && overlap(&self.loans[l].place, p) {
+                                self.err("H021", format!("cannot use `{}` because it is mutably borrowed", self.name(p)), *upos);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Rvalue::Ref { mutable, place, pos: bpos } = rv {
+                    self.check_moved(st, place, *bpos);
+                    for &l in &act {
+                        let lo = &self.loans[l];
+                        if overlap(&lo.place, place) && (*mutable || lo.mutable) {
+                            let msg = match (*mutable, lo.mutable) {
+                                (true, true) => format!("cannot borrow `{}` as mutable more than once at a time", self.name(place)),
+                                (true, false) => {
+                                    format!("cannot borrow `{}` as mutable because it is also borrowed as immutable", self.name(place))
+                                }
+                                _ => format!("cannot borrow `{}` as immutable because it is also borrowed as mutable", self.name(place)),
+                            };
+                            self.err("H021", msg, *bpos);
+                            break;
+                        }
+                    }
+                }
+                // the write
+                if !dst.proj.is_empty() {
+                    // writing into a moved-out value
+                    for m in &st.moved {
+                        if m.place.local == dst.local && is_prefix(&m.place, dst) && m.place.proj.len() < dst.proj.len() && !m.uninit {
+                            let n = self.name(&m.place);
+                            self.err("H020", format!("assign to part of moved value: `{}`", n), *pos);
+                            break;
+                        }
+                    }
+                }
+                let wact = self.active(st, after, None);
+                for &l in &wact {
+                    if overlap(&self.loans[l].place, dst) && !self.b.locals[dst.local as usize].temp {
+                        let lp = self.loans[l].place.clone();
+                        self.err("H022", format!("cannot assign to `{}` because it is borrowed", self.name(&lp)), *pos);
+                        break;
+                    }
+                }
+            }
+            Stmt::Read { place, pos } => {
+                self.check_moved(st, place, *pos);
+                let act = self.active(st, after, None);
+                for &l in &act {
+                    if self.loans[l].mutable && overlap(&self.loans[l].place, place) {
+                        self.err("H021", format!("cannot use `{}` because it is mutably borrowed", self.name(place)), *pos);
+                        break;
+                    }
+                }
+            }
+            Stmt::Dead { local, .. } => {
+                let act = self.active(st, after, Some(*local));
+                for l in act {
+                    let lo = &self.loans[l];
+                    if lo.place.local == *local && !lo.place.through_deref() {
+                        let (pos, temp) = (lo.pos, self.b.locals[*local as usize].temp);
+                        let msg = if temp {
+                            "temporary value dropped while borrowed (consider a `let` binding)".to_string()
+                        } else {
+                            format!("`{}` does not live long enough", self.name(&Place::local(*local)))
+                        };
+                        self.err("H023", msg, pos);
+                        break;
+                    }
+                }
+            }
+            Stmt::Flow { .. } => {}
+        }
+    }
+}

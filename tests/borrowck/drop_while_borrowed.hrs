@@ -1,0 +1,7 @@
+// rustc: E0505 5
+fn main() {
+    let x = String::from("a");
+    let y = &x;
+    drop(x);
+    println!("{}", y);
+}
