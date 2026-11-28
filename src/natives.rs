@@ -1784,6 +1784,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
 
         // ---------------------------------------------------------- char
         k if k.starts_with("char.") => char_native(&k[5..]),
+        k if k.starts_with("u8.") => u8_native(&k[3..]),
         "bool.then_some" => n(|vm, a, _| Ok(if boo(&vm.arg(a, 0)?)? { Value::some(vm.arg(a, 1)?) } else { Value::none() })),
         "bool.then" => n(|vm, a, _| {
             if boo(&vm.arg(a, 0)?)? {
@@ -2114,6 +2115,35 @@ fn float_native(m: &str) -> Option<NativeFn> {
         "to_bits" => n(|vm, a, x| {
             let v = flt(&vm.arg(a, 0)?)?;
             Ok(Value::Int(if fty(x) == FloatTy::F32 { (v as f32).to_bits() as i64 } else { v.to_bits() as i64 }))
+        }),
+        _ => None,
+    }
+}
+
+/// `u8` ASCII methods (`b.is_ascii_digit()`, ...).
+fn u8_native(m: &str) -> Option<NativeFn> {
+    macro_rules! pred {
+        ($f:ident) => {
+            n(|vm, a, _| Ok(Value::Bool((int(&vm.arg(a, 0)?)? as u8).$f())))
+        };
+    }
+    match m {
+        "is_ascii" => pred!(is_ascii),
+        "is_ascii_digit" => pred!(is_ascii_digit),
+        "is_ascii_hexdigit" => pred!(is_ascii_hexdigit),
+        "is_ascii_alphabetic" => pred!(is_ascii_alphabetic),
+        "is_ascii_alphanumeric" => pred!(is_ascii_alphanumeric),
+        "is_ascii_uppercase" => pred!(is_ascii_uppercase),
+        "is_ascii_lowercase" => pred!(is_ascii_lowercase),
+        "is_ascii_punctuation" => pred!(is_ascii_punctuation),
+        "is_ascii_whitespace" => pred!(is_ascii_whitespace),
+        "is_ascii_graphic" => pred!(is_ascii_graphic),
+        "is_ascii_control" => pred!(is_ascii_control),
+        "to_ascii_uppercase" => n(|vm, a, _| Ok(Value::Int((int(&vm.arg(a, 0)?)? as u8).to_ascii_uppercase() as i64))),
+        "to_ascii_lowercase" => n(|vm, a, _| Ok(Value::Int((int(&vm.arg(a, 0)?)? as u8).to_ascii_lowercase() as i64))),
+        "eq_ignore_ascii_case" => n(|vm, a, _| {
+            let (x, y) = (int(&vm.arg(a, 0)?)? as u8, int(&vm.arg(a, 1)?)? as u8);
+            Ok(Value::Bool(x.eq_ignore_ascii_case(&y)))
         }),
         _ => None,
     }

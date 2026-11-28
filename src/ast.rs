@@ -23,6 +23,16 @@ pub enum Item {
     Use(UseDecl),
     Trait(TraitDecl),
     Mod(ModDecl),
+    /// `type Name<T> = Path<..>;` (expanded away by `modules::flatten`)
+    TypeAlias(TypeAliasDecl),
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeAliasDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub generics: Vec<String>,
+    pub ty: TypeExpr,
 }
 
 /// `mod name { .. }` or `mod name;` (items loaded from `name.hrs` by the loader).
@@ -35,6 +45,8 @@ pub struct ModDecl {
     pub vis: Vec<bool>,
     /// file id of the module's source (for `mod name;` resolution)
     pub file: u32,
+    /// a battery crate (`crate::batteries`): reachable by its name from every module
+    pub ext: bool,
 }
 
 /// Generic parameter `T: Bound + Bound` (lifetimes are parsed and dropped).

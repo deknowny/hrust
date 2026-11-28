@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod batteries;
 pub mod borrowck;
 pub mod builtins;
 pub mod bytecode;
@@ -148,7 +149,31 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
         };
         parser::parse_program_loading(toks, Some(&mut load))
     };
-    let (mut prog, _) = r.map_err(|d| attach_file(d, &files))?;
+    let (mut prog, mut next_id) = r.map_err(|d| attach_file(d, &files))?;
+    // batteries named by the program (and by the batteries it loads)
+    let mut wanted = Vec::new();
+    for (i, text) in sources.iter().enumerate() {
+        if let Ok(t) = lexer::lex_file(text, i as u32) {
+            batteries::mentioned(&t, &mut wanted);
+        }
+    }
+    let mut k = 0;
+    while k < wanted.len() {
+        let name = wanted[k];
+        k += 1;
+        let (fname, text) = batteries::source(name).expect("known battery");
+        let id = files.len() as u32;
+        files.push(fname.to_string());
+        sources.push(text.to_string());
+        let parsed = lexer::lex_file(text, id).and_then(|t| {
+            batteries::mentioned(&t, &mut wanted);
+            parser::parse_items(t, next_id)
+        });
+        let (items, vis, nid) = parsed.map_err(|d| attach_file(d, &files))?;
+        next_id = nid;
+        let pos = diag::Pos { file: id, line: 1, col: 1, ..Default::default() };
+        prog.items.push(ast::Item::Mod(ast::ModDecl { name: name.to_string(), pos, items: Some(items), vis, file: id, ext: true }));
+    }
     prog.files = files;
     prog.sources = sources;
     Ok(prog)

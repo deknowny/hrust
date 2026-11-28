@@ -62,6 +62,7 @@ fn item_name(it: &Item) -> Option<&str> {
         Item::Enum(e) => &e.name,
         Item::Const(c) => &c.name,
         Item::Trait(t) => &t.name,
+        Item::TypeAlias(t) => &t.name,
         _ => return None,
     })
 }
@@ -72,6 +73,8 @@ fn is_std(first: &str) -> bool {
 
 struct Resolver {
     mods: HashMap<String, ModInfo>,
+    /// battery crates: root modules every module can name (Rust's extern prelude)
+    externs: Vec<String>,
 }
 
 impl Resolver {
@@ -85,6 +88,9 @@ impl Resolver {
                         return Err(Diag::new("H011", format!("the name `{}` is defined multiple times", md.name), md.pos));
                     }
                     let path = join(m, &md.name);
+                    if md.ext {
+                        self.externs.push(md.name.clone());
+                    }
                     self.mods.insert(path.clone(), ModInfo { parent: Some(m.to_string()), ..Default::default() });
                     let inner = md.items.as_deref().unwrap_or(&[]);
                     self.collect(&path, inner, &md.vis)?;
@@ -140,6 +146,9 @@ impl Resolver {
                     i = 1;
                 } else if let Some((Target::Module(p), _)) = info.aliases.get(first) {
                     cur = p.clone();
+                    i = 1;
+                } else if self.externs.iter().any(|x| x == first) {
+                    cur = first.to_string();
                     i = 1;
                 } else {
                     return Ok(None);
@@ -261,9 +270,160 @@ impl Resolver {
     }
 }
 
+/// A type alias: generic parameter names and the aliased path, made
+/// absolute (resolvable from any module).
+struct Alias {
+    generics: Vec<String>,
+    body: Path,
+}
+
+/// Replace the type parameters `ps` by `args` in a type.
+fn subst_ty(t: &mut TypeExpr, ps: &[String], args: &[TypeExpr]) {
+    if let TypeExpr::Path(p) = t {
+        if p.segs.len() == 1 && p.segs[0].generics.is_empty() {
+            if let Some(i) = ps.iter().position(|x| *x == p.segs[0].name) {
+                *t = args[i].clone();
+                return;
+            }
+        }
+    }
+    match t {
+        TypeExpr::Path(p) => subst_path(p, ps, args),
+        TypeExpr::Ref(_, i, _, _) | TypeExpr::Slice(i, _) | TypeExpr::Array(i, _, _) => subst_ty(i, ps, args),
+        TypeExpr::Tuple(ts, _) | TypeExpr::Dyn(ts, _) | TypeExpr::Impl(ts, _) => ts.iter_mut().for_each(|x| subst_ty(x, ps, args)),
+        TypeExpr::Fn(xs, r, _) => {
+            xs.iter_mut().for_each(|x| subst_ty(x, ps, args));
+            if let Some(r) = r {
+                subst_ty(r, ps, args);
+            }
+        }
+        TypeExpr::Never(_) | TypeExpr::Infer(_) => {}
+    }
+}
+
+fn subst_path(p: &mut Path, ps: &[String], args: &[TypeExpr]) {
+    for s in p.segs.iter_mut() {
+        s.generics.iter_mut().for_each(|g| subst_ty(g, ps, args));
+        s.assoc.iter_mut().for_each(|(_, g)| subst_ty(g, ps, args));
+    }
+}
+
+/// Does the type mention one of the names `ps`?
+fn mentions(t: &TypeExpr, ps: &[String]) -> bool {
+    match t {
+        TypeExpr::Path(p) => p.segs.iter().any(|s| {
+            (p.segs.len() == 1 && ps.contains(&s.name))
+                || s.generics.iter().any(|g| mentions(g, ps))
+                || s.assoc.iter().any(|(_, g)| mentions(g, ps))
+        }),
+        TypeExpr::Ref(_, i, _, _) | TypeExpr::Slice(i, _) | TypeExpr::Array(i, _, _) => mentions(i, ps),
+        TypeExpr::Tuple(ts, _) | TypeExpr::Dyn(ts, _) | TypeExpr::Impl(ts, _) => ts.iter().any(|x| mentions(x, ps)),
+        TypeExpr::Fn(xs, r, _) => xs.iter().any(|x| mentions(x, ps)) || r.as_ref().is_some_and(|r| mentions(r, ps)),
+        TypeExpr::Never(_) | TypeExpr::Infer(_) => false,
+    }
+}
+
+impl Resolver {
+    /// Absolute key of the item a one-segment name means in module `m`.
+    fn item_key(&self, m: &str, name: &str) -> Option<String> {
+        let info = self.mods.get(m)?;
+        if info.items.contains_key(name) {
+            return Some(abs_key(m, name));
+        }
+        match info.aliases.get(name) {
+            Some((Target::Item(k), _)) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    /// Make a path written in module `m` resolvable from any module: module
+    /// paths and local items become absolute keys, std imports full std paths.
+    fn absolutize(&self, m: &str, p: &mut Path, std_uses: &HashMap<String, HashMap<String, Vec<String>>>) -> MResult<()> {
+        if p.segs.len() >= 2 {
+            self.rewrite(m, p)?;
+        }
+        if p.segs.len() == 1 && !p.segs[0].name.starts_with("crate::") {
+            let name = p.segs[0].name.clone();
+            if let Some(k) = self.item_key(m, &name) {
+                p.segs[0].name = k;
+            } else if let Some(full) = std_uses.get(m).and_then(|u| u.get(&name)) {
+                let last = p.segs[0].clone();
+                let mut segs: Vec<PathSeg> = full[..full.len() - 1]
+                    .iter()
+                    .map(|n| PathSeg { name: n.clone(), generics: vec![], assoc: vec![], lifetimes: vec![], pos: last.pos })
+                    .collect();
+                segs.push(PathSeg { name: full[full.len() - 1].clone(), ..last });
+                p.segs = segs;
+            }
+        }
+        for s in p.segs.iter_mut() {
+            for g in s.generics.iter_mut().chain(s.assoc.iter_mut().map(|(_, g)| g)) {
+                let mut err = None;
+                walk_ty(g, &mut |q: &mut Path| {
+                    if err.is_none() {
+                        if let Err(e) = self.absolutize(m, q, std_uses) {
+                            err = Some(e);
+                        }
+                    }
+                });
+                if let Some(e) = err {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Expand a path whose head names a type alias (`Map<String, Value>`,
+/// `Map::new`): the aliased path with the arguments substituted (without
+/// arguments, the parameters are left to inference).
+fn expand_alias(p: &mut Path, m: &str, r: &Resolver, aliases: &HashMap<String, Alias>) -> MResult<()> {
+    for _ in 0..16 {
+        let head = &p.segs[0].name;
+        let key = if head.starts_with("crate::") {
+            head.clone()
+        } else {
+            match r.item_key(m, head) {
+                Some(k) => k,
+                None => return Ok(()),
+            }
+        };
+        let a = match aliases.get(&key) {
+            Some(a) => a,
+            None => return Ok(()),
+        };
+        let args = p.segs[0].generics.clone();
+        let mut body = a.body.clone();
+        if !args.is_empty() {
+            if args.len() != a.generics.len() {
+                return Err(Diag::new(
+                    "H004",
+                    format!("type alias takes {} generic arguments but {} were supplied", a.generics.len(), args.len()),
+                    p.pos,
+                ));
+            }
+            subst_path(&mut body, &a.generics, &args);
+        } else if !a.generics.is_empty() {
+            for s in body.segs.iter_mut() {
+                if s.generics.iter().any(|g| mentions(g, &a.generics)) {
+                    s.generics.clear();
+                }
+            }
+        }
+        let pos = p.segs[0].pos;
+        for s in body.segs.iter_mut() {
+            s.pos = pos;
+        }
+        body.segs.extend(p.segs[1..].iter().cloned());
+        p.segs = body.segs;
+    }
+    Err(Diag::new("H002", "type alias expands too deeply (a cycle?)", p.pos))
+}
+
 /// Flatten modules, resolve imports and rewrite module paths.
 pub fn flatten(prog: &Program) -> MResult<Flat> {
-    let mut r = Resolver { mods: HashMap::new() };
+    let mut r = Resolver { mods: HashMap::new(), externs: vec![] };
     r.mods.insert(String::new(), ModInfo::default());
     let root_vis = vec![true; prog.items.len()];
     r.collect("", &prog.items, &root_vis)?;
@@ -277,9 +437,39 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
         })
         .collect();
     r.resolve_uses(&uses)?;
+    // std imports per module (name -> full path), for alias bodies
+    let mut std_uses: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+    for (m, u) in &uses {
+        for (path, alias, _) in &u.entries {
+            if let (Some(a), Some(first)) = (alias, path.first()) {
+                if is_std(first) {
+                    std_uses.entry(m.clone()).or_default().insert(a.clone(), path.clone());
+                }
+            }
+        }
+    }
+    // type aliases, their bodies resolvable from any module
+    let mut aliases: HashMap<String, Alias> = HashMap::new();
+    for (m, it) in &flat_items {
+        if let Item::TypeAlias(t) = it {
+            let mut body = match &t.ty {
+                TypeExpr::Path(p) => p.clone(),
+                other => return Err(Diag::new("H010", "a type alias of a non-path type is not supported in v0", other.pos())),
+            };
+            // the alias's own parameters stay as they are
+            let saved: Vec<String> = t.generics.clone();
+            if !(body.segs.len() == 1 && saved.contains(&body.segs[0].name)) {
+                r.absolutize(m, &mut body, &std_uses)?;
+            }
+            aliases.insert(abs_key(m, &t.name), Alias { generics: t.generics.clone(), body });
+        }
+    }
     // rewrite paths
     let mut out = Vec::new();
     for (m, mut it) in flat_items {
+        if let Item::TypeAlias(_) = it {
+            continue;
+        }
         if let Item::Use(u) = &mut it {
             // keep std imports and enum-variant imports for the checker
             let mut keep = Vec::new();
@@ -290,6 +480,8 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
                     continue;
                 }
                 match r.resolve(&m, &segs, *pos)? {
+                    // a type alias is expanded where it is used
+                    Some((_, Target::Item(k))) if aliases.contains_key(&k) => {}
                     Some((n, Target::Item(k))) if n < segs.len() || alias.is_none() => {
                         let mut np = vec![k];
                         np.extend(path[n..].iter().cloned());
@@ -304,7 +496,9 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
             let mut err = None;
             walk_item(&mut it, &mut |p: &mut Path| {
                 if err.is_none() {
-                    if let Err(e) = r.rewrite(&m, p) {
+                    if let Err(e) =
+                        r.rewrite(&m, p).and_then(|_| if aliases.is_empty() { Ok(()) } else { expand_alias(p, &m, &r, &aliases) })
+                    {
                         err = Some(e);
                     }
                 }
@@ -393,7 +587,7 @@ fn walk_item(it: &mut Item, f: &mut dyn FnMut(&mut Path)) {
                 walk_fn(fd, f);
             }
         }
-        Item::Use(_) | Item::Mod(_) => {}
+        Item::Use(_) | Item::Mod(_) | Item::TypeAlias(_) => {}
     }
 }
 

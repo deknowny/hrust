@@ -105,6 +105,8 @@ pub struct AdtDef {
     pub variants: Vec<VariantDef>,
     pub derives: HashSet<String>,
     pub display: Option<FnId>,
+    /// manual `impl Debug`
+    pub debug: Option<FnId>,
     pub default_fn: Option<FnId>,
     pub from: Vec<(Ty, FnId)>,
     pub methods: HashMap<String, FnId>,
@@ -369,6 +371,8 @@ pub struct Checker {
     pending: Vec<Pending>,
     sigs: Vec<MethodSig>,
     assoc_sigs: Vec<MethodSig>,
+    /// typing a builtin signature: std type names need no `use`
+    in_builtin_sig: bool,
     uninit_locals: HashSet<LocalId>,
     node_pos: HashMap<NodeId, Pos>,
     deferred_uses: Vec<(String, UseDecl)>,
@@ -429,6 +433,9 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("string::String", "String"),
     ("string::ToString", "ToString"),
     ("vec::Vec", "Vec"),
+    ("result::Result", "Result"),
+    ("option::Option", "Option"),
+    ("boxed::Box", "Box"),
     ("convert::From", "From"),
     ("convert::Into", "Into"),
     ("ops", "mod:ops"),
@@ -630,6 +637,7 @@ impl Checker {
             pending: vec![],
             sigs: vec![],
             assoc_sigs: vec![],
+            in_builtin_sig: false,
             uninit_locals: HashSet::new(),
             node_pos: HashMap::new(),
             deferred_uses: vec![],
@@ -924,6 +932,7 @@ impl Checker {
             variants: vec![],
             derives: derives.iter().cloned().collect(),
             display: None,
+            debug: None,
             default_fn: None,
             from: vec![],
             methods: HashMap::new(),
@@ -1726,7 +1735,7 @@ impl Checker {
                 Some(TraitRef::Std(t)) => {
                     let ok = matches!(
                         (t.as_str(), f.name.as_str()),
-                        ("Display", "fmt") | ("Default", "default") | ("From", "from") | ("Iterator", "next")
+                        ("Display", "fmt") | ("Debug", "fmt") | ("Default", "default") | ("From", "from") | ("Iterator", "next")
                     ) || op_method(t) == Some(f.name.as_str());
                     if !ok || (t == "From" && self.fns[id as usize].params.len() != 1) {
                         return Err(Diag::new("H014", format!("method `{}` is not a member of trait `{}`", f.name, t), f.pos));
@@ -1734,6 +1743,10 @@ impl Checker {
                     if let Some(a) = plain_adt {
                         match t.as_str() {
                             "Display" => self.adts[a as usize].display = Some(id),
+                            "Debug" => {
+                                self.adts[a as usize].debug = Some(id);
+                                self.adts[a as usize].derives.insert("Debug".to_string());
+                            }
                             "Default" => self.adts[a as usize].default_fn = Some(id),
                             "From" => {
                                 let from_ty = self.fns[id as usize].params[0].clone();
@@ -1743,6 +1756,8 @@ impl Checker {
                         }
                     } else if t == "From" {
                         return Err(Diag::new("H010", "`impl From` is supported for non-generic structs and enums in v0", im.pos));
+                    } else if t == "Debug" {
+                        return Err(Diag::new("H010", "manual `impl Debug` is supported for non-generic structs and enums in v0", im.pos));
                     }
                 }
                 Some(TraitRef::User(tid)) => {
@@ -1812,9 +1827,8 @@ impl Checker {
         }
         let canon = self.canon_path(&names);
         match canon.as_deref() {
-            Some("Display") | Some("Default") | Some("From") | Some("Iterator") => Ok(TraitRef::Std(canon.unwrap())),
+            Some("Display") | Some("Debug") | Some("Default") | Some("From") | Some("Iterator") => Ok(TraitRef::Std(canon.unwrap())),
             Some(c) if op_method(c).is_some() => Ok(TraitRef::Std(c.to_string())),
-            Some("Debug") => Err(Diag::new("H010", "manual `impl Debug` is not supported in v0; use #[derive(Debug)]", p.pos)),
             Some(c @ ("Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash")) => {
                 Err(Diag::new("H010", format!("manual `impl {}` is not supported in v0; use #[derive({})]", c, c), p.pos))
             }
@@ -1833,6 +1847,11 @@ impl Checker {
             return None;
         }
         let first = names[0];
+        if self.in_builtin_sig && names.len() == 1 && !self.imports.contains_key(first) {
+            if let Some((_, c)) = STD_ITEMS.iter().find(|(_, c)| *c == first) {
+                return Some(c.to_string());
+            }
+        }
         if first == "std" || first == "core" || first == "alloc" {
             let rest = names[1..].join("::");
             return STD_ITEMS.iter().find(|(p, _)| *p == rest).map(|(_, c)| c.trim_start_matches("mod:").to_string());
@@ -4707,6 +4726,7 @@ impl Checker {
         };
         let r = self.resolve(recv);
         match &r {
+            Ty::Int(IntTy::U8) => vec![("u8", m.clone()), ("int", m.clone()), ("any", m)],
             Ty::Int(_) => vec![("int", m.clone()), ("any", m)],
             Ty::Float(_) => vec![("float", m.clone()), ("any", m)],
             Ty::Var(_) => match self.var_kind(&r) {
@@ -4777,15 +4797,20 @@ impl Checker {
         if let Some(st) = self_ty {
             env.insert("Self".into(), st.clone());
         }
-        let mut params = Vec::new();
-        for p in &params_te {
-            params.push(self.ty_of_env(p, Some(&env))?);
-        }
-        let ret = match &ret_te {
-            Some(r) => self.ty_of_env(r, Some(&env))?,
-            None => Ty::unit(),
-        };
-        Ok((params, ret))
+        self.in_builtin_sig = true;
+        let r = (|| {
+            let mut params = Vec::new();
+            for p in &params_te {
+                params.push(self.ty_of_env(p, Some(&env))?);
+            }
+            let ret = match &ret_te {
+                Some(r) => self.ty_of_env(r, Some(&env))?,
+                None => Ty::unit(),
+            };
+            Ok((params, ret))
+        })();
+        self.in_builtin_sig = false;
+        r
     }
 
     /// Find a builtin method: (native key, self kind, param types, return type, kind).
@@ -6313,7 +6338,28 @@ impl Checker {
                 Ok(true)
             }
             Pending::Bound(t, tr, pos) => {
-                let z = strip_all(&self.zonk(t));
+                let mut z = strip_all(&self.zonk(t));
+                if let (Ty::Var(_), Some(VarKind::Int)) = (&z, self.var_kind(&z)) {
+                    // an integer literal bounded by a trait implemented for one integer
+                    // type takes that type (`v.get(0)` with `impl Index for usize`), as rustc
+                    const ALL: [IntTy; 10] = [
+                        IntTy::I8,
+                        IntTy::I16,
+                        IntTy::I32,
+                        IntTy::I64,
+                        IntTy::Isize,
+                        IntTy::U8,
+                        IntTy::U16,
+                        IntTy::U32,
+                        IntTy::U64,
+                        IntTy::Usize,
+                    ];
+                    let fits: Vec<IntTy> = ALL.iter().cloned().filter(|i| self.satisfies(&Ty::Int(*i), tr)).collect();
+                    if fits.len() == 1 {
+                        self.unify(&z, &Ty::Int(fits[0]), *pos)?;
+                        z = Ty::Int(fits[0]);
+                    }
+                }
                 if has_var(&z) {
                     if !last {
                         return Ok(false);

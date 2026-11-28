@@ -133,6 +133,8 @@ pub struct LocalDecl {
     pub may_ref: bool,
     /// the value behind the reference(s) can hold references
     pub pointee_may_ref: bool,
+    /// a promoted constant (`&5`, `&NULL`): borrows of it are `'static`
+    pub promoted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -256,7 +258,7 @@ impl<'a> Builder<'a> {
     fn new_local(&mut self, ty: Ty, name: Option<String>, temp: bool, arg: bool) -> Local {
         let may_ref = self.may_ref(&ty);
         let pointee_may_ref = self.may_ref(ty.strip());
-        self.body.locals.push(LocalDecl { ty, name, temp, arg, may_ref, pointee_may_ref });
+        self.body.locals.push(LocalDecl { ty, name, temp, arg, may_ref, pointee_may_ref, promoted: false });
         self.body.locals.len() as u32 - 1
     }
 
@@ -561,9 +563,10 @@ impl<'a> Builder<'a> {
     }
 
     fn place_or_temp(&mut self, e: &Expr) -> Place {
-        if is_const_expr(e) {
+        if is_const_expr(self.ck, e) {
             // constant promotion: `&[1, 2]`, `&5` borrow a 'static value
             let l = self.new_local(self.ty(e.id), None, true, false);
+            self.body.locals[l as usize].promoted = true;
             self.konst(&Place::local(l), e.pos);
             return Place::local(l);
         }
@@ -869,6 +872,53 @@ impl<'a> Builder<'a> {
         (0..self.loops.len()).rev().find(|&i| label.is_none() || self.loops[i].label == *label)
     }
 
+    /// [`Self::flows`] narrowed by the callee's signature: a loan can only be stored
+    /// behind a `&mut` argument whose type shares a named lifetime (or a type
+    /// parameter) with the argument it comes from; elided lifetimes are all
+    /// distinct, as in rustc (`fn f(&mut self, out: &mut String)` stores nothing).
+    fn flows_sig(&mut self, ops: &[Use], f: Option<FnId>) {
+        let f = match f {
+            Some(f) => f,
+            None => return self.flows(ops),
+        };
+        let fd = &self.ck.fns[f as usize];
+        let gens: Vec<String> = fd.decl.generics.iter().map(|g| g.name.clone()).collect();
+        // per parameter: (named lifetimes, mentions a type parameter or is `self`)
+        let mut sigs: Vec<(Vec<String>, bool)> = Vec::new();
+        if fd.decl.self_param.is_some() {
+            sigs.push((vec![], true));
+        }
+        for p in &fd.decl.params {
+            let mut l = Vec::new();
+            let mut g = false;
+            ty_lifetimes(&p.ty, &gens, &mut l, &mut g);
+            sigs.push((l, g));
+        }
+        let locals: Vec<Option<Local>> = ops.iter().map(|u| u.place().map(|p| p.local)).collect();
+        if sigs.len() != locals.len() {
+            return self.flows(ops);
+        }
+        for (k, v) in locals.iter().enumerate() {
+            let v = match v {
+                Some(v) => *v,
+                None => continue,
+            };
+            let from: Vec<Local> = locals
+                .iter()
+                .enumerate()
+                .filter(|(j, x)| {
+                    *j != k
+                        && x.is_some_and(|x| x != v && !matches!(self.body.locals[x as usize].ty, Ty::Fn(..)))
+                        && (sigs[*j].1 || (sigs[k].1 && !sigs[*j].0.is_empty()) || sigs[*j].0.iter().any(|l| sigs[k].0.contains(l)))
+                })
+                .filter_map(|(_, x)| *x)
+                .collect();
+            if !from.is_empty() {
+                self.push(Stmt::Flow { via: v, from });
+            }
+        }
+    }
+
     /// After a call: loans in the arguments may be stored behind `&mut` arguments.
     fn flows(&mut self, ops: &[Use]) {
         let locals: Vec<Local> = ops.iter().filter_map(|u| u.place().map(|p| p.local)).collect();
@@ -909,7 +959,11 @@ impl<'a> Builder<'a> {
         for a in args {
             ops.push(self.operand(a, false));
         }
-        self.flows(&ops);
+        let callee_fn = match &res {
+            Some(Res::Fn(f)) => Some(*f),
+            _ => None,
+        };
+        self.flows_sig(&ops, callee_fn);
         let keep_fns = holds_fn(&self.ty(e.id));
         let first_arg = ops.len() - args.len();
         let sig = match &res {
@@ -982,7 +1036,7 @@ impl<'a> Builder<'a> {
                         let t = self.temp(Ty::Ref(true, Box::new(recv_ty.clone())));
                         self.assign(&Place::local(t), Rvalue::Ref { mutable: true, place, pos: recv.pos }, recv.pos);
                         ops.insert(0, Use { op: Operand::Move(Place::local(t)), pos: recv.pos });
-                        self.flows(&ops);
+                        self.flows_sig(&ops, sig_fn);
                         let (flow, base) = match &sig {
                             Some((r, a)) => {
                                 let mut f = if *r == 2 { vec![0] } else { vec![] };
@@ -1007,7 +1061,7 @@ impl<'a> Builder<'a> {
         for a in args {
             ops.push(self.operand(a, false));
         }
-        self.flows(&ops);
+        self.flows_sig(&ops, sig_fn);
         let keep_fns = holds_fn(&self.ty(e.id));
         let flow: Vec<usize> = if !ret_may_ref {
             vec![]
@@ -1276,12 +1330,52 @@ fn base_of(recv: &Use, base: &[Local]) -> Vec<Local> {
     recv.place().map(|p| vec![p.local]).unwrap_or_default()
 }
 
+/// Named lifetimes of a parameter type; `generic`: it mentions a type parameter
+/// or a trait object / `impl Trait` (which may hide references).
+fn ty_lifetimes(t: &TypeExpr, gens: &[String], out: &mut Vec<String>, generic: &mut bool) {
+    match t {
+        TypeExpr::Path(p) => {
+            if p.segs.len() == 1 && gens.contains(&p.segs[0].name) {
+                *generic = true;
+            }
+            for s in &p.segs {
+                for l in &s.lifetimes {
+                    if l.trim_start_matches('\'') != "static" {
+                        out.push(l.clone());
+                    }
+                }
+                for g in &s.generics {
+                    ty_lifetimes(g, gens, out, generic);
+                }
+                for (_, g) in &s.assoc {
+                    ty_lifetimes(g, gens, out, generic);
+                }
+            }
+        }
+        TypeExpr::Ref(_, i, _, l) => {
+            if let Some(l) = l {
+                let n = l.trim_start_matches('\'');
+                if n != "static" && n != "_" {
+                    out.push(l.clone());
+                }
+            }
+            ty_lifetimes(i, gens, out, generic);
+        }
+        TypeExpr::Slice(i, _) | TypeExpr::Array(i, _, _) => ty_lifetimes(i, gens, out, generic),
+        TypeExpr::Tuple(ts, _) => ts.iter().for_each(|x| ty_lifetimes(x, gens, out, generic)),
+        TypeExpr::Fn(..) | TypeExpr::Dyn(..) | TypeExpr::Impl(..) => *generic = true,
+        TypeExpr::Never(_) | TypeExpr::Infer(_) => {}
+    }
+}
+
 /// A constant expression that rustc promotes to a `'static` value when borrowed.
-fn is_const_expr(e: &Expr) -> bool {
+fn is_const_expr(ck: &Checked, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Lit(_) => true,
-        ExprKind::Unary(UnOp::Neg, x) => is_const_expr(x),
-        ExprKind::Array(es) | ExprKind::Tuple(es) => !es.is_empty() && es.iter().all(is_const_expr),
+        // `&NULL` with `const NULL: Value = Value::Null;`, `&i64::MAX`, `&Value::Null`
+        ExprKind::Path(_) => matches!(ck.t.res.get(&e.id), Some(Res::Const(_) | Res::NumConst(_) | Res::Variant(_))),
+        ExprKind::Unary(UnOp::Neg, x) => is_const_expr(ck, x),
+        ExprKind::Array(es) | ExprKind::Tuple(es) => !es.is_empty() && es.iter().all(|x| is_const_expr(ck, x)),
         _ => false,
     }
 }

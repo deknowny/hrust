@@ -1,0 +1,87 @@
+// serde_json subset: parsing, printing, numbers, errors, indexing, accessors.
+use serde_json::{Map, Number, Value};
+
+fn show(s: &str) {
+    match serde_json::from_str::<Value>(s) {
+        Ok(v) => println!("ok {} | {:?}", v, v),
+        Err(e) => println!("err {} | {:?} | {} {} {:?} {}", e, e, e.line(), e.column(), e.classify(), e.is_eof()),
+    }
+}
+
+fn main() {
+    let docs = [
+        "null", "true", " false ", "0", "-0", "42", "-17", "18446744073709551615", "18446744073709551616",
+        "-9223372036854775808", "-9223372036854775809", "123456789012345678901234567890",
+        "1.5", "-2.25e3", "1e15", "1e16", "1E-5", "1e-6", "0.1", "0.30000000000000004", "5e-324",
+        "1.7976931348623157e308", "1e400", "1e-400", "-1e-400", "2.5E+10", "100000000000000000000000.5",
+        "0.000000000000000000000000000000000000000000001234567890123456789",
+        "\"plain\"", "\"esc \\\" \\\\ \\/ \\b \\f \\n \\r \\t\"", "\"\\u00e9\\u4e2d\\ud83d\\ude00\"", "\"caf\u{e9} \u{4e2d}\"",
+        "[]", "{}", "[1, [2, [3, []]], {\"a\": {}}]", "{\"b\": 1, \"a\": 2, \"b\": 3}", "  \n\t[ 1 ,\r\n 2 ]  ",
+        "", " ", "[1,", "{\"a\" 1}", "[1 2]", "tru", "nul", "fals", "\"\\x\"", "01", "1.", "1.e3", "-", "-a", "[1]x", "{\"a\":1,}",
+        "\"a\nb\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"", "\"\\u12\"", "\"\\u12g4\"", "1e999", "{1:2}", "[", "{", "{\"a\"", "{\"a\":",
+        "\n\n  [1,\n  2,,]", "[-]", "1e", "1e+", "1e+x", "[1,]", "{,}", "-01", "\"abc", "[\"a\" \"b\"]", "  {\"a\" : [1, {\"b\": null}]}  x",
+        "{\"a\":1 \"b\":2}", "[1] [2]", "\u{feff}1",
+    ];
+    for d in docs.iter() {
+        show(d);
+    }
+    // nesting: 127 levels parse, 128 hit the recursion limit
+    let deep_ok = format!("{}{}", "[".repeat(127), "]".repeat(127));
+    println!("{}", serde_json::from_str::<Value>(&deep_ok).is_ok());
+    show(&format!("{}{}", "[".repeat(128), "]".repeat(128)));
+
+    let text = r#"{"name": "hrust", "tags": ["vm", "rust", 3], "n": -5, "big": 18446744073709551615,
+        "pi": 3.14159, "ok": true, "none": null, "nested": {"list": [{"id": 1}, {"id": 2}]}}"#;
+    let v: Value = serde_json::from_str(text).unwrap();
+    println!("{}", v);
+    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    println!("{:?}", v["tags"]);
+    println!("{} {} {} {}", v["name"], v["tags"][1], v["missing"], v["tags"][9]);
+    println!("{:?} {:?} {:?}", v["name"].as_str(), v["n"].as_i64(), v["n"].as_u64());
+    println!("{:?} {:?} {:?}", v["big"].as_u64(), v["big"].as_i64(), v["big"].as_f64());
+    println!("{:?} {:?} {:?}", v["pi"].as_f64(), v["ok"].as_bool(), v["none"].as_null());
+    println!("{} {} {} {}", v.is_object(), v["tags"].is_array(), v["n"].is_i64(), v["pi"].is_f64());
+    println!("{:?} {:?}", v.get("name"), v.get("nope"));
+    println!("{:?} {:?}", v["tags"].get(0), v["tags"].get(5));
+    println!("{:?}", v.pointer("/nested/list/1/id"));
+    println!("{:?}", v.pointer("/tags/x"));
+    println!("{}", v["nested"]["list"][0]["id"]);
+    if let Some(obj) = v.as_object() {
+        for (k, x) in obj.iter() {
+            println!("{} -> {}", k, x);
+        }
+        println!("{:?}", obj.keys().collect::<Vec<_>>());
+    }
+    let sum: i64 = v["nested"]["list"].as_array().unwrap().iter().map(|x| x["id"].as_i64().unwrap()).sum();
+    println!("sum {}", sum);
+
+    // building and mutating
+    let mut out = Value::Null;
+    out["a"] = Value::from(1);
+    out["b"] = Value::from("two");
+    out["c"] = Value::Array(vec![Value::from(true), Value::Null, Value::from(2.5)]);
+    out["d"]["e"] = Value::from(-3i64);
+    if let Some(a) = out["c"].as_array_mut() {
+        a.push(Value::from(u64::MAX));
+    }
+    out["c"][0] = Value::Bool(false);
+    let mut m = Map::new();
+    m.insert("z".to_string(), Value::String("last".to_string()));
+    m.insert("y".to_string(), Value::from(vec![Value::from(1), Value::from(2)]));
+    out["m"] = Value::Object(m);
+    println!("{}", out);
+    println!("{}", serde_json::to_string(&out).unwrap());
+    let old = out["b"].take();
+    println!("{} {}", old, out["b"]);
+    println!("{}", out == out.clone());
+    println!("{:?}", Number::from_f64(f64::NAN));
+    println!("{}", Value::from(f64::INFINITY));
+    println!("{:?}", Value::from(0.5));
+    println!("{}", serde_json::to_string("quote \" back \\ ctl \u{1} \u{1f} del \u{7f} ls \u{2028}").unwrap());
+    println!("{}", serde_json::to_string(&vec![1i64, -2, 3]).unwrap());
+    println!("{}", serde_json::to_string(&vec![Some("x"), None]).unwrap());
+    println!("{}", serde_json::to_string(&vec![0.1f64, 1e21, -0.0, 7.0, f64::NAN]).unwrap());
+    println!("{}", serde_json::to_string_pretty(&serde_json::to_value(vec![vec![1i64], vec![]]).unwrap()).unwrap());
+    let round: Value = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+    println!("{}", round == v);
+}

@@ -442,6 +442,7 @@ impl<'a> Compiler<'a> {
         let mut def = self.ck.adts[a as usize].clone();
         def.generics.clear();
         def.display = None;
+        def.debug = None;
         def.default_fn = None;
         def.from.clear();
         self.adts.push(def);
@@ -564,16 +565,44 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// `IndexMut::index_mut` for the indexed value's type.
-    fn index_mut_fn(&mut self, b: &Expr, pos: Pos) -> CResult<u32> {
+    /// `IndexMut::index_mut` for the indexed value's type and the index type
+    /// (`impl IndexMut<usize>` next to `impl IndexMut<&str>`).
+    fn index_mut_fn(&mut self, b: &Expr, i: &Expr, pos: Pos) -> CResult<u32> {
         let bt = self.ck.t.ty.get(&b.id).cloned().unwrap_or_else(Ty::unit);
         let bt = self.concrete(&bt);
-        let (ii, args) = match find_impl(&self.ck.impls, &TraitRef::Std("IndexMut".into()), &bt) {
-            Some(x) => x,
-            None => return Err(Diag::new("H006", "cannot assign through an index: the type does not implement `IndexMut`", pos)),
-        };
-        let f = self.ck.impls[ii as usize].methods["index_mut"];
-        Ok(self.instance(f, args))
+        let it = self.ck.t.ty.get(&i.id).cloned().unwrap_or_else(Ty::unit);
+        let it = crate::check::strip_all(&self.concrete(&it));
+        let tr = TraitRef::Std("IndexMut".into());
+        let mut found = None;
+        for im in self.ck.impls.iter() {
+            if im.trait_.as_ref() != Some(&tr) {
+                continue;
+            }
+            let mut binds = HashMap::new();
+            if !crate::check::match_ty(&im.self_ty, &bt, &mut binds) {
+                continue;
+            }
+            let f = match im.methods.get("index_mut") {
+                Some(&f) => f,
+                None => continue,
+            };
+            let p1 = self.ck.fns[f as usize].params.get(1).map(crate::check::strip_all);
+            let ok = match &p1 {
+                Some(p) => crate::check::match_ty(p, &it, &mut binds),
+                None => true,
+            };
+            if ok || found.is_none() {
+                let args: Vec<Ty> = im.generics.iter().map(|g| binds.get(g).cloned().unwrap_or_else(Ty::unit)).collect();
+                found = Some((f, args));
+                if ok {
+                    break;
+                }
+            }
+        }
+        match found {
+            Some((f, args)) => Ok(self.instance(f, args)),
+            None => Err(Diag::new("H006", "cannot assign through an index: the type does not implement `IndexMut`", pos)),
+        }
     }
 
     /// Function index of a method call target at `node`.
@@ -1091,7 +1120,7 @@ impl<'a> Compiler<'a> {
                 let bt = self.ty(b.id);
                 if self.ck.t.res.contains_key(&e.id) {
                     // `IndexMut::index_mut(&mut b, i)` returns the place
-                    let f = self.index_mut_fn(b, e.pos)?;
+                    let f = self.index_mut_fn(b, i, e.pos)?;
                     let base = self.alloc_n(2);
                     let br = self.place_ref(b)?;
                     self.emit(Op::Move(base, br));

@@ -136,6 +136,20 @@ char fn to_uppercase(self) -> Iter<char>
 char fn to_lowercase(self) -> Iter<char>
 char fn len_utf8(self) -> usize
 char fn eq_ignore_ascii_case(&self, o: &char) -> bool
+u8 fn is_ascii(&self) -> bool
+u8 fn is_ascii_digit(&self) -> bool
+u8 fn is_ascii_hexdigit(&self) -> bool
+u8 fn is_ascii_alphabetic(&self) -> bool
+u8 fn is_ascii_alphanumeric(&self) -> bool
+u8 fn is_ascii_uppercase(&self) -> bool
+u8 fn is_ascii_lowercase(&self) -> bool
+u8 fn is_ascii_punctuation(&self) -> bool
+u8 fn is_ascii_whitespace(&self) -> bool
+u8 fn is_ascii_graphic(&self) -> bool
+u8 fn is_ascii_control(&self) -> bool
+u8 fn to_ascii_uppercase(&self) -> u8
+u8 fn to_ascii_lowercase(&self) -> u8
+u8 fn eq_ignore_ascii_case(&self, o: &u8) -> bool
 bool fn then_some<T>(self, t: T) -> Option<T>
 bool fn then<T>(self, f: impl FnOnce() -> T) -> Option<T>
 str fn len(&self) -> usize

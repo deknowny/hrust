@@ -735,7 +735,7 @@ impl<'a> Parser<'a> {
             let file_mod = self.is_punct(";");
             if file_mod && self.load.is_none() {
                 self.bump();
-                return Ok((Item::Mod(ModDecl { name, pos: npos, items: None, vis: vec![], file: pos.file }), is_pub));
+                return Ok((Item::Mod(ModDecl { name, pos: npos, items: None, vis: vec![], file: pos.file, ext: false }), is_pub));
             }
             let scope = self.macros.len();
             let saved = std::mem::take(&mut self.hoisted);
@@ -764,7 +764,7 @@ impl<'a> Parser<'a> {
                 items.push(h);
                 vis.push(false);
             }
-            return Ok((Item::Mod(ModDecl { name, pos: npos, items: Some(items), vis, file: pos.file }), is_pub));
+            return Ok((Item::Mod(ModDecl { name, pos: npos, items: Some(items), vis, file: pos.file, ext: false }), is_pub));
         }
         if self.is_kw("use") {
             let mut it = self.use_decl()?;
@@ -788,7 +788,15 @@ impl<'a> Parser<'a> {
                 "use" => self.use_decl(),
                 "trait" => self.trait_decl(),
                 "static" => Err(Diag::new("H010", "`static` items are not supported in v0 (use `const`)", pos)),
-                "type" => Err(Diag::new("H010", "type aliases are not supported in v0", pos)),
+                "type" => {
+                    self.expect_kw("type")?;
+                    let (name, npos) = self.ident()?;
+                    let generics = if self.is_punct("<") { self.generic_params()?.into_iter().map(|g| g.name).collect() } else { vec![] };
+                    self.expect_punct("=")?;
+                    let ty = self.ty()?;
+                    self.expect_punct(";")?;
+                    Ok(Item::TypeAlias(TypeAliasDecl { name, pos: npos, generics, ty }))
+                }
                 "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
                 "macro_rules" => Err(Diag::new("H010", "`macro_rules!` is not supported in v0", pos)),
                 "async" => Err(Diag::new("H010", "`async` is not supported in v0", pos)),
