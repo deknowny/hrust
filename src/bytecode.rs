@@ -71,6 +71,11 @@ pub enum Op {
     JmpIf(Reg, u32),
     JmpIfNot(Reg, u32),
     Call(u32, Reg, u32, Reg),
+    /// borrow-by-swap call of a `&mut self` method returning no borrow:
+    /// `(func, args, n, dst, recv)`. The receiver value is taken out of the
+    /// place `recv` refers to (or out of `recv` itself when it holds the
+    /// value) into argument 0, and put back when the callee returns.
+    CallSwap(u32, Reg, u32, Reg, Reg),
     CallValue(Reg, Reg, u32, Reg),
     Native(u32, Reg, u32, Reg, u32),
     Ret(Reg),
@@ -120,6 +125,11 @@ pub enum Op {
     SubUK(Reg, Reg, i32),
     MulSK(Reg, Reg, i32),
     MulUK(Reg, Reg, i32),
+    /// i32 (the default integer type) add/sub
+    Add32(Reg, Reg, Reg),
+    Sub32(Reg, Reg, Reg),
+    Add32K(Reg, Reg, i32),
+    Sub32K(Reg, Reg, i32),
     /// `a % k` for u64/usize with `k > 0`
     RemUK(Reg, Reg, i32),
     /// wrapping add/sub/mul of 64-bit integers (same bits for i64 and u64)
@@ -232,6 +242,7 @@ impl Op {
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
             JmpIf(c, _) | JmpIfNot(c, _) | Ret(c) | Print(c, _) | Panic(c) => m(&[c]),
             Call(_, a, n, d) => m(&[d]).max(a + n),
+            CallSwap(_, a, n, d, s) => m(&[d, s]).max(a + n),
             CallValue(f, a, n, d) => m(&[f, d]).max(a + n),
             Native(_, a, n, d, _) => m(&[d]).max(a + n),
             MakeTuple(d, b, n) | MakeVec(d, b, n) | MakeEnum(d, _, b, n) | MakeClosure(d, _, b, n, _) => m(&[d]).max(b + n),
@@ -243,7 +254,8 @@ impl Op {
             IntoIter(d, s, _) => m(&[d, s]),
             IterNext(d, s, _) => m(&[d, s]),
             AddS(d, a, b) | SubS(d, a, b) | MulS(d, a, b) | AddU(d, a, b) | SubU(d, a, b) | MulU(d, a, b) => m(&[d, a, b]),
-            WAdd64(d, a, b) | WSub64(d, a, b) | WMul64(d, a, b) => m(&[d, a, b]),
+            WAdd64(d, a, b) | WSub64(d, a, b) | WMul64(d, a, b) | Add32(d, a, b) | Sub32(d, a, b) => m(&[d, a, b]),
+            Add32K(d, a, _) | Sub32K(d, a, _) => m(&[d, a]),
             AddSK(d, a, _) | SubSK(d, a, _) | AddUK(d, a, _) | SubUK(d, a, _) | RemUK(d, a, _) | MulSK(d, a, _) | MulUK(d, a, _) => {
                 m(&[d, a])
             }

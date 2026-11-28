@@ -52,6 +52,8 @@ hrust repl                                          # interactive session
 Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
 Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
 
+Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`(0..n).map(|x| …).sum()`) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Iterator fusion (P5) will remove this for fused chains.
+
 ```console
 $ hrust run --snapshot-on-signal long.hrs
 at 0 sum=0

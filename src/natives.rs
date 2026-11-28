@@ -272,6 +272,18 @@ enum MapRef<'a> {
 }
 
 impl MapRef<'_> {
+    /// Path element of the value under `k` (which must be present): the
+    /// entry's slot for hash maps (no rehashing on each access), the key for
+    /// ordered maps.
+    fn slot(&self, k: Value) -> PathElem {
+        match self {
+            MapRef::H(m) => match m.index.get(&k) {
+                Some(&i) => PathElem::Index(i),
+                None => PathElem::Key(k),
+            },
+            MapRef::B(_) => PathElem::Key(k),
+        }
+    }
     fn insert(&mut self, k: Value, v: Value) -> Option<Value> {
         match self {
             MapRef::H(m) => m.insert(k, v),
@@ -3063,10 +3075,19 @@ fn map_native(m: &str) -> Option<NativeFn> {
             let r = vm.raw(a, 0);
             let k = vm.arg(a, 1)?;
             let m = vm.deref(&r)?;
-            if map_get(&m, &k)?.is_none() {
-                return Ok(Value::none());
-            }
-            Ok(Value::some(sub_ref(&place_of(&r)?, PathElem::Key(k))))
+            let el = match &m {
+                Value::Map(h) => match h.index.get(&k) {
+                    Some(&i) => PathElem::Index(i),
+                    None => return Ok(Value::none()),
+                },
+                _ => {
+                    if map_get(&m, &k)?.is_none() {
+                        return Ok(Value::none());
+                    }
+                    PathElem::Key(k)
+                }
+            };
+            Ok(Value::some(sub_ref(&place_of(&r)?, el)))
         }),
         "contains_key" => n(|vm, a, _| {
             let m = vm.arg(a, 0)?;
@@ -3382,33 +3403,35 @@ fn entry_native(m: &str) -> Option<NativeFn> {
         "or_insert" => n(|vm, a, _| {
             let (r, k) = parts(vm, a)?;
             let v = vm.arg(a, 1)?;
-            let k2 = k.clone();
-            map_mut(vm, &r, |m| {
-                if !m.contains(&k2) {
-                    m.insert(k2, v);
+            let el = map_mut(vm, &r, |m| {
+                if !m.contains(&k) {
+                    m.insert(k.clone(), v);
                 }
-                Ok(())
+                Ok(m.slot(k))
             })?;
-            Ok(sub_ref(&place_of(&r)?, PathElem::Key(k)))
+            Ok(sub_ref(&place_of(&r)?, el))
         }),
         "or_insert_with" | "or_default" => {
             fn f(vm: &mut Vm, a: Args, x: u32, with: bool) -> VResult<Value> {
                 let (r, k) = parts(vm, a)?;
-                if !present(vm, &r, &k)? {
-                    let v = if with {
+                let v = if !present(vm, &r, &k)? {
+                    Some(if with {
                         let f = vm.arg(a, 1)?;
                         vm.call_value(&f, &[])?
                     } else {
                         let t = vm.ty(x);
                         vm.default_value(t)?
-                    };
-                    let k2 = k.clone();
-                    map_mut(vm, &r, |m| {
-                        m.insert(k2, v);
-                        Ok(())
-                    })?;
-                }
-                Ok(sub_ref(&place_of(&r)?, PathElem::Key(k)))
+                    })
+                } else {
+                    None
+                };
+                let el = map_mut(vm, &r, |m| {
+                    if let Some(v) = v {
+                        m.insert(k.clone(), v);
+                    }
+                    Ok(m.slot(k))
+                })?;
+                Ok(sub_ref(&place_of(&r)?, el))
             }
             if m == "or_insert_with" {
                 n(|vm, a, x| f(vm, a, x, true))

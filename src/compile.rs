@@ -1074,6 +1074,20 @@ impl<'a> Compiler<'a> {
                 Ok(PlaceC::Ref(r))
             }
             ExprKind::Unary(UnOp::Deref, inner) => {
+                // `*call()` where the call returns `&mut T`: the returned reference is the place
+                let is_place_expr = matches!(
+                    inner.kind,
+                    ExprKind::Path(_)
+                        | ExprKind::Field(..)
+                        | ExprKind::TupleField(..)
+                        | ExprKind::Index(..)
+                        | ExprKind::Unary(UnOp::Deref, _)
+                );
+                if !is_place_expr && matches!(self.ck.t.raw_ty.get(&inner.id), Some(Ty::Ref(true, _))) {
+                    let t = self.alloc();
+                    self.expr(inner, t)?;
+                    return Ok(PlaceC::Ref(t));
+                }
                 match self.place(inner)? {
                     PlaceC::Local(reg) => {
                         let r = self.alloc();
@@ -1131,6 +1145,25 @@ impl<'a> Compiler<'a> {
     /// A local of type `&mut T` used where `&mut T` is expected: pass the
     /// reference itself (reborrow) instead of a reference to its slot, so
     /// field access in the callee does not go through two levels.
+    /// Receiver register for `CallSwap`: a plain local (holding the value or a
+    /// `&mut` reference — the VM looks at what it holds at run time).
+    fn swap_src(&mut self, e: &Expr) -> Option<Reg> {
+        if !matches!(e.kind, ExprKind::Path(_)) || self.ck.t.coerce.contains_key(&e.id) {
+            return None;
+        }
+        let lid = match self.ck.t.res.get(&e.id) {
+            Some(Res::Local(lid)) => *lid,
+            _ => return None,
+        };
+        if let Some(Ty::Ref(false, _)) = self.ck.t.raw_locals.get(lid as usize) {
+            return None;
+        }
+        match self.st.locals.get(&lid) {
+            Some(Slot::Reg(r)) => Some(*r),
+            _ => None,
+        }
+    }
+
     fn reborrow_local(&mut self, e: &Expr) -> Option<Reg> {
         if !matches!(e.kind, ExprKind::Path(_)) || self.ck.t.coerce.contains_key(&e.id) {
             return None;
@@ -2105,6 +2138,27 @@ impl<'a> Compiler<'a> {
         let base = self.alloc_n(n);
         match res {
             Res::Method { target, self_kind, recv_iter } => {
+                // P4 borrow-by-swap: `recv.m(..)` with `fn m(&mut self, ..) -> scalar`
+                // on an inherent method. The callee gets the receiver's value in
+                // register 0 and the VM puts it back when it returns (no `&mut`
+                // place in the callee, so field access is direct). The return
+                // value cannot borrow from `self`, so nothing outlives the swap.
+                let ret_scalar = {
+                    let t = self.ty(e.id);
+                    matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(&t, Ty::Tuple(v) if v.is_empty())
+                };
+                if self_kind == SelfKind::RefMut && !recv_iter && ret_scalar && matches!(target, MethodTarget::User(_)) {
+                    let src = match self.swap_src(recv) {
+                        Some(r) => r,
+                        None => self.place_ref(recv)?,
+                    };
+                    for (i, a) in args.iter().enumerate() {
+                        self.expr_move(a, base + 1 + i as u32)?;
+                    }
+                    let f = self.target_fn(&target, e.id, name_pos)?.unwrap();
+                    self.emit_at(Op::CallSwap(f, base, n, dst, src), name_pos);
+                    return Ok(());
+                }
                 if self_kind == SelfKind::RefMut && !recv_iter {
                     let r = match self.reborrow_local(recv) {
                         Some(r) => r,

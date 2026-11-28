@@ -41,6 +41,10 @@ fn op(o: Op) -> Op {
             IntOp::Mul => MulU(d, a, b),
             _ => o,
         },
+        IBin(IntOp::Add, IntTy::I32, d, a, b) => Add32(d, a, b),
+        IBin(IntOp::Sub, IntTy::I32, d, a, b) => Sub32(d, a, b),
+        IBinK(IntOp::Add, IntTy::I32, d, a, k) => Add32K(d, a, k),
+        IBinK(IntOp::Sub, IntTy::I32, d, a, k) => Sub32K(d, a, k),
         IBinK(io, t, d, a, k) if is_s64(t) => match io {
             IntOp::Add => AddSK(d, a, k),
             IntOp::Sub => SubSK(d, a, k),
@@ -119,9 +123,10 @@ fn write_of(o: &Op) -> Option<Write> {
         AddS(d, _, _) | SubS(d, _, _) | MulS(d, _, _) | AddU(d, _, _) | SubU(d, _, _) | MulU(d, _, _) => Scalar(d),
         AddSK(d, _, _) | SubSK(d, _, _) | AddUK(d, _, _) | SubUK(d, _, _) | RemUK(d, _, _) | MulSK(d, _, _) | MulUK(d, _, _) => Scalar(d),
         WAdd64(d, _, _) | WSub64(d, _, _) | WMul64(d, _, _) => Scalar(d),
+        Add32(d, _, _) | Sub32(d, _, _) | Add32K(d, _, _) | Sub32K(d, _, _) => Scalar(d),
         Move(d, s) | Take(d, s) => Copy(d, s),
         Const(d, _) | Load(d, _) | StrAdd(d, _, _) | Variant(d, _) | FuncRef(d, _) => Any(d),
-        Call(_, _, _, d) | CallValue(_, _, _, d) | Native(_, _, _, d, _) => Any(d),
+        Call(_, _, _, d) | CallSwap(_, _, _, d, _) | CallValue(_, _, _, d) | Native(_, _, _, d, _) => Any(d),
         MakeTuple(d, _, _) | MakeVec(d, _, _) | MakeEnum(d, _, _, _) | MakeClosure(d, _, _, _, _) => Any(d),
         Field(d, _, _) | Proj(d, _, _) | ProjDeref(d, _) | Unref(d, _) | Index(d, _, _) => Any(d),
         ProjIndex(d, _, _, _) | ProjSlice(d, _, _, _) | RefLocal(d, _) | RefField(d, _, _) | RefIndex(d, _, _) => Any(d),
@@ -176,6 +181,17 @@ pub fn heap_regs(prog: &mut Program) {
             }
             let w = match *o {
                 Op::Call(func, _, _, d) if scalar_ret.get(func as usize) == Some(&true) => Some(Write::Scalar(d)),
+                Op::CallSwap(func, _, _, d, s) => {
+                    // the receiver is put back into `s` when it held the value itself
+                    if let Some(k) = kind.get_mut(s as usize) {
+                        *k = 2;
+                    }
+                    if scalar_ret.get(func as usize) == Some(&true) {
+                        Some(Write::Scalar(d))
+                    } else {
+                        Some(Write::Any(d))
+                    }
+                }
                 _ => write_of(o),
             };
             match w {

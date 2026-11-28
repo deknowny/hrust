@@ -1,0 +1,11 @@
+fn id(x: i32) -> i32 {
+    x
+}
+
+fn main() {
+    let a = id(i32::MAX - 1);
+    let b = a + 1;
+    println!("{}", b);
+    let c = b + 1;
+    println!("{}", c);
+}

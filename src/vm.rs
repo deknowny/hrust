@@ -67,7 +67,20 @@ pub(crate) struct Frame {
     pub(crate) pc: u32,
     pub(crate) base: u32,
     pub(crate) ret: u32,
-    pub(crate) closure: Option<Rc<Closure>>,
+    pub(crate) extra: Extra,
+}
+
+/// What a frame must do when it returns.
+#[derive(Clone, Debug)]
+pub(crate) enum Extra {
+    None,
+    /// write the closure's captures back from its registers
+    WriteBack(Rc<Closure>),
+    /// borrow-by-swap (`CallSwap`): register 0 holds the receiver taken out
+    /// of this place; put it back
+    SwapPlace(Rc<Place>),
+    /// ... taken out of this absolute stack slot of the same fiber
+    SwapSlot(u32),
 }
 
 pub(crate) const NATIVE_RET: u32 = u32::MAX;
@@ -811,8 +824,11 @@ impl<'p> Vm<'p> {
             }
         }
         // the frame keeps the closure only to write its captures back on return
-        let closure = closure.filter(|c| c.writeback);
-        self.frames.push(Frame { func, pc: 0, base: base as u32, ret, closure });
+        let extra = match closure {
+            Some(c) if c.writeback => Extra::WriteBack(c),
+            _ => Extra::None,
+        };
+        self.frames.push(Frame { func, pc: 0, base: base as u32, ret, extra });
         Ok(())
     }
 
@@ -987,6 +1003,9 @@ impl<'p> Vm<'p> {
     }
 
     fn finish_fiber(&mut self, id: u32, st: FiberState) {
+        if st == FiberState::Panicked {
+            self.unswap(id);
+        }
         self.events += 1;
         let f = &mut self.fibers[id as usize];
         f.state = st;
@@ -996,6 +1015,25 @@ impl<'p> Vm<'p> {
             let env: Vec<Value> = c.env.borrow_mut().drain(..).collect();
             for v in env {
                 self.release(v);
+            }
+        }
+    }
+
+    /// A thread panicked inside borrow-by-swap calls: put the receivers back
+    /// into places outside its own stack (a `Mutex`'s data, another thread's
+    /// locals), innermost call first.
+    fn unswap(&mut self, id: u32) {
+        let frames = std::mem::take(&mut self.fibers[id as usize].frames);
+        for fr in frames.iter().rev() {
+            if let Extra::SwapPlace(p) = &fr.extra {
+                if p.cell.is_none() && p.fiber == id {
+                    continue;
+                }
+                let recv = std::mem::take(&mut self.fibers[id as usize].stack[fr.base as usize]);
+                let _ = self.with_place(p, |slot| {
+                    *slot = recv;
+                    Ok(())
+                });
             }
         }
     }
@@ -1042,7 +1080,7 @@ impl<'p> Vm<'p> {
         for (i, v) in c.env.borrow().iter().enumerate() {
             stack[func.nparams as usize + i] = v.clone();
         }
-        let frames = vec![Frame { func: c.func, pc: 0, base: 0, ret: NATIVE_RET, closure: None }];
+        let frames = vec![Frame { func: c.func, pc: 0, base: 0, ret: NATIVE_RET, extra: Extra::None }];
         self.fibers.push(Fiber {
             frames,
             stack,
@@ -1324,6 +1362,38 @@ impl<'p> Vm<'p> {
                         };
                         put!(r!(d), Int, v);
                     }
+                    Op::Add32(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match (x as i32).checked_add(y as i32) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Add, IntTy::I32, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::Sub32(d, a, b) => {
+                        let (x, y) = (int!(r!(a)), int!(r!(b)));
+                        let v = match (x as i32).checked_sub(y as i32) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::I32, x, y)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::Add32K(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match (x as i32).checked_add(k) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Add, IntTy::I32, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
+                    Op::Sub32K(d, a, k) => {
+                        let x = int!(r!(a));
+                        let v = match (x as i32).checked_sub(k) {
+                            Some(v) => v as i64,
+                            None => tr!(int_bin(IntOp::Sub, IntTy::I32, x, k as i64)),
+                        };
+                        put!(r!(d), Int, v);
+                    }
                     Op::MulSK(d, a, k) => {
                         let x = int!(r!(a));
                         let v = match x.checked_mul(k as i64) {
@@ -1425,7 +1495,36 @@ impl<'p> Vm<'p> {
                         if st.len() < need {
                             st.resize(need, Value::Unit);
                         }
-                        self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, closure: None });
+                        self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, extra: Extra::None });
+                        continue 'outer;
+                    }
+                    Op::CallSwap(f, a, _n, d, src) => {
+                        self.frames[fi].pc = pc as u32;
+                        let callee = &prog.funcs[f as usize];
+                        let nb = r!(a);
+                        let need = nb + callee.nregs as usize;
+                        if self.frames.len() >= MAX_FRAMES || need > MAX_SLOTS {
+                            tr!(Err(Trap { kind: TrapKind::StackOverflow, pos: None }));
+                        }
+                        if st.len() < need {
+                            st.resize(need, Value::Unit);
+                        }
+                        let s = r!(src);
+                        let extra = match &st[s] {
+                            Value::Ref(p) => {
+                                let p = p.clone();
+                                give!();
+                                let res = self.with_place(&p, |slot| Ok(std::mem::take(slot)));
+                                takeback!();
+                                st[nb] = tr!(res);
+                                Extra::SwapPlace(p)
+                            }
+                            _ => {
+                                st[nb] = std::mem::take(&mut st[s]);
+                                Extra::SwapSlot(s as u32)
+                            }
+                        };
+                        self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, extra });
                         continue 'outer;
                     }
                     Op::CallValue(fr, a, _n, d) => {
@@ -1452,8 +1551,11 @@ impl<'p> Vm<'p> {
                                     st[np + i] = v.clone();
                                 }
                             }
-                            let closure = clo.filter(|c| c.writeback);
-                            self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, closure });
+                            let extra = match clo {
+                                Some(c) if c.writeback => Extra::WriteBack(c),
+                                _ => Extra::None,
+                            };
+                            self.frames.push(Frame { func: f, pc: 0, base: nb as u32, ret: r!(d) as u32, extra });
                             continue 'outer;
                         }
                         let fv = match &st[r!(fr)] {
@@ -1479,13 +1581,32 @@ impl<'p> Vm<'p> {
                     Op::Ret(s) => {
                         let v = std::mem::take(&mut st[r!(s)]);
                         let fr = self.frames.pop().unwrap();
-                        if let Some(c) = &fr.closure {
-                            if c.writeback {
+                        match &fr.extra {
+                            Extra::None => {}
+                            Extra::WriteBack(c) => {
                                 let np = prog.funcs[fr.func as usize].nparams as usize;
                                 let mut env = c.env.borrow_mut();
                                 for (i, slot) in env.iter_mut().enumerate() {
                                     *slot = std::mem::take(&mut st[fr.base as usize + np + i]);
                                 }
+                            }
+                            Extra::SwapSlot(abs) => {
+                                let recv = std::mem::take(&mut st[fr.base as usize]);
+                                st[*abs as usize] = recv;
+                            }
+                            Extra::SwapPlace(p) => {
+                                let recv = std::mem::take(&mut st[fr.base as usize]);
+                                let p = p.clone();
+                                give!();
+                                let res = self.with_place(&p, |slot| {
+                                    *slot = recv;
+                                    Ok(())
+                                });
+                                if let Err(t) = res {
+                                    // the frame is gone: report at the caller
+                                    return Err(self.locate(t));
+                                }
+                                takeback!();
                             }
                         }
                         if fr.ret == NATIVE_RET {
@@ -1908,6 +2029,7 @@ fn step<'a>(v: &'a Value, el: &PathElem) -> Option<&'a Value> {
         (Value::Tuple(h) | Value::Enum(_, h), PathElem::Field(i)) => h.v.get(*i as usize),
         (Value::Vec(h), PathElem::Index(i)) => h.v.get(*i),
         (Value::Map(m), PathElem::Key(k)) => m.get(k),
+        (Value::Map(m), PathElem::Index(i)) => m.entries.get(*i)?.as_ref().map(|e| &e.1),
         (Value::BMap(m), PathElem::Key(k)) => m.m.get(k),
         _ => None,
     }
@@ -1918,6 +2040,7 @@ fn step_mut<'a>(v: &'a mut Value, el: &PathElem) -> Option<&'a mut Value> {
         (Value::Tuple(h) | Value::Enum(_, h), PathElem::Field(i)) => Rc::make_mut(h).v.get_mut(*i as usize),
         (Value::Vec(h), PathElem::Index(i)) => Rc::make_mut(h).v.get_mut(*i),
         (Value::Map(m), PathElem::Key(k)) => Rc::make_mut(m).get_mut(k),
+        (Value::Map(m), PathElem::Index(i)) => Rc::make_mut(m).entries.get_mut(*i)?.as_mut().map(|e| &mut e.1),
         (Value::BMap(m), PathElem::Key(k)) => Rc::make_mut(m).m.get_mut(k),
         _ => None,
     }
