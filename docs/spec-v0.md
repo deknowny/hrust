@@ -232,9 +232,14 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 - Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`,
   `--allow-time`, `--allow-threads`) are off by default and the same for both
   modes. `check` rejects programs that use a capability they were not granted
-  (error H013), before running and before rustc. Paths and hosts are checked at
-  run time on every call: by the VM in `run`, by the battery wrappers in
-  `build`. In `build` this guards against mistakes, not against a malicious
+  (error H013, by mention: `use std::fs` alone needs `--allow-fs`), before
+  running and before rustc. Paths and hosts are checked at run time on every
+  call: by the VM in `run`, by the battery wrappers in `build`. A path outside
+  the allowed roots is an ordinary `io::Error` of kind `PermissionDenied`
+  (`hrust: path "x" is outside --allow-fs="y"`), seen by the program like any
+  other I/O error. Without `--allow-time`, `Instant` and `SystemTime` run on
+  the virtual clock (`SystemTime` starts at `--epoch`, default 0). In v0
+  `--allow-threads` is an error. In `build` this guards against mistakes, not against a malicious
   author; isolation is what `run` is for.
 
 ## 7. CLI
@@ -251,8 +256,7 @@ Flags go before the file, program arguments after it (`std::env::args`):
 `--allow-all`.
 
 Exit codes: program's own (0 / 101 panic / `std::process::exit`), 1 check
-error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit, 104 permission
-denied (a path outside `--allow-fs`).
+error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit.
 
 ## 8. Check errors
 

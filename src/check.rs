@@ -1095,6 +1095,13 @@ impl Checker {
             let first = path.first().map(|s| s.as_str()).unwrap_or("");
             if first == "std" || first == "core" || first == "alloc" {
                 let rest = path[1..].join("::");
+                // capabilities are required by mention, not by reachability
+                if rest == "fs" || rest.starts_with("fs::") {
+                    self.require("fs", &format!("std::{}", rest), pos)?;
+                }
+                if rest == "env::var" || rest == "env::vars" {
+                    self.require("env", &format!("std::{}", rest), pos)?;
+                }
                 match STD_ITEMS.iter().find(|(p, _)| *p == rest) {
                     Some((_, canon)) => match alias {
                         Some(a) => {
@@ -3890,7 +3897,6 @@ impl Checker {
                 return Ok(Some(Ty::App(Con::Instant, vec![])));
             }
             "SystemTime::now" | "time::SystemTime::now" => {
-                self.require("time", "std::time::SystemTime::now", callee.pos)?;
                 self.check_args(args, &[], pos, "`SystemTime::now`")?;
                 self.native_call(callee, "SystemTime::now", Aux::None);
                 return Ok(Some(Ty::App(Con::SystemTime, vec![])));

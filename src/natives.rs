@@ -216,9 +216,20 @@ fn io_res(r: std::io::Result<Value>) -> Value {
 
 /// Path argument checked against `--allow-fs` (a violation is an error the
 /// program cannot catch, like Deno's permission errors).
-fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<std::path::PathBuf> {
+/// Path argument checked against `--allow-fs`; outside it the call returns
+/// an `io::Error` of kind `PermissionDenied` (an ordinary value, as in `build`).
+fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<Result<std::path::PathBuf, Value>> {
     let p = sv(&vm.arg(a, i)?)?;
-    vm.perms.check_path(&p.s).map_err(|m| Trap { kind: TrapKind::Denied(m), pos: None })
+    Ok(vm.perms.check_path(&p.s).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))
+}
+
+macro_rules! fs_arg {
+    ($vm:expr, $a:expr, $i:expr) => {
+        match fs_path($vm, $a, $i)? {
+            Ok(p) => p,
+            Err(e) => return Ok(Value::err(e)),
+        }
+    };
 }
 
 fn fiber_id(vm: &Vm, a: Args, i: usize) -> VResult<u32> {
@@ -880,16 +891,16 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "Weak::new" => n(|_, _, _| Ok(Value::Weak(None))),
         // ---------------------------------------------------------- fs / env / io / time / process
         "fs::read_to_string" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             vm.charge(64)?;
             Ok(io_res(std::fs::read_to_string(&p).map(Value::str)))
         }),
         "fs::read" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::read(&p).map(|b| Value::vec(b.into_iter().map(|x| Value::Int(x as i64)).collect()))))
         }),
         "fs::write" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             let bytes: Vec<u8> = match vm.arg(a, 1)? {
                 Value::Str(s) => s.s.as_bytes().to_vec(),
                 Value::Vec(v) => v.v.iter().map(|x| int(x).unwrap_or(0) as u8).collect(),
@@ -898,37 +909,37 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(io_res(std::fs::write(&p, bytes).map(|_| Value::Unit)))
         }),
         "fs::create_dir" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::create_dir(&p).map(|_| Value::Unit)))
         }),
         "fs::create_dir_all" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::create_dir_all(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_file" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::remove_file(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_dir" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::remove_dir(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_dir_all" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(std::fs::remove_dir_all(&p).map(|_| Value::Unit)))
         }),
         "fs::rename" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
-            let q = fs_path(vm, a, 1)?;
+            let p = fs_arg!(vm, a, 0);
+            let q = fs_arg!(vm, a, 1);
             Ok(io_res(std::fs::rename(&p, &q).map(|_| Value::Unit)))
         }),
         "fs::copy" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
-            let q = fs_path(vm, a, 1)?;
+            let p = fs_arg!(vm, a, 0);
+            let q = fs_arg!(vm, a, 1);
             Ok(io_res(std::fs::copy(&p, &q).map(|n| Value::Int(n as i64))))
         }),
         "fs::exists" => n(|vm, a, _| {
-            let p = fs_path(vm, a, 0)?;
+            let p = fs_arg!(vm, a, 0);
             Ok(io_res(p.try_exists().map(Value::Bool)))
         }),
         "env::var" => n(|vm, a, _| {
@@ -963,7 +974,11 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let e = int(&vm.arg(a, 1)?)?;
             Ok(Value::Int(t.saturating_sub(e).max(0)))
         }),
-        "SystemTime::now" => n(|_, _, _| {
+        "SystemTime::now" => n(|vm, _, _| {
+            if !vm.perms.time {
+                // virtual clock: --epoch plus the time slept so far
+                return Ok(Value::Int((vm.perms.epoch as i64).saturating_mul(1_000_000_000).saturating_add(vm.clock as i64)));
+            }
             let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             Ok(Value::Int(d.as_nanos() as i64))
         }),

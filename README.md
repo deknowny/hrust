@@ -49,7 +49,7 @@ hrust repl                                          # interactive session
 ```
 
 Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
-Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 permission denied.
+Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit.
 
 ## What v0 supports
 
@@ -128,12 +128,14 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 ### Permissions
 
-- [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path_outside_allow_fs_is_denied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
+- [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path outside → `io::Error` PermissionDenied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs); `use std::fs` without the flag is H013
 - [ ] `--allow-net[=HOST]`: networking limited to HOST
 - [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
-- [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it `Instant` runs on the deterministic virtual clock and `SystemTime` is rejected
-- [ ] `--allow-threads`: OS threads; without it threads run as deterministic fibers
-- [x] `--fuel=unlimited`, `--mem-limit`
+- [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it both run on the deterministic virtual clock (`SystemTime` starts at `--epoch`, default 0) and move only with `sleep`
+- [ ] `--allow-threads`: OS threads (in `build`); in v0 the flag is an error — threads always run as deterministic fibers in `run`
+- [ ] `random`: seeded deterministic generator; real entropy behind a flag
+- [x] `--fuel=unlimited`, `--mem-limit` in `run`
+- [ ] `--mem-limit` in `build` (`ulimit -v` in `hrust build --run`, Linux)
 - [ ] the same permissions from an embedding host config
 - [ ] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both
 

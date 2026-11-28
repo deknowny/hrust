@@ -1,4 +1,4 @@
-// ERROR H013 4:16
+// ERROR H013 2:5
 use std::fs;
 fn main() {
     let text = fs::read_to_string("data.txt").unwrap();
