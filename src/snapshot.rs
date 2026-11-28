@@ -17,12 +17,12 @@ use std::rc::Rc;
 use crate::iter::IterObj;
 use crate::types::IntTy;
 use crate::value::*;
-use crate::vm::{Fiber, FiberState, Frame, Vm, NATIVE_RET};
+use crate::vm::{Extra, Fiber, FiberState, Frame, Vm, NATIVE_RET};
 
 pub const MAGIC: &[u8; 8] = b"HRSNAP\0\0";
 pub const FORMAT: u32 = 1;
 /// bump whenever the bytecode or value layout changes
-pub const BYTECODE_FORMAT: u32 = 1;
+pub const BYTECODE_FORMAT: u32 = 2;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Deterministic hash of the program a snapshot belongs to (all its files).
@@ -419,11 +419,19 @@ impl W {
         self.uv(f.pc as u64);
         self.uv(f.base as u64);
         self.uv(if f.ret == NATIVE_RET { 0 } else { f.ret as u64 + 1 });
-        match &f.closure {
-            None => self.u8(0),
-            Some(c) => {
+        match &f.extra {
+            Extra::None => self.u8(0),
+            Extra::WriteBack(c) => {
                 self.u8(1);
                 self.closure(c);
+            }
+            Extra::SwapPlace(p) => {
+                self.u8(2);
+                self.value(&Value::Ref(p.clone()));
+            }
+            Extra::SwapSlot(s) => {
+                self.u8(3);
+                self.uv(*s as u64);
             }
         }
     }
@@ -775,8 +783,16 @@ impl<'a> R<'a> {
             0 => NATIVE_RET,
             r => (r - 1) as u32,
         };
-        let closure = if self.u8()? == 0 { None } else { Some(self.closure()?) };
-        Ok(Frame { func, pc, base, ret, closure })
+        let extra = match self.u8()? {
+            0 => Extra::None,
+            1 => Extra::WriteBack(self.closure()?),
+            2 => match self.value()? {
+                Value::Ref(p) => Extra::SwapPlace(p),
+                _ => return Err("bad frame in snapshot".into()),
+            },
+            _ => Extra::SwapSlot(self.uv()? as u32),
+        };
+        Ok(Frame { func, pc, base, ret, extra })
     }
 }
 
@@ -987,7 +1003,8 @@ impl<'p> Vm<'p> {
             }
             for f in &frames {
                 let regs = self.prog.funcs[f.func as usize].nregs as usize;
-                if f.base as usize + regs > stack.len() || (f.ret != NATIVE_RET && f.ret as usize >= stack.len()) {
+                let bad_slot = matches!(f.extra, Extra::SwapSlot(s) if s as usize >= stack.len());
+                if bad_slot || f.base as usize + regs > stack.len() || (f.ret != NATIVE_RET && f.ret as usize >= stack.len()) {
                     return Err("snapshot does not match the program".into());
                 }
             }

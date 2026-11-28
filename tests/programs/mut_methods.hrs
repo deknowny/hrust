@@ -1,0 +1,139 @@
+// `&mut self` methods on every kind of receiver (borrow-by-swap in the VM):
+// owned locals, `&mut` params, vector elements, struct fields, map values,
+// RefCell contents, recursion, nested calls on `self`.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Counter {
+    n: i64,
+    log: Vec<String>,
+}
+
+impl Counter {
+    fn new() -> Counter {
+        Counter { n: 0, log: Vec::new() }
+    }
+    fn bump(&mut self) -> i64 {
+        self.n += 1;
+        self.note("bump");
+        self.n
+    }
+    fn note(&mut self, what: &str) {
+        self.log.push(format!("{}{}", what, self.n));
+    }
+    fn add(&mut self, k: i64) -> bool {
+        for _ in 0..k {
+            self.bump();
+        }
+        self.n % 2 == 0
+    }
+    fn reset_if(&mut self, limit: i64) {
+        if self.n > limit {
+            self.n = 0;
+            self.log.clear();
+        }
+    }
+}
+
+struct Pair {
+    a: Counter,
+    b: Counter,
+}
+
+impl Pair {
+    fn step(&mut self) {
+        self.a.bump();
+        if self.a.n % 2 == 0 {
+            self.b.add(2);
+        }
+    }
+}
+
+struct Tree {
+    val: i64,
+    kids: Vec<Tree>,
+}
+
+impl Tree {
+    fn grow(&mut self, depth: u32) {
+        self.val += 1;
+        if depth > 0 {
+            self.kids.push(Tree { val: self.val * 10, kids: vec![] });
+            for k in self.kids.iter_mut() {
+                k.grow(depth - 1);
+            }
+        }
+    }
+    fn sum(&self) -> i64 {
+        self.val + self.kids.iter().map(|k| k.sum()).sum::<i64>()
+    }
+}
+
+fn twice(c: &mut Counter) -> i64 {
+    c.bump();
+    c.bump()
+}
+
+fn main() {
+    let mut c = Counter::new();
+    println!("{} {}", c.bump(), c.bump());
+    println!("{} {}", c.add(3), twice(&mut c));
+    println!("{:?}", c);
+
+    let mut v = vec![Counter::new(), Counter::new(), Counter::new()];
+    for i in 0..3 {
+        for _ in 0..=i {
+            v[i].bump();
+        }
+    }
+    for x in v.iter_mut() {
+        x.add(1);
+        x.reset_if(3);
+    }
+    println!("{:?}", v.iter().map(|x| x.n).collect::<Vec<_>>());
+
+    let mut p = Pair { a: Counter::new(), b: Counter::new() };
+    for _ in 0..5 {
+        p.step();
+    }
+    p.a.reset_if(4);
+    println!("{} {} {:?}", p.a.n, p.b.n, p.b.log);
+
+    let mut m: HashMap<String, Counter> = HashMap::new();
+    m.insert("x".to_string(), Counter::new());
+    if let Some(cx) = m.get_mut("x") {
+        cx.add(4);
+    }
+    m.entry("y".to_string()).or_insert_with(Counter::new).bump();
+    let mut keys: Vec<_> = m.iter().map(|(k, c)| format!("{}={}", k, c.n)).collect();
+    keys.sort();
+    println!("{:?}", keys);
+
+    let shared = Rc::new(RefCell::new(Counter::new()));
+    let other = Rc::clone(&shared);
+    shared.borrow_mut().add(2);
+    other.borrow_mut().bump();
+    println!("{} {:?}", shared.borrow().n, other.borrow().log);
+
+    let mut t = Tree { val: 1, kids: vec![] };
+    t.grow(3);
+    t.grow(2);
+    println!("{} {}", t.sum(), t.kids.len());
+
+    let mut arr = [Counter::new(), Counter::new()];
+    arr[1].add(5);
+    let last = arr.last_mut().unwrap();
+    last.bump();
+    println!("{} {}", arr[0].n, arr[1].n);
+
+    let mut opt = Some(Counter::new());
+    if let Some(ref mut o) = opt {
+        o.bump();
+    }
+    if let Some(o) = opt.as_mut() {
+        o.add(2);
+    }
+    println!("{:?}", opt.map(|o| o.n));
+}

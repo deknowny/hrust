@@ -117,3 +117,15 @@ fn integer_overflow_panics_with_location() {
         out.stderr
     );
 }
+
+#[test]
+fn i32_overflow_panics() {
+    let out = run("overflow_i32.hrs", Limits::default());
+    assert_eq!(out.code, hrust::EXIT_PANIC);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2147483647\n");
+    assert!(
+        out.stderr.starts_with("thread 'main' panicked at tests/limits/overflow_i32.hrs:9:13:\nattempt to add with overflow\n"),
+        "{}",
+        out.stderr
+    );
+}
