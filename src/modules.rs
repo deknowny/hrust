@@ -75,6 +75,8 @@ struct Resolver {
     mods: HashMap<String, ModInfo>,
     /// battery crates: root modules every module can name (Rust's extern prelude)
     externs: Vec<String>,
+    /// per module: std imports (name -> full path), for std overlays (`process::Command`)
+    std_alias: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
 impl Resolver {
@@ -197,6 +199,8 @@ impl Resolver {
             let last = round == 3;
             for (m, u) in flat_uses {
                 for (path, alias, pos) in &u.entries {
+                    let over = crate::batteries::std_overlay(path);
+                    let path = over.as_ref().unwrap_or(path);
                     let segs: Vec<&str> = path.iter().map(|s| s.as_str()).collect();
                     if segs.is_empty() || is_std(segs[0]) {
                         continue;
@@ -241,9 +245,39 @@ impl Resolver {
         Ok(())
     }
 
+    /// `std::process::Command` (or `process::Command` after `use std::process;`)
+    /// -> `std_process::Command`: parts of std served by a battery.
+    fn overlay_std(&self, m: &str, p: &mut Path) {
+        if p.segs.len() < 2 {
+            return;
+        }
+        let mut names: Vec<String> = p.segs.iter().map(|s| s.name.clone()).collect();
+        let mut head = 1;
+        if !is_std(&names[0]) {
+            match self.std_alias.get(m).and_then(|a| a.get(&names[0])) {
+                Some(full) => {
+                    let mut v = full.clone();
+                    v.extend(names[1..].iter().cloned());
+                    head = full.len();
+                    names = v;
+                }
+                None => return,
+            }
+        }
+        if let Some(np) = crate::batteries::std_overlay(&names) {
+            // np = [battery, rest of names after `std::module`]
+            let skip = 2 - (head - 1).min(2);
+            let first = PathSeg { name: np[0].clone(), generics: vec![], assoc: vec![], lifetimes: vec![], pos: p.segs[0].pos };
+            let mut segs = vec![first];
+            segs.extend(p.segs[skip..].iter().cloned());
+            p.segs = segs;
+        }
+    }
+
     /// Rewrite a path used in module `m`: a module prefix plus the item it names
     /// become one segment holding the item's absolute key.
     fn rewrite(&self, m: &str, p: &mut Path) -> MResult<()> {
+        self.overlay_std(m, p);
         let segs: Vec<String> = p.segs.iter().map(|s| s.name.clone()).collect();
         let refs: Vec<&str> = segs.iter().map(|s| s.as_str()).collect();
         if refs.len() < 2 {
@@ -423,7 +457,7 @@ fn expand_alias(p: &mut Path, m: &str, r: &Resolver, aliases: &HashMap<String, A
 
 /// Flatten modules, resolve imports and rewrite module paths.
 pub fn flatten(prog: &Program) -> MResult<Flat> {
-    let mut r = Resolver { mods: HashMap::new(), externs: vec![] };
+    let mut r = Resolver { mods: HashMap::new(), externs: vec![], std_alias: HashMap::new() };
     r.mods.insert(String::new(), ModInfo::default());
     let root_vis = vec![true; prog.items.len()];
     r.collect("", &prog.items, &root_vis)?;
@@ -448,6 +482,7 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
             }
         }
     }
+    r.std_alias = std_uses.clone();
     // type aliases, their bodies resolvable from any module
     let mut aliases: HashMap<String, Alias> = HashMap::new();
     for (m, it) in &flat_items {
@@ -474,6 +509,8 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
             // keep std imports and enum-variant imports for the checker
             let mut keep = Vec::new();
             for (path, alias, pos) in &u.entries {
+                let over = crate::batteries::std_overlay(path);
+                let path = over.as_ref().unwrap_or(path);
                 let segs: Vec<&str> = path.iter().map(|s| s.as_str()).collect();
                 if is_std(segs[0]) {
                     keep.push((path.clone(), alias.clone(), *pos));

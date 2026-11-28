@@ -714,6 +714,11 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::IntoIter(dst, dst, kind));
                         return Ok(());
                     }
+                    // an `IntoIterator` parameter instantiated with a collection
+                    Ty::Ref(..) | Ty::Array(..) | Ty::App(..) => {
+                        self.emit(Op::IntoIter(dst, dst, 0));
+                        return Ok(());
+                    }
                     _ => {}
                 }
                 let (ii, iargs) = match find_impl(&self.ck.impls, &TraitRef::Std("Iterator".into()), &src) {
@@ -1174,11 +1179,38 @@ impl<'a> Compiler<'a> {
             _ => {
                 let t = self.alloc();
                 self.expr(e, t)?;
+                if self.returns_mut_ref(e) {
+                    // a call returning `&mut T`: the value is the place
+                    return Ok(PlaceC::Ref(t));
+                }
                 let r = self.alloc();
                 self.emit(Op::RefLocal(r, t));
                 Ok(PlaceC::Ref(r))
             }
         }
+    }
+
+    /// Does `e` call a user function returning `&mut T`?
+    fn returns_mut_ref(&self, e: &Expr) -> bool {
+        let callee_fn = match (&e.kind, self.ck.t.res.get(&e.id)) {
+            (ExprKind::MethodCall { .. }, Some(Res::Method { target: MethodTarget::User(f), .. })) => Some(*f),
+            (ExprKind::Call(c, _), _) => match self.ck.t.res.get(&c.id) {
+                Some(Res::Fn(f)) => Some(*f),
+                _ => None,
+            },
+            _ => None,
+        };
+        callee_fn.is_some_and(|f| matches!(self.ck.fns[f as usize].raw_ret, Ty::Ref(true, _)))
+    }
+
+    /// A `&mut` receiver from the temporary `t` holding the value of `recv`.
+    fn temp_ref(&mut self, recv: &Expr, t: Reg) -> Reg {
+        if self.returns_mut_ref(recv) {
+            return t;
+        }
+        let r = self.alloc();
+        self.emit(Op::RefLocal(r, t));
+        r
     }
 
     /// Register of a plain (non-captured-by-ref) local.
@@ -2286,6 +2318,16 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        // a `&mut self` call on a temporary (`C::new().arg(x)`, `c.arg(x).arg(y)`):
+        // the temporary lives below the argument window, which the callee's frame reuses
+        let pre_recv = match &res {
+            Res::Method { self_kind: SelfKind::RefMut, recv_iter: false, .. } if !crate::mir::is_place_expr(self.ck, recv) => {
+                let t = self.alloc();
+                self.expr(recv, t)?;
+                Some(t)
+            }
+            _ => None,
+        };
         let n = args.len() as u32 + 1;
         let base = self.alloc_n(n);
         match res {
@@ -2302,15 +2344,16 @@ impl<'a> Compiler<'a> {
                     let t = self.ty(e.id);
                     matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) || matches!(&t, Ty::Tuple(v) if v.is_empty())
                 };
-                if let (MethodTarget::User(fid), false, true) = (&target, recv_iter, ret_scalar) {
+                if let (MethodTarget::User(fid), false, true, None) = (&target, recv_iter, ret_scalar, pre_recv) {
                     if self.try_inline_method(*fid, self_kind, recv, args, dst)? {
                         return Ok(());
                     }
                 }
                 if self_kind == SelfKind::RefMut && !recv_iter && ret_scalar && matches!(target, MethodTarget::User(_)) {
-                    let src = match self.swap_src(recv) {
-                        Some(r) => r,
-                        None => self.place_ref(recv)?,
+                    let src = match (pre_recv, self.swap_src(recv)) {
+                        (Some(t), _) => self.temp_ref(recv, t),
+                        (None, Some(r)) => r,
+                        (None, None) => self.place_ref(recv)?,
                     };
                     for (i, a) in args.iter().enumerate() {
                         self.expr_move(a, base + 1 + i as u32)?;
@@ -2320,9 +2363,10 @@ impl<'a> Compiler<'a> {
                     return Ok(());
                 }
                 if self_kind == SelfKind::RefMut && !recv_iter {
-                    let r = match self.reborrow_local(recv) {
-                        Some(r) => r,
-                        None => self.place_ref(recv)?,
+                    let r = match (pre_recv, self.reborrow_local(recv)) {
+                        (Some(t), _) => self.temp_ref(recv, t),
+                        (None, Some(r)) => r,
+                        (None, None) => self.place_ref(recv)?,
                     };
                     self.emit(Op::Move(base, r));
                 } else if self_kind == SelfKind::Value {
@@ -3171,7 +3215,8 @@ impl<'a> Compiler<'a> {
             self.expr(it, src)?;
         }
         let iter = self.alloc();
-        let kind = self.iter_kind(&it_ty);
+        // an iterable already turned into an iterator by a coercion (`I: IntoIterator`)
+        let kind = if self.ck.t.coerce.contains_key(&it.id) { 0 } else { self.iter_kind(&it_ty) };
         self.emit(Op::IntoIter(iter, src, kind));
         let item = self.alloc();
         let start = self.label();

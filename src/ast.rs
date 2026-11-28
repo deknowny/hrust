@@ -11,6 +11,10 @@ pub struct Program {
     pub files: Vec<String>,
     /// source text of each file in `files` (kept for snapshots)
     pub sources: Vec<String>,
+    /// file ids of the batteries loaded (`crate::batteries`)
+    pub battery_files: Vec<u32>,
+    /// capabilities required by mention of a std overlay: (capability, what, where)
+    pub caps: Vec<(String, String, Pos)>,
 }
 
 #[derive(Clone, Debug)]

@@ -329,7 +329,7 @@ impl<'p> Vm<'p> {
                 pad(if *k == 0 { "cannot parse float from empty string" } else { "invalid float literal" }, spec, false)
             }
             (_, Ty::App(Con::FmtError, _)) => pad("an error occurred when formatting an argument", spec, false),
-            (_, Ty::App(Con::IoError, _)) => {
+            (_, Ty::App(Con::IoError | Con::Utf8Error, _)) => {
                 let s = match v.fields().map(|f| f[0].clone()) {
                     Some(Value::Str(s)) => s.s.clone(),
                     _ => String::new(),
@@ -402,7 +402,7 @@ impl<'p> Vm<'p> {
             Ty::App(Con::SendError, _) => return Ok("SendError { .. }".to_string()),
             Ty::App(Con::PoisonError, _) => return Ok("PoisonError { .. }".to_string()),
             Ty::App(Con::JoinError, _) => return Ok("Any { .. }".to_string()),
-            Ty::App(Con::IoError, _) => {
+            Ty::App(Con::IoError | Con::Utf8Error, _) => {
                 if let Some(f) = v.fields() {
                     if let Value::Str(s) = &f[1] {
                         return Ok(s.s.clone());

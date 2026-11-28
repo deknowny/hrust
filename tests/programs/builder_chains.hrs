@@ -1,0 +1,87 @@
+// `&mut self` builders chained on temporaries and on returned references;
+// `IntoIterator<Item = S>` bounds (arrays, Vec, slices, ranges, iterators).
+use std::collections::BTreeMap;
+
+pub trait AsArg {
+    fn as_arg(&self) -> String;
+}
+impl AsArg for &str {
+    fn as_arg(&self) -> String {
+        self.to_string()
+    }
+}
+impl AsArg for String {
+    fn as_arg(&self) -> String {
+        self.clone()
+    }
+}
+impl AsArg for &String {
+    fn as_arg(&self) -> String {
+        (*self).clone()
+    }
+}
+impl AsArg for i32 {
+    fn as_arg(&self) -> String {
+        format!("#{}", self)
+    }
+}
+
+struct Cmd {
+    v: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+impl Cmd {
+    fn new(p: &str) -> Cmd {
+        Cmd { v: vec![p.to_string()], env: BTreeMap::new() }
+    }
+    fn arg<S: AsArg>(&mut self, a: S) -> &mut Cmd {
+        self.v.push(a.as_arg());
+        self
+    }
+    fn args<I: IntoIterator<Item = S>, S: AsArg>(&mut self, xs: I) -> &mut Cmd {
+        for x in xs {
+            self.v.push(x.as_arg());
+        }
+        self
+    }
+    fn env(&mut self, k: &str, v: &str) -> &mut Cmd {
+        self.env.insert(k.to_string(), v.to_string());
+        self
+    }
+    fn line(&mut self) -> String {
+        format!("{} {:?}", self.v.join(" "), self.env)
+    }
+    fn len(&mut self) -> usize {
+        self.v.len()
+    }
+}
+
+fn total<I: IntoIterator<Item = i64>>(xs: I) -> i64 {
+    let mut t = 0;
+    for x in xs {
+        t += x;
+    }
+    t
+}
+
+fn count_refs<'a, I: IntoIterator<Item = &'a String>>(xs: I) -> usize {
+    xs.into_iter().filter(|s| s.len() > 1).count()
+}
+
+fn main() {
+    let s = String::from("own");
+    let out = Cmd::new("ls").arg("-l").arg(format!("x{}", 1)).arg(&s).args(["a", "b"]).args(vec![String::from("c")]).line();
+    println!("{}", out);
+    println!("{}", Cmd::new("echo").env("K", "v").args(1..4).arg(7).len());
+    let mut c = Cmd::new("echo");
+    c.arg("hi").env("A", "1");
+    for w in ["x", "y"] {
+        c.arg(w);
+    }
+    c.args(vec!["z"].into_iter().map(|x| x.to_uppercase()));
+    println!("{}", c.line());
+    println!("{} {} {}", total(vec![1, 2, 3]), total([4, 5]), total((1..=4).map(|x| x * 10)));
+    let names = vec![String::from("a"), String::from("bb"), String::from("ccc")];
+    println!("{} {}", count_refs(&names), count_refs(names.iter().take(2)));
+}

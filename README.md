@@ -49,7 +49,7 @@ hrust resume [FLAGS] SNAPSHOT.hsnap               # continue a program from a sn
 hrust repl                                          # interactive session
 ```
 
-Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-env`, `--allow-time`, `--allow-all`.
+Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--allow-all`.
 Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
 
 Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`v.iter().map(f).sum()` with a closure in a variable) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Chains fused by the compiler (P5: a range, `map`/`filter` with closure literals, then `sum`/`count`/`fold`/`for_each`) are plain loops and can be snapshotted.
@@ -90,7 +90,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 
 - `macro_rules!`: several rules, fragments (`expr`, `ident`, `ty`, `tt`, `literal`, `block`, `pat`, …), repetitions, recursion, hygiene, textual scope through modules and `#[macro_use]`
 
-Not yet: async, I/O beyond stdout/stderr.
+Not yet: async; I/O beyond stdout/stderr only through permissions (files, env, time, processes).
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
 ## Modes
@@ -102,7 +102,7 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 
 ### Permissions
 
-Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
+Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
 
 - `hrust run` and `hrust build` both type-check with the same `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (and before rustc in `build`).
 - At run time the path and host are checked on every call — by the VM in `run`, by the `fs`/`net` battery wrappers of the generated crate in `build`.
@@ -153,6 +153,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 - [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path outside → `io::Error` PermissionDenied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs); `use std::fs` without the flag is H013
 - [ ] `--allow-net[=HOST]`: networking limited to HOST
+- [x] `--allow-run[=PROG]`: `std::process::Command` (`output`, `status`, args, env, `current_dir`, `Stdio`) limited to PROG; without it `std::process` (but `process::exit`) is H013, a program outside the list is `io::Error` PermissionDenied — [process_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/process_basics.hrs) (identical to std), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
 - [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it both run on the deterministic virtual clock (`SystemTime` starts at `--epoch`, default 0) and move only with `sleep`
 - [ ] `--allow-threads`: OS threads (in `build`); in v0 the flag is an error — threads always run as deterministic fibers in `run`

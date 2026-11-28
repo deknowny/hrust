@@ -15,8 +15,8 @@ usage:
   hrust repl [--fuel N] [--mem-limit SIZE]
 
 limits: --fuel N|unlimited (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
-permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-env
-  --allow-time --allow-threads --allow-all
+permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-run[=PROG,...]
+  --allow-env --allow-time --allow-threads --allow-all
 snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH appears),
   --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),
   --snapshot-out FILE (default: the script or snapshot path with .hsnap);

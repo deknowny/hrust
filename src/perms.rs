@@ -10,6 +10,8 @@ pub struct Permissions {
     pub fs: Option<Vec<PathBuf>>,
     /// `None` = denied; `Some([])` = any host
     pub net: Option<Vec<String>>,
+    /// `None` = denied; `Some([])` = any program; otherwise allowed program names
+    pub run: Option<Vec<String>>,
     pub env: bool,
     /// real clock; without it `Instant` runs on the deterministic virtual clock
     pub time: bool,
@@ -38,7 +40,16 @@ pub fn normalize(p: &Path) -> PathBuf {
 
 impl Permissions {
     pub fn all() -> Permissions {
-        Permissions { fs: Some(vec![]), net: Some(vec![]), env: true, time: true, threads: false, epoch: 0, args: vec![] }
+        Permissions {
+            fs: Some(vec![]),
+            net: Some(vec![]),
+            run: Some(vec![]),
+            env: true,
+            time: true,
+            threads: false,
+            epoch: 0,
+            args: vec![],
+        }
     }
 
     /// Resolve `path` and check it lies under an allowed root.
@@ -67,6 +78,23 @@ impl Permissions {
         Err(format!("hrust: path \"{}\" is outside --allow-fs=\"{}\"", path, allowed.join(",")))
     }
 
+    /// Check that `program` may be run (`--allow-run[=NAME,..]`): an allowed
+    /// name matches the program as given or its file name.
+    pub fn check_run(&self, program: &str) -> Result<(), String> {
+        let list = match &self.run {
+            None => return Err(format!("hrust: running \"{}\" requires --allow-run", program)),
+            Some(l) => l,
+        };
+        if list.is_empty() {
+            return Ok(());
+        }
+        let base = Path::new(program).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+        if list.iter().any(|x| x == program || *x == base) {
+            return Ok(());
+        }
+        Err(format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(",")))
+    }
+
     /// Parse one command-line flag; returns false if it is not a permission flag.
     pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
         let (name, value) = match flag.split_once('=') {
@@ -89,6 +117,13 @@ impl Permissions {
                 let list = self.net.get_or_insert_with(Vec::new);
                 if let Some(v) = value {
                     list.extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()));
+                }
+            }
+            "--allow-run" => {
+                let list = self.run.get_or_insert_with(Vec::new);
+                match value {
+                    Some(v) => list.extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string())),
+                    None => list.clear(),
                 }
             }
             "--allow-env" => self.env = true,

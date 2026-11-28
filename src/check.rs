@@ -322,6 +322,8 @@ enum Pending {
     Bound(Ty, TraitRef, Pos),
     /// iterator type, required item type
     IterItem(Ty, Ty, Pos),
+    /// `IntoIterator` type (a collection, a reference to one, an iterator), required item type
+    IntoItem(Ty, Ty, Pos),
     /// `T: Trait<A, B>`: unify the arguments of the impl found for `T` with `A, B`
     TraitArgs(Ty, TraitId, Vec<Ty>, Pos),
 }
@@ -373,6 +375,8 @@ pub struct Checker {
     assoc_sigs: Vec<MethodSig>,
     /// typing a builtin signature: std type names need no `use`
     in_builtin_sig: bool,
+    /// file ids of battery sources (only they may call `hrust_rt::*` leaf natives)
+    battery_files: Vec<u32>,
     uninit_locals: HashSet<LocalId>,
     node_pos: HashMap<NodeId, Pos>,
     deferred_uses: Vec<(String, UseDecl)>,
@@ -431,6 +435,7 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("num", "mod:num"),
     ("str::FromStr", "FromStr"),
     ("string::String", "String"),
+    ("string::FromUtf8Error", "FromUtf8Error"),
     ("string::ToString", "ToString"),
     ("vec::Vec", "Vec"),
     ("result::Result", "Result"),
@@ -467,6 +472,7 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("iter::from_fn", "from_fn"),
     ("iter::FromIterator", "FromIterator"),
     ("iter::Iterator", "Iterator"),
+    ("iter::IntoIterator", "IntoIterator"),
     ("f64", "mod:f64"),
     ("f32", "mod:f32"),
     ("f64::consts", "mod:f64::consts"),
@@ -552,6 +558,7 @@ const STD_ITEMS: &[(&str, &str)] = &[
 ];
 
 const PRELUDE: &[&str] = &[
+    "IntoIterator",
     "Vec",
     "String",
     "Option",
@@ -640,6 +647,7 @@ impl Checker {
             sigs: vec![],
             assoc_sigs: vec![],
             in_builtin_sig: false,
+            battery_files: vec![],
             uninit_locals: HashSet::new(),
             node_pos: HashMap::new(),
             deferred_uses: vec![],
@@ -723,6 +731,7 @@ impl Checker {
             "env" => self.perms.env,
             "time" => self.perms.time,
             "net" => self.perms.net.is_some(),
+            "run" => self.perms.run.is_some(),
             _ => false,
         };
         if ok {
@@ -1051,13 +1060,13 @@ impl Checker {
                 }
                 return Ok(Some((TraitRef::Std(c.to_string()), assoc)));
             }
-            "Iterator" => {
+            "Iterator" | "IntoIterator" => {
                 let mut assoc = Vec::new();
                 for (n, t) in &p.segs.last().unwrap().assoc {
                     let ty = self.ty_of(t)?;
                     assoc.push((n.clone(), ty));
                 }
-                return Ok(Some((TraitRef::Std("Iterator".into()), assoc)));
+                return Ok(Some((TraitRef::Std(canon.clone()), assoc)));
             }
             _ => {
                 if self.adt_by_name.contains_key(names[0]) {
@@ -1073,6 +1082,11 @@ impl Checker {
     }
 
     pub fn check_program(mut self, prog: &Program) -> CResult<Checked> {
+        // std overlays need their capability by mention (`use std::process::Command`)
+        for (cap, what, pos) in &prog.caps {
+            self.require(cap, what, *pos)?;
+        }
+        self.battery_files = prog.battery_files.clone();
         let flat = crate::modules::flatten(prog)?;
         self.overlay = flat.overlay;
         let items = flat.items;
@@ -2004,6 +2018,7 @@ impl Checker {
                             "SystemTime" => Con::SystemTime,
                             "SystemTimeError" => Con::SystemTimeError,
                             "IoError" => Con::IoError,
+                            "FromUtf8Error" => Con::Utf8Error,
                             "Stdin" => Con::Stdin,
                             "Stdout" => Con::Stdout,
                             "Duration" => Con::Duration,
@@ -2142,6 +2157,7 @@ impl Checker {
             "Instant" | "time::Instant" => Ty::App(Con::Instant, vec![]),
             "SystemTime" | "time::SystemTime" => Ty::App(Con::SystemTime, vec![]),
             "io::Error" => Ty::App(Con::IoError, vec![]),
+            "FromUtf8Error" => Ty::App(Con::Utf8Error, vec![]),
             "io::Result" => {
                 let a = self.generic_args(last, 1, env)?;
                 Ty::result(a[0].clone(), Ty::App(Con::IoError, vec![]))
@@ -4434,6 +4450,26 @@ impl Checker {
                 self.native_call(callee, "identity_unit", Aux::None);
                 return Ok(Some(Ty::App(if full == "io::stdin" { Con::Stdin } else { Con::Stdout }, vec![])));
             }
+            "hrust_rt::process_run" if self.battery_files.contains(&pos.file) => {
+                // (program, args, env set, env removed, env clear, dir, stdin, modes) ->
+                // (raw wait status, code or -1, stdout, stderr)
+                let s = Ty::string;
+                let bytes = || Ty::vec(Ty::Int(IntTy::U8));
+                let params = vec![
+                    s(),
+                    Ty::vec(s()),
+                    Ty::vec(Ty::Tuple(vec![s(), s()])),
+                    Ty::vec(s()),
+                    Ty::Bool,
+                    s(),
+                    bytes(),
+                    Ty::Tuple(vec![Ty::Int(IntTy::U8), Ty::Int(IntTy::U8), Ty::Int(IntTy::U8)]),
+                ];
+                self.check_args(args, &params, pos, "`hrust_rt::process_run`")?;
+                self.native_call(callee, "rt.process_run", Aux::None);
+                let out = Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32), bytes(), bytes()]);
+                return Ok(Some(Ty::result(out, Ty::App(Con::IoError, vec![]))));
+            }
             "process::exit" => {
                 self.check_args(args, &[Ty::Int(IntTy::I32)], pos, "`process::exit`")?;
                 self.native_call(callee, "process::exit", Aux::None);
@@ -4529,6 +4565,12 @@ impl Checker {
                     }
                 }
                 return Ok(Some(Ty::string()));
+            }
+            "String::from_utf8" => {
+                let t = self.check_expr(&args[0], Some(&Ty::vec(Ty::Int(IntTy::U8))))?;
+                self.unify(&Ty::vec(Ty::Int(IntTy::U8)), &t, args[0].pos)?;
+                self.native_call(callee, "String::from_utf8", Aux::None);
+                return Ok(Some(Ty::result(Ty::string(), Ty::App(Con::Utf8Error, vec![]))));
             }
             "String::from_utf8_lossy" => {
                 let t = self.check_expr(&args[0], None)?;
@@ -4917,6 +4959,15 @@ impl Checker {
                 if self.sigs.iter().any(|s| s.kind == "iter" && s.name == name)
                     || matches!(name, "collect" | "sum" | "product" | "zip" | "chain" | "flat_map" | "flatten" | "unzip")
                 {
+                    self.t.coerce.insert(recv.id, Coerce::Iter { src: r.clone() });
+                    r = Ty::iter(item);
+                    rt = r.clone();
+                }
+            }
+        }
+        if let Ty::Param(pid) = r {
+            if name == "into_iter" && self.param_iter_item(pid).is_none() {
+                if let Some(item) = self.param_into_item(pid) {
                     self.t.coerce.insert(recv.id, Coerce::Iter { src: r.clone() });
                     r = Ty::iter(item);
                     rt = r.clone();
@@ -5433,7 +5484,8 @@ impl Checker {
                         || (n == "Ord" && matches!(name, "PartialOrd" | "Eq" | "PartialEq"))
                         || (n == "PartialOrd" && name == "PartialEq")
                         || (n == "Eq" && name == "PartialEq")
-                        || (n == "Copy" && name == "Clone");
+                        || (n == "Copy" && name == "Clone")
+                        || (n == "Iterator" && name == "IntoIterator");
                     if ok {
                         return true;
                     }
@@ -5506,7 +5558,11 @@ impl Checker {
             }
             if let Some((_, it)) = self.params[*g as usize].assoc.clone().into_iter().find(|x| x.0 == "Item") {
                 let it = subst(&it, &m);
-                self.pending.push(Pending::IterItem(m[g].clone(), it, pos));
+                if self.params[*g as usize].bounds.contains(&TraitRef::Std("IntoIterator".into())) {
+                    self.pending.push(Pending::IntoItem(m[g].clone(), it, pos));
+                } else {
+                    self.pending.push(Pending::IterItem(m[g].clone(), it, pos));
+                }
             }
         }
         if !fd.generics.is_empty() {
@@ -6020,9 +6076,20 @@ impl Checker {
         }
     }
 
+    /// Item type of a generic parameter bounded by `IntoIterator` (or `Iterator`).
+    fn param_into_item(&mut self, p: ParamId) -> Option<Ty> {
+        if !self.bounds_imply(&self.params[p as usize].bounds, "IntoIterator") {
+            return None;
+        }
+        match self.params[p as usize].assoc.iter().find(|x| x.0 == "Item") {
+            Some((_, t)) => Some(t.clone()),
+            None => Some(self.fresh()),
+        }
+    }
+
     fn iter_item_of(&mut self, e: &Expr, t: &Ty, by_mut_ref: bool) -> CResult<Ty> {
         if let Ty::Param(p) = self.resolve(t) {
-            if let Some(item) = self.param_iter_item(p) {
+            if let Some(item) = self.param_into_item(p) {
                 self.t.coerce.insert(e.id, Coerce::Iter { src: Ty::Param(p) });
                 return Ok(item);
             }
@@ -6062,6 +6129,28 @@ impl Checker {
                     Ty::Param(p) => self.bounds_imply(&self.params[*p as usize].bounds, n),
                     Ty::App(Con::Iter, _) | Ty::App(Con::Range, _) | Ty::App(Con::RangeInclusive, _) => true,
                     _ => find_impl(&self.impls, tr, t).is_some(),
+                },
+                "IntoIterator" => match t {
+                    Ty::Param(p) => self.bounds_imply(&self.params[*p as usize].bounds, n),
+                    Ty::Ref(_, i) => !matches!(**i, Ty::App(Con::Iter, _)) && self.satisfies(i, tr),
+                    Ty::Array(..) => true,
+                    Ty::App(
+                        Con::Iter
+                        | Con::Range
+                        | Con::RangeInclusive
+                        | Con::Vec
+                        | Con::Slice
+                        | Con::Deque
+                        | Con::HashMap
+                        | Con::HashSet
+                        | Con::BTreeMap
+                        | Con::BTreeSet
+                        | Con::Option
+                        | Con::Result
+                        | Con::Receiver,
+                        _,
+                    ) => true,
+                    _ => find_impl(&self.impls, &TraitRef::Std("Iterator".into()), t).is_some(),
                 },
                 _ => self.has_trait(t, n).is_ok(),
             },
@@ -6299,6 +6388,7 @@ impl Checker {
                     | Pending::From(_, _, _, p)
                     | Pending::Bound(_, _, p)
                     | Pending::IterItem(_, _, p)
+                    | Pending::IntoItem(_, _, p)
                     | Pending::TraitArgs(_, _, _, p) => *p,
                 };
                 return Err(Diag::new("H005", "type annotations needed", pos));
@@ -6335,6 +6425,25 @@ impl Checker {
                     }
                     return Ok(true);
                 }
+                Ok(true)
+            }
+            Pending::IntoItem(t, item, pos) => {
+                let r = self.resolve(t);
+                let got = match &r {
+                    Ty::Var(_) => return Ok(last),
+                    Ty::Param(pid) => match self.params[*pid as usize].assoc.iter().find(|x| x.0 == "Item") {
+                        Some((_, t)) => t.clone(),
+                        None => return Ok(true),
+                    },
+                    _ => match self.user_iter_item(&r, *pos)? {
+                        Some(t) => t,
+                        None => match self.iter_item_ty(t, false, *pos) {
+                            Ok(t) => t,
+                            Err(_) => return Ok(true),
+                        },
+                    },
+                };
+                self.unify(item, &got, *pos)?;
                 Ok(true)
             }
             Pending::IterItem(t, item, pos) => {
@@ -6617,7 +6726,7 @@ impl Checker {
                     Ty::Adt(a) => self.adts[*a as usize].display.is_some(),
                     Ty::App(Con::Rc, a) => return self.has_trait(&a[0], tr),
                     Ty::App(Con::RecvError | Con::TryRecvError | Con::SendError | Con::PoisonError, _) => true,
-                    Ty::App(Con::IoError | Con::VarError | Con::SystemTimeError, _) => true,
+                    Ty::App(Con::IoError | Con::Utf8Error | Con::VarError | Con::SystemTimeError, _) => true,
                     Ty::Inst(..) => self.satisfies(t, &TraitRef::Std("DisplayImpl".into())),
                     Ty::Var(_) => true,
                     _ => false,

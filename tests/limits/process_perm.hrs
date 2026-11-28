@@ -1,0 +1,12 @@
+use std::process::Command;
+
+fn main() {
+    match Command::new("sh").arg("-c").arg("echo no").output() {
+        Ok(o) => print!("{}", String::from_utf8_lossy(&o.stdout)),
+        Err(e) => println!("{}", e),
+    }
+    let o = Command::new("echo").arg("yes").output().unwrap();
+    print!("{}", String::from_utf8_lossy(&o.stdout));
+    let o = Command::new("/bin/echo").arg("path").output().unwrap();
+    print!("{}", String::from_utf8_lossy(&o.stdout));
+}
