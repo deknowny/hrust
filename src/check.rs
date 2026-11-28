@@ -5975,30 +5975,38 @@ pub fn find_impl(impls: &[ImplDef], tr: &TraitRef, t: &Ty) -> Option<(ImplId, Ve
 }
 
 fn parse_sigs(src: &str) -> Vec<MethodSig> {
-    let mut out = Vec::new();
+    // one `impl` block for the whole table: a single lex + parse at start-up
+    let mut kinds = Vec::new();
+    let mut text = String::from("impl X {\n");
     for line in src.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
         let (kind, rest) = line.split_once(' ').unwrap();
-        let text = format!("impl X {{ {} {{}} }}", rest);
-        let toks = lexer::lex(&text).unwrap_or_else(|e| panic!("builtin sig `{}`: {}", line, e.msg));
-        let (prog, _) = parser::parse_program(toks).unwrap_or_else(|e| panic!("builtin sig `{}`: {}", line, e.msg));
-        let f = match &prog.items[0] {
-            Item::Impl(im) => im.fns[0].clone(),
-            _ => unreachable!(),
-        };
-        out.push(MethodSig {
+        kinds.push(kind);
+        text.push_str(rest);
+        text.push_str(" {}\n");
+    }
+    text.push('}');
+    let toks = lexer::lex(&text).unwrap_or_else(|e| panic!("builtin sigs: {} at {}:{}", e.msg, e.pos.line, e.pos.col));
+    let (prog, _) = parser::parse_program(toks).unwrap_or_else(|e| panic!("builtin sigs: {} at {}:{}", e.msg, e.pos.line, e.pos.col));
+    let fns = match &prog.items[0] {
+        Item::Impl(im) => &im.fns,
+        _ => unreachable!(),
+    };
+    assert_eq!(fns.len(), kinds.len(), "builtin sigs");
+    fns.iter()
+        .zip(kinds)
+        .map(|(f, kind)| MethodSig {
             kind: kind.to_string(),
             name: f.name.clone(),
             self_kind: f.self_param.map(|x| x.0).unwrap_or(SelfKind::Value),
             generics: f.generics.iter().map(|g| g.name.clone()).collect(),
             params: f.params.iter().map(|p| p.ty.clone()).collect(),
             ret: f.ret.clone(),
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 #[cfg(test)]

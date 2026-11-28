@@ -296,15 +296,16 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
         }
         let mut matched = None;
         for p in PUNCTS {
-            let pc: Vec<char> = p.chars().collect();
-            if i + pc.len() <= chars.len() && chars[i..i + pc.len()] == pc[..] {
+            // punctuation is ASCII: compare without allocating
+            let n = p.len();
+            if i + n <= chars.len() && p.bytes().zip(&chars[i..i + n]).all(|(b, &c)| b as char == c) {
                 matched = Some(*p);
                 break;
             }
         }
         match matched {
             Some(p) => {
-                for _ in 0..p.chars().count() {
+                for _ in 0..p.len() {
                     adv!();
                 }
                 toks.push(Token { tok: Tok::Punct(p), pos });

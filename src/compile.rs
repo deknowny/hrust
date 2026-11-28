@@ -1063,6 +1063,27 @@ impl<'a> Compiler<'a> {
         None
     }
 
+    /// A local of type `&mut T` used where `&mut T` is expected: pass the
+    /// reference itself (reborrow) instead of a reference to its slot, so
+    /// field access in the callee does not go through two levels.
+    fn reborrow_local(&mut self, e: &Expr) -> Option<Reg> {
+        if !matches!(e.kind, ExprKind::Path(_)) || self.ck.t.coerce.contains_key(&e.id) {
+            return None;
+        }
+        let lid = match self.ck.t.res.get(&e.id) {
+            Some(Res::Local(lid)) => *lid,
+            _ => return None,
+        };
+        match self.ck.t.raw_locals.get(lid as usize) {
+            Some(Ty::Ref(true, inner)) if !matches!(**inner, Ty::Ref(..)) => {}
+            _ => return None,
+        }
+        match self.st.locals.get(&lid) {
+            Some(Slot::Reg(r)) => Some(*r),
+            _ => None,
+        }
+    }
+
     fn place_ref(&mut self, e: &Expr) -> CResult<Reg> {
         match self.place(e)? {
             PlaceC::Local(reg) => {
@@ -1943,12 +1964,38 @@ impl<'a> Compiler<'a> {
             Some(r) => r.clone(),
             None => return Err(Diag::new("H900", "internal: unresolved method", e.pos)),
         };
+        // `x.wrapping_add(y)` on integers: one instruction on the operands' own registers
+        if let Res::Method { target: MethodTarget::Native(key, _), .. } = &res {
+            let wrap_op = match key.as_str() {
+                "int.wrapping_add" => Some(IntOp::Add),
+                "int.wrapping_sub" => Some(IntOp::Sub),
+                "int.wrapping_mul" => Some(IntOp::Mul),
+                _ => None,
+            };
+            if let (Some(o), Ty::Int(it), [arg]) = (wrap_op, self.ty(recv.id), args) {
+                // the receiver may stay in its local only if the argument cannot change it
+                let simple = matches!(arg.kind, ExprKind::Path(_) | ExprKind::Lit(_));
+                let a = if simple {
+                    self.expr_tmp(recv)?
+                } else {
+                    let t = self.alloc();
+                    self.expr(recv, t)?;
+                    t
+                };
+                let b = self.expr_tmp(arg)?;
+                self.emit_at(Op::IBinW(o, it, dst, a, b), name_pos);
+                return Ok(());
+            }
+        }
         let n = args.len() as u32 + 1;
         let base = self.alloc_n(n);
         match res {
             Res::Method { target, self_kind, recv_iter } => {
                 if self_kind == SelfKind::RefMut && !recv_iter {
-                    let r = self.place_ref(recv)?;
+                    let r = match self.reborrow_local(recv) {
+                        Some(r) => r,
+                        None => self.place_ref(recv)?,
+                    };
                     self.emit(Op::Move(base, r));
                 } else if self_kind == SelfKind::Value {
                     self.expr_move(recv, base)?;
