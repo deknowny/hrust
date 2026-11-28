@@ -1,0 +1,26 @@
+// rustc: ok
+struct Highlight<'t> {
+    text: &'t str,
+    start: usize,
+}
+impl<'t> Highlight<'t> {
+    fn word(&self) -> &'t str {
+        &self.text[self.start..]
+    }
+}
+fn label(n: u32) -> &'static str {
+    if n > 1 {
+        "many"
+    } else {
+        "one"
+    }
+}
+fn main() {
+    let text = String::from("hello world");
+    let w;
+    {
+        let h = Highlight { text: &text, start: 6 };
+        w = h.word();
+    }
+    println!("{} {}", w, label(3));
+}

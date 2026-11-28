@@ -1,0 +1,25 @@
+// rustc: ok
+struct Parser<'a> {
+    input: &'a str,
+    pos: usize,
+}
+impl<'a> Parser<'a> {
+    fn next_word(&mut self) -> Option<&'a str> {
+        let rest = &self.input[self.pos..];
+        let rest = rest.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+        let start = self.input.len() - rest.len();
+        let end = rest.find(' ').map(|i| start + i).unwrap_or(self.input.len());
+        self.pos = end;
+        Some(&self.input[start..end])
+    }
+}
+fn main() {
+    let text = String::from("one two three");
+    let mut p = Parser { input: &text, pos: 0 };
+    let w1 = p.next_word();
+    let w2 = p.next_word();
+    println!("{:?} {:?}", w1, w2);
+}

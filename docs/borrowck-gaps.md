@@ -8,13 +8,11 @@ program of `tests/programs`. This file lists where it is known to differ.
 
 ## Stricter than rustc
 
-- **Lifetimes in signatures are not read yet.** A method result borrows its
-  `&self` / `&mut self` receiver whenever the declared return type contains a
-  reference (lifetime elision). A signature like
-  `fn next(&mut self) -> Option<&'a str>`, whose result borrows `'a` data and
-  not the receiver, keeps the receiver borrowed while the result lives.
-- **Free functions returning references** borrow from all reference arguments,
-  even when explicit lifetimes tie the result to only one of them.
+- **Lifetime bounds** (`T: 'a`, `'a: 'b`) and variance are not checked; a
+  lifetime parameter is treated as one region at every use.
+- **Results of built-in methods** borrow their receiver whenever the
+  signature returns a reference, an iterator or an entry (elision on
+  `&self`), as rustc does for std; they never borrow their arguments.
 - **Enum variants share places**: a binding from one variant's field and a
   different variant's field at the same index count as the same place.
 - **Generic return types** (`T`, `V`) are assumed to possibly hold the loans
