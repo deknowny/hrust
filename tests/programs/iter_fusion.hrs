@@ -1,0 +1,67 @@
+// Range + map/filter + sum/count/fold/for_each chains (fused into one loop by
+// the compiler) and near misses that take the general iterator path.
+
+fn total(n: u64) -> u64 {
+    (0..n).map(|x| x * x).sum()
+}
+
+fn main() {
+    let k = 3u64;
+    let a: u64 = (0..1000u64).filter(|x| x % 3 == 0).map(|x| x * 2).sum();
+    let b: u64 = (0..1000u64).map(|x| x * k + 1).filter(|&x| x % 2 == 0).sum();
+    let c = (0..500u64).fold(0u64, |s, x| s.wrapping_add(x ^ (x >> 3)));
+    println!("{} {} {}", a, b, c);
+
+    // inclusive ranges, empty ranges, the type's last value
+    let d: u32 = (1..=10u32).sum();
+    let e: u32 = (5..=3u32).sum();
+    let f: usize = (0..=255u8).filter(|x| *x > 250).count();
+    let g: i64 = (-5..5i64).map(|x| x * x).sum();
+    let h: i32 = (10..0).sum();
+    println!("{} {} {} {} {}", d, e, f, g, h);
+
+    // floats, casts, blocks with lets, shadowing an outer name
+    let x = 100;
+    let fs: f64 = (0..10).map(|x| {
+        let y = x as f64;
+        y * 0.5
+    }).sum();
+    let neg: f64 = (0..0).map(|i| i as f64).sum();
+    println!("{} {} {}", fs, neg, x);
+
+    // filters only, several stages, count after map
+    let evens = (0..100).filter(|n| n % 2 == 0).filter(|n| n % 3 != 0).count();
+    let mapped = (0..50i32).map(|n| n - 25).map(|n| n * n).filter(|&n| n < 100).count();
+    println!("{} {}", evens, mapped);
+
+    // for_each mutates captured state
+    let mut acc = 0i64;
+    let mut seen = 0;
+    (0..20i64).filter(|v| v % 4 == 1).for_each(|v| {
+        acc += v;
+        seen += 1;
+    });
+    println!("{} {}", acc, seen);
+
+    // fold with bool / char accumulators
+    let all_small = (0..10).fold(true, |ok, v| ok && v < 10);
+    let last = (0..5u8).map(|v| v + b'a').fold('?', |_, v| v as char);
+    println!("{} {}", all_small, last);
+
+    // inside loops and functions, bounds from expressions
+    let mut grand = 0u64;
+    for i in 0..5u64 {
+        grand += (i..i * 3 + 1).map(|v| v + i).sum::<u64>();
+        grand += total(i);
+    }
+    println!("{}", grand);
+
+    // general path: non-literal closures, non-range sources, non-scalar items
+    let sq = |v: u64| v * v;
+    let s1: u64 = (0..10u64).map(sq).sum();
+    let v = vec![1, 2, 3, 4];
+    let s2: i32 = v.iter().map(|x| x * 10).sum();
+    let s3 = (0..4).map(|i| (i, i * 2)).fold(0, |s, (p, q)| s + p * q);
+    let s4: i32 = (0..6).filter(|x| x % 2 == 1).map(|x| x * x).sum::<i32>() + 1;
+    println!("{} {} {} {}", s1, s2, s3, s4);
+}
