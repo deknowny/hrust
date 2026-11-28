@@ -685,7 +685,7 @@ impl<'a> Parser<'a> {
         let r = if name_tok.gen >= RECURSION_LIMIT {
             Err(Diag::new("H001", format!("recursion limit reached while expanding `{}!`", name), name_tok.orig))
         } else {
-            def.expand(&args, &close_tok, name_tok.pos, name_tok.gen, fresh, &mut parse)
+            def.expand(&args, &close_tok, name_tok.pos.runtime(), name_tok.gen, fresh, &mut parse)
         };
         let mut exp = match r {
             Ok(v) => v,

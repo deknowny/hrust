@@ -1,4 +1,4 @@
-// ERROR H006 9:18
+// ERROR H006 4:12
 macro_rules! square {
     ($x:expr) => {
         $x * $x

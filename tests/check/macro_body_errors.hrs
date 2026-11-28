@@ -1,0 +1,50 @@
+// ERROR H003 14:30, H003 14:30, H003 38:12, H021 21:17
+// rustc: E0308 14:30, E0308 14:30, E0308 38:12, E0499 21:17
+// errors found by `check` in code written in a macro body are reported in the
+// body, once per invocation (rustc); errors in an argument at the argument
+macro_rules! halve {
+    ($x:expr) => {{
+        let n: i32 = $x;
+        n / 2
+    }};
+}
+
+macro_rules! label {
+    () => {
+        let _label: String = "half";
+    };
+}
+
+macro_rules! push_twice {
+    ($v:ident) => {
+        let a = &mut $v;
+        let b = &mut $v;
+        a.push(1);
+        b.push(2);
+    };
+}
+
+fn first() -> i32 {
+    label!();
+    halve!(4)
+}
+
+fn second() -> i32 {
+    label!();
+    halve!(6)
+}
+
+fn third() -> i32 {
+    halve!("8")
+}
+
+fn fourth() {
+    let mut v: Vec<i32> = Vec::new();
+    push_twice!(v);
+    println!("{}", v.len());
+}
+
+fn main() {
+    println!("{} {} {}", first(), second(), third());
+    fourth();
+}

@@ -3,10 +3,10 @@
 //! it meets it (item, statement or expression position) by splicing the
 //! transcribed tokens into its token stream.
 //!
-//! Positions: tokens written in a macro body get the position of the outermost
-//! invocation (where rustc reports panics of expanded code) and keep their own
-//! position in `Token::orig` for expansion and syntax errors; tokens matched by
-//! a fragment keep their call-site positions.
+//! Positions: tokens written in a macro body keep their own position (where
+//! rustc reports syntax, type and borrow errors in them) with the outermost
+//! invocation in `Pos::site` (where rustc reports their panics); tokens matched
+//! by a fragment keep their call-site positions.
 //!
 //! Hygiene: local variables bound by the body (`let`, `for`, closure parameters,
 //! `match` arms) are renamed per expansion, so they neither capture nor shadow
@@ -484,9 +484,15 @@ fn trans_vars(ts: &[T], out: &mut Vec<(String, Pos)>) {
     }
 }
 
-/// A body token of this expansion: at the invocation site, marked with the depth.
+/// A body token of this expansion: where it is written, with the invocation
+/// site for panics, marked with the depth.
 fn body_tok(t: &Token, site: Pos, g: u16) -> Token {
-    Token { tok: t.tok.clone(), pos: site, gen: g, orig: t.orig }
+    Token { tok: t.tok.clone(), pos: at(t.orig, site), gen: g, orig: t.orig }
+}
+
+/// Position `orig` in a body expanded at `site` (a runtime position).
+fn at(orig: Pos, site: Pos) -> Pos {
+    Pos { site: Some((site.line, site.col, site.file)), ..orig }
 }
 
 /// The binding of `name` at repetition indices `idx` (a non-repeating variable
@@ -506,7 +512,7 @@ fn transcribe(ts: &[T], b: &Binds, idx: &mut Vec<usize>, out: &mut Vec<Token>, s
     for t in ts {
         match t {
             T::Tok(tok) => out.push(body_tok(tok, site, g)),
-            T::Crate(tok) => out.push(Token { tok: Tok::Ident("crate".into()), pos: site, gen: g, orig: tok.orig }),
+            T::Crate(tok) => out.push(Token { tok: Tok::Ident("crate".into()), pos: at(tok.orig, site), gen: g, orig: tok.orig }),
             T::Group(o, inner, c) => {
                 out.push(body_tok(o, site, g));
                 transcribe(inner, b, idx, out, site, g)?;
@@ -517,11 +523,11 @@ fn transcribe(ts: &[T], b: &Binds, idx: &mut Vec<usize>, out: &mut Vec<Token>, s
                     // an `expr` fragment is one expression: `$e * 2` with `1 + 1` is 4
                     let wrap = *frag == Frag::Expr && toks.len() > 1;
                     if wrap {
-                        out.push(Token { tok: Tok::Punct("("), pos: site, gen: g, orig: tok.orig });
+                        out.push(Token { tok: Tok::Punct("("), pos: at(tok.orig, site), gen: g, orig: tok.orig });
                     }
                     out.extend(toks.iter().cloned());
                     if wrap {
-                        out.push(Token { tok: Tok::Punct(")"), pos: site, gen: g, orig: tok.orig });
+                        out.push(Token { tok: Tok::Punct(")"), pos: at(tok.orig, site), gen: g, orig: tok.orig });
                     }
                 }
                 Some(Bind::Seq(_)) => {
@@ -532,7 +538,7 @@ fn transcribe(ts: &[T], b: &Binds, idx: &mut Vec<usize>, out: &mut Vec<Token>, s
                         return Err(Diag::new("H001", format!("variable `{}` is still repeating at this depth", name), tok.orig));
                     }
                     // not a macro variable: `$name` stays as written
-                    out.push(Token { tok: Tok::Punct("$"), pos: site, gen: g, orig: tok.orig });
+                    out.push(Token { tok: Tok::Punct("$"), pos: at(tok.orig, site), gen: g, orig: tok.orig });
                     out.push(body_tok(tok, site, g));
                 }
             },

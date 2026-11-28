@@ -8,6 +8,21 @@ pub struct Pos {
     pub col: u32,
     /// source file: 0 = the main file, others are module files (`mod foo;`)
     pub file: u32,
+    /// for code written in a `macro_rules!` body: (line, col, file) of the
+    /// outermost invocation, where rustc reports its panics (errors found by
+    /// `check` are reported in the body, at `line:col`)
+    pub site: Option<(u32, u32, u32)>,
+}
+
+impl Pos {
+    /// Where a panic at this position is reported: the invocation for
+    /// expanded code.
+    pub fn runtime(self) -> Pos {
+        match self.site {
+            Some((line, col, file)) => Pos { line, col, file, site: None },
+            None => self,
+        }
+    }
 }
 
 impl fmt::Display for Pos {

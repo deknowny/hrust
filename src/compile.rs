@@ -729,7 +729,7 @@ impl<'a> Compiler<'a> {
 
     fn emit_at(&mut self, op: Op, pos: Pos) -> usize {
         self.st.code.push(op);
-        self.st.spans.push(pos);
+        self.st.spans.push(pos.runtime());
         if let Some(f) = self.st.fuel_at {
             if let Op::Fuel(n) = &mut self.st.code[f] {
                 *n += 1;
@@ -742,7 +742,7 @@ impl<'a> Compiler<'a> {
     fn label(&mut self) -> usize {
         let i = self.st.code.len();
         self.st.code.push(Op::Fuel(1));
-        self.st.spans.push(self.st.pos);
+        self.st.spans.push(self.st.pos.runtime());
         self.st.fuel_at = Some(i);
         i
     }

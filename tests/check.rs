@@ -6,7 +6,8 @@
 //! without one, as syntax errors) is rustc's verdict on the same file: it is
 //! checked against `rustc --edition 2021 --emit=metadata` when rustc is
 //! installed, and hrust must report the same errors at the same positions in
-//! the same order, with rustc's messages.
+//! the same order, with rustc's messages (hrust may add details after them:
+//! "mismatched types: expected `i32`, found `&str`").
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +103,7 @@ fn check_errors() {
                 }
                 if let Some(r) = &rustc_got {
                     for (x, (_, at, msg)) in d.all().iter().zip(r.iter()) {
-                        if &x.msg != msg {
+                        if !x.msg.starts_with(msg.as_str()) {
                             failures.push(format!("{}: at {}: rustc says `{}`, hrust says `{}`", name, at, msg, x.msg));
                         }
                     }
