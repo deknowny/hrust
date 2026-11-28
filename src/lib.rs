@@ -153,10 +153,16 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
     // batteries named by the program (and by the batteries it loads)
     let mut wanted = Vec::new();
     let mut std_uses = Vec::new();
+    let mut at = Vec::new();
     for (i, text) in sources.iter().enumerate() {
         if let Ok(t) = lexer::lex_file(text, i as u32) {
-            batteries::mentioned(&t, &mut wanted);
+            batteries::mentioned(&t, &mut wanted, &mut at);
             batteries::std_mentions(&t, &mut std_uses);
+        }
+    }
+    for (name, pos) in &at {
+        if let Some((_, cap)) = batteries::BATTERY_CAPS.iter().find(|b| b.0 == *name) {
+            prog.caps.push((cap.to_string(), name.to_string(), *pos));
         }
     }
     for (battery, cap, pos) in &std_uses {
@@ -176,7 +182,16 @@ pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<
         sources.push(text.to_string());
         prog.battery_files.push(id);
         let parsed = lexer::lex_file(text, id).and_then(|t| {
-            batteries::mentioned(&t, &mut wanted);
+            let mut ignore = Vec::new();
+            batteries::mentioned(&t, &mut wanted, &mut ignore);
+            // std overlays a battery uses (`ureq` on `std::net`): no capability of their own
+            let mut uses = Vec::new();
+            batteries::std_mentions(&t, &mut uses);
+            for (b, _, _) in uses {
+                if !wanted.contains(&b) {
+                    wanted.push(b);
+                }
+            }
             parser::parse_items(t, next_id)
         });
         let (items, vis, nid) = parsed.map_err(|d| attach_file(d, &files))?;

@@ -112,6 +112,9 @@ pub struct Vm<'p> {
     snap_polls: u32,
     /// ordering descriptors by (type id, part): see `crate::ord`
     pub(crate) ord_cache: std::collections::HashMap<(u32, u8), crate::ord::Ord_>,
+    /// open TCP connections of `hrust_rt::tcp_*` (not part of snapshots)
+    pub(crate) sockets: std::collections::HashMap<u64, std::net::TcpStream>,
+    pub(crate) next_socket: u64,
 }
 
 /// When to stop the program and take a snapshot. The VM stops at the first
@@ -401,6 +404,8 @@ impl<'p> Vm<'p> {
             snap_trigger: limits.snapshot.clone(),
             snap_polls: 0,
             ord_cache: std::collections::HashMap::new(),
+            sockets: std::collections::HashMap::new(),
+            next_socket: 1,
         }
     }
 

@@ -160,3 +160,29 @@ fn process_outside_allow_run_is_permission_denied() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hrust: program \"sh\" is outside --allow-run=\"echo\"\nyes\npath\n");
 }
+
+#[test]
+fn net_needs_allow_net() {
+    let path = format!("{}/tests/limits/net_perm.hrs", env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(&path).unwrap();
+    let err = match hrust::compile_source_with(&src, "net_perm.hrs", &Default::default()) {
+        Ok(_) => panic!("std::net without --allow-net was accepted"),
+        Err(d) => d,
+    };
+    assert_eq!(err.code, "H013");
+    assert_eq!(err.msg, "`std::net` requires --allow-net");
+    assert_eq!((err.pos.line, err.pos.col), (1, 5));
+}
+
+#[test]
+fn host_outside_allow_net_is_permission_denied() {
+    let mut perms = hrust::perms::Permissions::default();
+    perms.parse_flag("--allow-net=127.0.0.1").unwrap();
+    let out = run("net_perm.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default() });
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "hrust: host \"example.com:80\" is outside --allow-net=\"127.0.0.1\"\n\
+         http://example.com/: Connection Failed: Connect error: hrust: host \"example.com:80\" is outside --allow-net=\"127.0.0.1\"\n"
+    );
+}

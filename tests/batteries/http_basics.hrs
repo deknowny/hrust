@@ -1,0 +1,66 @@
+// hrust-args: --allow-net=127.0.0.1
+// hrust-server
+// std::net::TcpStream and the ureq HTTP client against a local test server.
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+
+fn main() {
+    let base = std::env::args().nth(1).expect("server URL");
+    let addr = base.trim_start_matches("http://").to_string();
+
+    // raw TCP
+    let mut s = TcpStream::connect(addr.as_str()).unwrap();
+    s.write_all(b"GET /raw?x=1 HTTP/1.1\r\nHost: test\r\nX-Raw: 1\r\n\r\n").unwrap();
+    s.shutdown(Shutdown::Write).unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).unwrap();
+    let mut lines = text.lines();
+    println!("{}", lines.next().unwrap());
+    println!("{}", text.split("\r\n\r\n").nth(1).unwrap());
+    let mut s2 = TcpStream::connect(addr.clone()).unwrap();
+    s2.write_all(b"GET /404 HTTP/1.1\r\n\r\n").unwrap();
+    let mut buf = [0u8; 12];
+    let n = s2.read(&mut buf).unwrap();
+    println!("{} {:?}", n, String::from_utf8_lossy(&buf[..n]));
+
+    // HTTP client
+    let r = ureq::get(&format!("{}/hello?a=1", base)).set("X-Hdr", "v").call().unwrap();
+    println!("{} {} {:?} {:?} {:?}", r.status(), r.status_text(), r.header("x-test"), r.content_type(), r.charset());
+    println!("{:?} {}", r.headers_names(), r.get_url());
+    println!("{}", r.into_string().unwrap());
+    let r = ureq::post(&format!("{}/submit", base)).set("Content-Type", "application/json").send_string("{\"k\":1}").unwrap();
+    println!("{}", r.into_string().unwrap());
+    let r = ureq::put(&format!("{}/bytes", base)).send_bytes(&[104, 105]).unwrap();
+    println!("{}", r.into_string().unwrap());
+    let r = ureq::get(&format!("{}/q", base)).query("x", "a b").query("y", "é&=").call().unwrap();
+    println!("{}", r.into_string().unwrap().lines().next().unwrap());
+    match ureq::get(&format!("{}/404", base)).call() {
+        Ok(_) => println!("unexpected"),
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.status_text().to_string();
+            println!("status {} {} {}", code, text, resp.into_string().unwrap())
+        }
+        Err(e) => println!("other {}", e),
+    }
+    match ureq::delete(&format!("{}/404", base)).call() {
+        Err(e) => println!("{:?} {}", e.kind(), e.to_string().ends_with("/404: status code 404")),
+        Ok(_) => println!("unexpected"),
+    }
+    let r = ureq::get(&format!("{}/chunked", base)).call().unwrap();
+    let te = r.header("transfer-encoding").map(|s| s.to_string());
+    println!("{:?} {}", te, r.into_string().unwrap());
+    let r = ureq::get(&format!("{}/redirect", base)).call().unwrap();
+    println!("{} {}", r.status(), r.into_string().unwrap().lines().next().unwrap());
+    let r = ureq::get(&format!("{}/close", base)).call().unwrap();
+    println!("{}", r.into_string().unwrap());
+    let r = ureq::head(&format!("{}/hello", base)).call().unwrap();
+    println!("{} {:?}", r.status(), r.into_string().unwrap());
+    match ureq::get("http://127.0.0.1:1/x").call() {
+        Err(e) => println!("{:?}", e.kind()),
+        Ok(_) => println!("unexpected"),
+    }
+    match ureq::get("notaurl").call() {
+        Err(e) => println!("{} | {:?}", e, e.kind()),
+        Ok(_) => println!("unexpected"),
+    }
+}

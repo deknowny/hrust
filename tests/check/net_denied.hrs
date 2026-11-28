@@ -1,3 +1,3 @@
-// ERROR H010 2:5
+// ERROR H013 2:5
 use std::net::TcpStream;
 fn main() {}
