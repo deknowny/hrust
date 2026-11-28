@@ -31,7 +31,7 @@ pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
         items.push(p.item()?);
     }
     items.append(&mut p.hoisted);
-    Ok((Program { items, files: vec![] }, p.next_id))
+    Ok((Program { items, files: vec![], sources: vec![] }, p.next_id))
 }
 
 /// Parse the items of a module file; node ids continue from `first_id`.

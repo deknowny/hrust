@@ -32,6 +32,10 @@ pub fn mem_reset(limit: u64) {
     MEM_EXCEEDED.with(|m| m.set(false));
 }
 
+pub fn mem_limit() -> u64 {
+    MEM_LIMIT.with(|m| m.get()).max(0) as u64
+}
+
 pub fn mem_used() -> i64 {
     MEM_USED.with(|m| m.get())
 }

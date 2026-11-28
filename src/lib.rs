@@ -15,6 +15,7 @@ pub mod modules;
 pub mod natives;
 pub mod parser;
 pub mod perms;
+pub mod snapshot;
 pub mod types;
 pub mod value;
 pub mod vm;
@@ -42,7 +43,22 @@ pub fn check_file(src: &str, file: &str) -> Result<check::Checked, Diag> {
 
 /// [`check_file`] with the given permissions.
 pub fn check_file_with(src: &str, file: &str, perms: &perms::Permissions) -> Result<check::Checked, Diag> {
-    let prog = parse_program_at(src, file)?;
+    check_with_reader(src, file, perms, &read_fs)
+}
+
+/// Reads module files.
+pub type SourceReader<'a> = dyn Fn(&std::path::Path) -> Option<String> + 'a;
+
+fn read_fs(p: &std::path::Path) -> Option<String> {
+    if p.is_file() {
+        std::fs::read_to_string(p).ok()
+    } else {
+        None
+    }
+}
+
+fn check_with_reader(src: &str, file: &str, perms: &perms::Permissions, read: &SourceReader) -> Result<check::Checked, Diag> {
+    let prog = parse_program_with(src, file, read)?;
     let mut ck = check::Checker::new();
     ck.perms = perms.clone();
     ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files))
@@ -62,16 +78,23 @@ pub fn compile_source(src: &str, file: &str) -> Result<Program, Diag> {
 
 /// Parse the main file and load the module files it declares.
 pub fn parse_program_at(src: &str, file: &str) -> Result<ast::Program, Diag> {
+    parse_program_with(src, file, &read_fs)
+}
+
+/// [`parse_program_at`] reading module files through `read`.
+pub fn parse_program_with(src: &str, file: &str, read: &SourceReader) -> Result<ast::Program, Diag> {
     let toks = lexer::lex(src)?;
     let (mut prog, mut next) = parser::parse_program(toks)?;
     let mut files = vec![file.to_string()];
+    let mut sources = vec![src.to_string()];
     let dir = if file.is_empty() || file.starts_with('<') {
         None
     } else {
         Some(std::path::Path::new(file).parent().map(|p| p.to_path_buf()).unwrap_or_default())
     };
-    load_modules(&mut prog.items, dir.as_deref(), &mut files, &mut next).map_err(|d| attach_file(d, &files))?;
+    load_modules(&mut prog.items, dir.as_deref(), &mut files, &mut sources, &mut next, read).map_err(|d| attach_file(d, &files))?;
     prog.files = files;
+    prog.sources = sources;
     Ok(prog)
 }
 
@@ -79,7 +102,9 @@ fn load_modules(
     items: &mut [ast::Item],
     dir: Option<&std::path::Path>,
     files: &mut Vec<String>,
+    sources: &mut Vec<String>,
     next: &mut ast::NodeId,
+    read: &SourceReader,
 ) -> Result<(), Diag> {
     for it in items.iter_mut() {
         if let ast::Item::Mod(m) = it {
@@ -89,8 +114,8 @@ fn load_modules(
                     None => return Err(Diag::new("H002", format!("file not found for module `{}` (no source path)", m.name), m.pos)),
                 };
                 let cands = [d.join(format!("{}.hrs", m.name)), d.join(&m.name).join("mod.hrs")];
-                let path = match cands.iter().find(|p| p.is_file()) {
-                    Some(p) => p.clone(),
+                let (path, text) = match cands.iter().find_map(|p| read(p).map(|t| (p.clone(), t))) {
+                    Some(x) => x,
                     None => {
                         return Err(Diag::new(
                             "H002",
@@ -104,10 +129,9 @@ fn load_modules(
                         ))
                     }
                 };
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| Diag::new("H002", format!("cannot read `{}`: {}", path.display(), e), m.pos))?;
                 let id = files.len() as u32;
                 files.push(path.to_string_lossy().into_owned());
+                sources.push(text.clone());
                 let toks = lexer::lex_file(&text, id)?;
                 let (inner, vis, n) = parser::parse_items(toks, *next)?;
                 *next = n;
@@ -115,7 +139,7 @@ fn load_modules(
                 m.vis = vis;
             }
             let child = dir.map(|d| d.join(&m.name));
-            load_modules(m.items.as_mut().unwrap(), child.as_deref(), files, next)?;
+            load_modules(m.items.as_mut().unwrap(), child.as_deref(), files, sources, next, read)?;
         }
     }
     Ok(())
@@ -134,21 +158,70 @@ pub struct Outcome {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub code: i32,
+    /// `.hsnap` bytes when the run stopped for a snapshot ([`EXIT_SNAPSHOT`])
+    pub snapshot: Option<Vec<u8>>,
+    /// fuel steps spent by this run
+    pub fuel_used: u64,
 }
 
 pub const EXIT_PANIC: i32 = 101;
 pub const EXIT_FUEL: i32 = 102;
 pub const EXIT_MEMORY: i32 = 103;
+/// the program stopped for a snapshot (see [`Outcome::snapshot`])
+pub const EXIT_SNAPSHOT: i32 = 104;
+
+fn sink(capture: bool) -> Sink {
+    if capture {
+        Sink::Capture(Vec::new())
+    } else {
+        Sink::Stdout(std::io::BufWriter::new(std::io::stdout()))
+    }
+}
 
 /// Execute a compiled program. With `capture`, stdout/stderr are collected
 /// into the outcome; otherwise they go to the process streams.
 pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
-    let sink = if capture { Sink::Capture(Vec::new()) } else { Sink::Stdout(std::io::BufWriter::new(std::io::stdout())) };
-    let mut vm = Vm::new(prog, limits, sink);
+    let mut vm = Vm::new(prog, limits, sink(capture));
     vm.capture_err = capture;
     let r = vm.run_main();
+    finish(vm, r, limits)
+}
+
+/// Settings for [`resume_program`]; `None` keeps the value stored in the snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct ResumeOptions {
+    pub fuel: Option<u64>,
+    pub mem: Option<u64>,
+    pub perms: perms::Permissions,
+    pub snapshot: vm::SnapshotTrigger,
+}
+
+/// Continue a program from `.hsnap` bytes. Permissions are not stored in a
+/// snapshot: the resuming side grants them again.
+pub fn resume_program(bytes: &[u8], opts: &ResumeOptions, capture: bool) -> Result<Outcome, String> {
+    let snap = snapshot::parse(bytes)?;
+    let read = |p: &std::path::Path| snap.source_of(&p.to_string_lossy());
+    let (file, src) = (&snap.files[0].0, &snap.files[0].1);
+    let ck = check_with_reader(src, file, &opts.perms, &read).map_err(|d| d.render(file))?;
+    let prog = compile::Compiler::new(&ck).compile(file).map_err(|d| d.render(file))?;
+    let limits = Limits {
+        fuel: opts.fuel.unwrap_or(snap.fuel),
+        mem: opts.mem.unwrap_or(snap.mem),
+        perms: opts.perms.clone(),
+        snapshot: opts.snapshot.clone(),
+    };
+    let mut vm = Vm::new(&prog, &limits, sink(capture));
+    vm.capture_err = capture;
+    vm.restore(&snap)?;
+    let r = vm.resume_main();
+    Ok(finish(vm, r, &limits))
+}
+
+fn finish(mut vm: Vm, r: vm::VResult<Value>, limits: &Limits) -> Outcome {
+    let prog = vm.prog;
     let mut code = 0;
     let mut tail = String::new();
+    let mut snapshot = None;
     match r {
         Ok(v) => {
             if prog.main_returns_result {
@@ -194,6 +267,10 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
                     tail = format!("error[H900]: internal VM error at {}: unhandled block\n", at);
                     code = EXIT_PANIC;
                 }
+                TrapKind::Snapshot => {
+                    snapshot = Some(vm.snapshot());
+                    code = EXIT_SNAPSHOT;
+                }
                 TrapKind::Internal(msg) => {
                     tail = format!("error[H900]: internal VM error at {}: {}\n", at, msg);
                     code = EXIT_PANIC;
@@ -202,6 +279,9 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
         }
     }
     vm.flush();
+    if snapshot.is_none() && vm.snapshot_pending() {
+        tail.push_str("hrust: no snapshot taken: the program never reached a safe point after the request (it was inside a callback or a thread was waiting inside a host call)\n");
+    }
     if !tail.is_empty() {
         vm.write_out(&tail, true);
     }
@@ -210,7 +290,7 @@ pub fn run_program(prog: &Program, limits: &Limits, capture: bool) -> Outcome {
         Sink::Stdout(_) => Vec::new(),
     };
     let stderr = String::from_utf8_lossy(&vm.err_out).into_owned();
-    Outcome { stdout, stderr, code }
+    Outcome { stdout, stderr, code, snapshot, fuel_used: limits.fuel - vm.fuel }
 }
 
 /// Run `f` on a thread with a large stack (deep recursion in programs).

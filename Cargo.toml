@@ -8,5 +8,9 @@ publish = false
 
 [dependencies]
 
+[workspace]
+members = [".", "hrust-cli"]
+default-members = [".", "hrust-cli"]
+
 [profile.release]
 debug = false

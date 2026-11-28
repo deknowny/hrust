@@ -4,16 +4,23 @@ use std::io::{BufRead, Write};
 
 use hrust::vm::Limits;
 
+mod signals;
+
 const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 
 usage:
   hrust run [FLAGS] FILE.hrs [ARGS...]
   hrust check [FLAGS] FILE.hrs
+  hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...]
   hrust repl [--fuel N] [--mem-limit SIZE]
 
 limits: --fuel N|unlimited (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
 permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-env
   --allow-time --allow-threads --allow-all
+snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH appears),
+  --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),
+  --snapshot-out FILE (default: the script or snapshot path with .hsnap);
+  the program stops with exit code 104 and `hrust resume FILE` continues it
 ";
 
 fn parse_size(s: &str) -> Option<u64> {
@@ -26,10 +33,20 @@ fn parse_size(s: &str) -> Option<u64> {
     num.replace('_', "").parse::<u64>().ok().map(|n| n.saturating_mul(mul))
 }
 
+/// Flags that are not part of `Limits`.
+#[derive(Default)]
+struct Extra {
+    fuel_set: bool,
+    mem_set: bool,
+    snap_out: Option<String>,
+    snap_signal: bool,
+}
+
 /// Parse limits and permission flags (before the file); everything after
 /// the file goes to the program (`std::env::args`).
-fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
+fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String> {
     let mut l = Limits::default();
+    let mut x = Extra::default();
     let mut rest = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -44,7 +61,7 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
             _ => (a, None),
         };
         match name {
-            "--fuel" | "--mem" | "--mem-limit" => {
+            "--fuel" | "--mem" | "--mem-limit" | "--snapshot-at" | "--snapshot-on-file" | "--snapshot-out" => {
                 let v = match inline {
                     Some(v) => v,
                     None => {
@@ -52,11 +69,23 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
                         args.get(i).cloned().ok_or(format!("{} needs a value", name))?
                     }
                 };
-                if name == "--fuel" {
+                if name == "--snapshot-at" {
+                    l.snapshot.at = Some(parse_size(&v).ok_or("--snapshot-at needs a number of steps")?);
+                } else if name == "--snapshot-on-file" {
+                    l.snapshot.file = Some(std::path::PathBuf::from(v));
+                } else if name == "--snapshot-out" {
+                    x.snap_out = Some(v);
+                } else if name == "--fuel" {
+                    x.fuel_set = true;
                     l.fuel = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--fuel needs a number or `unlimited`")? };
                 } else {
+                    x.mem_set = true;
                     l.mem = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--mem-limit needs a size")? };
                 }
+                i += 1;
+            }
+            "--snapshot-on-signal" => {
+                x.snap_signal = true;
                 i += 1;
             }
             _ => {
@@ -71,7 +100,7 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>), String> {
         }
     }
     l.perms.args = rest.clone();
-    Ok((l, rest))
+    Ok((l, rest, x))
 }
 
 fn main() {
@@ -88,14 +117,52 @@ fn real_main(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    let (limits, rest) = match parse_limits(&args[1..]) {
+    let (mut limits, rest, extra) = match parse_limits(&args[1..]) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("error: {}", e);
             return 2;
         }
     };
+    if extra.snap_signal {
+        match signals::install() {
+            Ok(flag) => limits.snapshot.flag = Some(flag),
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return 2;
+            }
+        }
+    }
     match cmd.as_str() {
+        "resume" => {
+            let file = match rest.first() {
+                Some(f) => f.clone(),
+                None => {
+                    eprint!("{}", USAGE);
+                    return 2;
+                }
+            };
+            let bytes = match std::fs::read(&file) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("error: cannot read {}: {}", file, e);
+                    return 2;
+                }
+            };
+            let opts = hrust::ResumeOptions {
+                fuel: extra.fuel_set.then_some(limits.fuel),
+                mem: extra.mem_set.then_some(limits.mem),
+                perms: limits.perms.clone(),
+                snapshot: limits.snapshot.clone(),
+            };
+            match hrust::resume_program(&bytes, &opts, false) {
+                Ok(out) => finish(&out, extra.snap_out.as_deref().unwrap_or(&file)),
+                Err(e) => {
+                    eprintln!("error: cannot resume {}: {}", file, e);
+                    2
+                }
+            }
+        }
         "run" | "check" => {
             let file = match rest.first() {
                 Some(f) => f.clone(),
@@ -135,7 +202,9 @@ fn real_main(args: Vec<String>) -> i32 {
                     }
                 }
             }
-            hrust::run_program(&prog, &limits, false).code
+            let out = hrust::run_program(&prog, &limits, false);
+            let snap = extra.snap_out.clone().unwrap_or_else(|| default_snap_path(&file));
+            finish(&out, &snap)
         }
         "repl" => repl(limits),
         "-h" | "--help" | "help" => {
@@ -151,6 +220,22 @@ fn real_main(args: Vec<String>) -> i32 {
             2
         }
     }
+}
+
+fn default_snap_path(file: &str) -> String {
+    std::path::Path::new(file).with_extension("hsnap").to_string_lossy().into_owned()
+}
+
+/// Save the snapshot, if the run stopped for one.
+fn finish(out: &hrust::Outcome, snap_path: &str) -> i32 {
+    if let Some(bytes) = &out.snapshot {
+        if let Err(e) = std::fs::write(snap_path, bytes) {
+            eprintln!("error: cannot write snapshot {}: {}", snap_path, e);
+            return 2;
+        }
+        eprintln!("hrust: snapshot saved to {} after {} steps; continue with `hrust resume {}`", snap_path, out.fuel_used, snap_path);
+    }
+    out.code
 }
 
 /// REPL: items accumulate; statements accumulate in `main`. Every input

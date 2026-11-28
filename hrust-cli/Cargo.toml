@@ -1,0 +1,20 @@
+[package]
+name = "hrust-cli"
+version = "0.1.0"
+edition = "2021"
+description = "hrust command-line tool: run, check, repl, resume"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "hrust"
+path = "src/main.rs"
+
+[features]
+default = ["signals"]
+# Ctrl-C / SIGTERM take a snapshot instead of killing the program
+signals = ["dep:signal-hook"]
+
+[dependencies]
+hrust = { path = ".." }
+signal-hook = { version = "0.3", optional = true, default-features = false }

@@ -226,6 +226,7 @@ pub struct Tables {
 
 pub struct Checked {
     pub files: Vec<String>,
+    pub sources: Vec<String>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub impls: Vec<ImplDef>,
@@ -1195,6 +1196,7 @@ impl Checker {
         }
         Ok(Checked {
             files: prog.files.clone(),
+            sources: prog.sources.clone(),
             adts: self.adts,
             traits: self.traits,
             impls: self.impls,
