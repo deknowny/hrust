@@ -1,0 +1,18 @@
+// Several files: `mod name;` loads name.hrs (or name/mod.hrs); nested module
+// files live in a directory named after the parent module.
+mod geometry;
+mod util;
+
+use geometry::shapes::{Rect, Shape};
+use util::stats;
+
+fn main() {
+    let rs = vec![Rect::new(2, 3), Rect::new(4, 5), Rect::square(1)];
+    for r in &rs {
+        println!("{} -> {}", r.name(), r.area());
+    }
+    let areas: Vec<u64> = rs.iter().map(|r| r.area()).collect();
+    println!("total {} mean {:.2}", stats::sum(&areas), stats::mean(&areas));
+    println!("{}", geometry::summary(&rs));
+    println!("{}", util::VERSION);
+}

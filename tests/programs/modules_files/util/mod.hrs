@@ -1,0 +1,13 @@
+pub mod stats {
+    pub fn sum(xs: &[u64]) -> u64 {
+        xs.iter().sum()
+    }
+    pub fn mean(xs: &[u64]) -> f64 {
+        if xs.is_empty() {
+            return 0.0;
+        }
+        sum(xs) as f64 / xs.len() as f64
+    }
+}
+
+pub const VERSION: &str = "util 1.0";

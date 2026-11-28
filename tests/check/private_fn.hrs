@@ -1,0 +1,12 @@
+// ERROR H015 11:20
+mod bank {
+    pub fn open() -> u32 {
+        audit()
+    }
+    fn audit() -> u32 {
+        7
+    }
+}
+fn main() {
+    println!("{}", bank::audit());
+}

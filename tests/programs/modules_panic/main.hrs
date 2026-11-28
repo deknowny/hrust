@@ -1,0 +1,7 @@
+// A panic inside a module file reports that file's line and column.
+mod checks;
+
+fn main() {
+    println!("{}", checks::ratio(10, 2));
+    println!("{}", checks::ratio(1, 0));
+}

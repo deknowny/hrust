@@ -112,7 +112,7 @@ fn real_main(args: Vec<String>) -> i32 {
                 }
             };
             if cmd == "check" {
-                return match hrust::check_source_with(&src, &limits.perms) {
+                return match hrust::check_file_with(&src, &file, &limits.perms) {
                     Ok(_) => 0,
                     Err(d) => {
                         eprint!("{}", d.render(&file));

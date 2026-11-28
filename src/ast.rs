@@ -7,6 +7,8 @@ pub type NodeId = u32;
 #[derive(Clone, Debug)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// source files of the program (`files[0]` is the main file); filled by the module loader
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -18,6 +20,19 @@ pub enum Item {
     Const(ConstDecl),
     Use(UseDecl),
     Trait(TraitDecl),
+    Mod(ModDecl),
+}
+
+/// `mod name { .. }` or `mod name;` (items loaded from `name.hrs` by the loader).
+#[derive(Clone, Debug)]
+pub struct ModDecl {
+    pub name: String,
+    pub pos: Pos,
+    pub items: Option<Vec<Item>>,
+    /// `pub` / `pub(..)` of each item
+    pub vis: Vec<bool>,
+    /// file id of the module's source (for `mod name;` resolution)
+    pub file: u32,
 }
 
 /// Generic parameter `T: Bound + Bound` (lifetimes are parsed and dropped).
@@ -119,6 +134,7 @@ pub struct ConstDecl {
 #[derive(Clone, Debug)]
 pub struct UseDecl {
     pub pos: Pos,
+    pub is_pub: bool,
     /// Each entry: full path, and `Some(alias)` or `None` for glob imports.
     pub entries: Vec<(Vec<String>, Option<String>, Pos)>,
 }

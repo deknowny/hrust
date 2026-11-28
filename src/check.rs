@@ -119,6 +119,8 @@ pub struct FnDef {
     /// associated types in scope (`Self::Item`)
     pub assoc: Vec<(String, Ty)>,
     pub has_body: bool,
+    /// module the function is declared in
+    pub module: String,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +128,8 @@ pub struct ConstDef {
     pub name: String,
     pub ty: Ty,
     pub expr: Expr,
+    /// module the constant is declared in
+    pub module: String,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +222,7 @@ pub struct Tables {
 }
 
 pub struct Checked {
+    pub files: Vec<String>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub impls: Vec<ImplDef>,
@@ -313,7 +318,18 @@ pub struct Checker {
     assoc_sigs: Vec<MethodSig>,
     uninit_locals: HashSet<LocalId>,
     node_pos: HashMap<NodeId, Pos>,
-    deferred_uses: Vec<UseDecl>,
+    deferred_uses: Vec<(String, UseDecl)>,
+    /// current module (`""` = crate root); the name maps below are its view
+    cur_mod: String,
+    /// per module: simple name -> absolute key of items it can name directly
+    overlay: HashMap<String, Vec<(String, String)>>,
+    /// items by absolute key (`crate::geo::Circle`)
+    g_adt: HashMap<String, AdtId>,
+    g_fn: HashMap<String, FnId>,
+    g_const: HashMap<String, ConstId>,
+    g_trait: HashMap<String, TraitId>,
+    /// `use` imports (std items, enum variants) of the other modules
+    mod_imports: HashMap<String, HashMap<String, Import>>,
     deferring_uses: bool,
     /// capabilities granted to the program (`--allow-*`)
     pub perms: crate::perms::Permissions,
@@ -535,6 +551,13 @@ impl Checker {
             uninit_locals: HashSet::new(),
             node_pos: HashMap::new(),
             deferred_uses: vec![],
+            cur_mod: String::new(),
+            overlay: HashMap::new(),
+            g_adt: HashMap::new(),
+            g_fn: HashMap::new(),
+            g_const: HashMap::new(),
+            g_trait: HashMap::new(),
+            mod_imports: HashMap::new(),
             deferring_uses: false,
             perms: crate::perms::Permissions::default(),
         };
@@ -784,7 +807,10 @@ impl Checker {
             return Err(Diag::new("H011", format!("the name `{}` is defined multiple times", name), pos));
         }
         let gs = generics.iter().map(|g| self.new_param(&g.name)).collect();
-        self.adt_by_name.insert(name.to_string(), self.adts.len() as u32);
+        let id = self.adts.len() as u32;
+        self.adt_by_name.insert(name.to_string(), id);
+        self.adt_by_name.insert(self.abs(name), id);
+        self.g_adt.insert(self.abs(name), id);
         self.adts.push(AdtDef {
             name: name.to_string(),
             is_enum,
@@ -799,6 +825,38 @@ impl Checker {
             generics: gs,
         });
         Ok(())
+    }
+
+    /// Switch the name views (`adt_by_name`, `fn_by_name`, ..., `imports`) to module `m`.
+    fn enter_mod(&mut self, m: &str) {
+        if m == self.cur_mod {
+            return;
+        }
+        let imps = std::mem::take(&mut self.imports);
+        self.mod_imports.insert(std::mem::replace(&mut self.cur_mod, m.to_string()), imps);
+        self.imports = self.mod_imports.remove(m).unwrap_or_default();
+        self.rebuild_views();
+    }
+
+    fn rebuild_views(&mut self) {
+        let ov = self.overlay.get(&self.cur_mod).cloned().unwrap_or_default();
+        let mk = |g: &HashMap<String, u32>| {
+            let mut v = g.clone();
+            for (name, key) in &ov {
+                if let Some(&id) = g.get(key) {
+                    v.insert(name.clone(), id);
+                }
+            }
+            v
+        };
+        self.adt_by_name = mk(&self.g_adt);
+        self.fn_by_name = mk(&self.g_fn);
+        self.const_by_name = mk(&self.g_const);
+        self.trait_by_name = mk(&self.g_trait);
+    }
+
+    fn abs(&self, name: &str) -> String {
+        crate::modules::abs_key(&self.cur_mod, name)
     }
 
     fn new_param(&mut self, name: &str) -> ParamId {
@@ -883,8 +941,12 @@ impl Checker {
     }
 
     pub fn check_program(mut self, prog: &Program) -> CResult<Checked> {
+        let flat = crate::modules::flatten(prog)?;
+        self.overlay = flat.overlay;
+        let items = flat.items;
         // pass 1: ADT and trait names
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             match item {
                 Item::Struct(s) => self.new_adt(&s.name, false, &s.derives, s.pos, &s.generics)?,
                 Item::Enum(e) => self.new_adt(&e.name, true, &e.derives, e.pos, &e.generics)?,
@@ -896,7 +958,10 @@ impl Checker {
                         return Err(Diag::new("H010", "generic traits are not supported in v0", t.pos));
                     }
                     let sp = self.new_param("Self");
-                    self.trait_by_name.insert(t.name.clone(), self.traits.len() as u32);
+                    let tid = self.traits.len() as u32;
+                    self.trait_by_name.insert(t.name.clone(), tid);
+                    self.trait_by_name.insert(self.abs(&t.name), tid);
+                    self.g_trait.insert(self.abs(&t.name), tid);
                     self.traits.push(TraitDef {
                         name: t.name.clone(),
                         pos: t.pos,
@@ -909,13 +974,15 @@ impl Checker {
                 _ => {}
             }
         }
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             if let Item::Use(u) = item {
                 self.add_use(u)?;
             }
         }
         // pass 2: ADT fields, bounds of type parameters
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             match item {
                 Item::Struct(s) => {
                     let id = self.adt_by_name[&s.name];
@@ -952,24 +1019,30 @@ impl Checker {
         }
         let deferred = std::mem::take(&mut self.deferred_uses);
         self.deferring_uses = true;
-        for u in &deferred {
+        for (m, u) in &deferred {
+            self.enter_mod(m);
             self.add_use(u)?;
         }
         // traits: supertraits and method signatures
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             if let Item::Trait(t) = item {
                 self.declare_trait(t)?;
             }
         }
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             match item {
                 Item::Const(c) => {
                     let ty = self.ty_of(&c.ty)?;
                     if self.const_by_name.contains_key(&c.name) || self.fn_by_name.contains_key(&c.name) {
                         return Err(Diag::new("H011", format!("the name `{}` is defined multiple times", c.name), c.pos));
                     }
-                    self.const_by_name.insert(c.name.clone(), self.consts.len() as u32);
-                    self.consts.push(ConstDef { name: c.name.clone(), ty, expr: c.value.clone() });
+                    let cid = self.consts.len() as u32;
+                    self.const_by_name.insert(c.name.clone(), cid);
+                    self.const_by_name.insert(self.abs(&c.name), cid);
+                    self.g_const.insert(self.abs(&c.name), cid);
+                    self.consts.push(ConstDef { name: c.name.clone(), ty, expr: c.value.clone(), module: self.cur_mod.clone() });
                 }
                 Item::Fn(f) => {
                     if self.fn_by_name.contains_key(&f.name) {
@@ -977,11 +1050,14 @@ impl Checker {
                     }
                     let id = self.declare_fn(f, None, None, &[], true)?;
                     self.fn_by_name.insert(f.name.clone(), id);
+                    self.fn_by_name.insert(self.abs(&f.name), id);
+                    self.g_fn.insert(self.abs(&f.name), id);
                 }
                 _ => {}
             }
         }
-        for item in &prog.items {
+        for (m, item) in &items {
+            self.enter_mod(m);
             if let Item::Impl(im) = item {
                 self.declare_impl(im)?;
             }
@@ -989,6 +1065,7 @@ impl Checker {
         // consts bodies
         for i in 0..self.consts.len() {
             let c = self.consts[i].clone();
+            self.enter_mod(&c.module);
             self.begin_body(c.ty.clone(), None);
             let t = self.check_expr(&c.expr, Some(&c.ty))?;
             self.unify(&c.ty, &t, c.expr.pos)?;
@@ -998,9 +1075,10 @@ impl Checker {
         for i in 0..self.fns.len() {
             self.check_fn(i as FnId)?;
         }
+        self.enter_mod("");
         let main = match self.fn_by_name.get("main") {
             Some(m) => *m,
-            None => return Err(Diag::new("H002", "`main` function not found", Pos { line: 1, col: 1 })),
+            None => return Err(Diag::new("H002", "`main` function not found", Pos { line: 1, col: 1, file: 0 })),
         };
         let mf = &self.fns[main as usize];
         if !mf.params.is_empty() {
@@ -1078,6 +1156,7 @@ impl Checker {
             }
         }
         Ok(Checked {
+            files: prog.files.clone(),
             adts: self.adts,
             traits: self.traits,
             impls: self.impls,
@@ -1159,7 +1238,7 @@ impl Checker {
                 if rest.len() == 1 && self.adts[adt as usize].is_enum && self.adts[adt as usize].variants.is_empty() && !self.deferring_uses
                 {
                     // variants are not known yet: resolve after the item types
-                    self.deferred_uses.push(u.clone());
+                    self.deferred_uses.push((self.cur_mod.clone(), u.clone()));
                     continue;
                 }
                 if rest.len() == 1 && self.adts[adt as usize].is_enum {
@@ -1174,7 +1253,7 @@ impl Checker {
                     continue;
                 }
                 if rest.is_empty() && alias.is_none() && self.adts[adt as usize].variants.is_empty() && !self.deferring_uses {
-                    self.deferred_uses.push(u.clone());
+                    self.deferred_uses.push((self.cur_mod.clone(), u.clone()));
                     continue;
                 }
             }
@@ -1291,6 +1370,7 @@ impl Checker {
             self_ty,
             assoc: self.assoc_env.clone(),
             has_body,
+            module: self.cur_mod.clone(),
         });
         Ok(self.fns.len() as u32 - 1)
     }
@@ -1358,7 +1438,7 @@ impl Checker {
             }
             let ty = self.ty_of(&c.ty)?;
             let id = self.consts.len() as u32;
-            self.consts.push(ConstDef { name: c.name.clone(), ty, expr: c.value.clone() });
+            self.consts.push(ConstDef { name: c.name.clone(), ty, expr: c.value.clone(), module: self.cur_mod.clone() });
             self.adts[adt_inherent as usize].consts.insert(c.name.clone(), id);
         }
         let mut methods = HashMap::new();
@@ -1846,6 +1926,7 @@ impl Checker {
         if !f.has_body {
             return Ok(());
         }
+        self.enter_mod(&f.module);
         let self_ty = f.self_ty.clone();
         self.begin_body(f.ret.clone(), self_ty.clone());
         self.generic_env = f.env.iter().cloned().collect();

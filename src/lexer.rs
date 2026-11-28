@@ -28,6 +28,11 @@ const PUNCTS: &[&str] = &[
 ];
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
+    lex_file(src, 0)
+}
+
+/// Lex a source file; positions carry the file id.
+pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -46,7 +51,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
     }
     while i < chars.len() {
         let c = chars[i];
-        let pos = Pos { line, col };
+        let pos = Pos { line, col, file };
         if c.is_whitespace() {
             adv!();
             continue;
@@ -307,7 +312,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             None => return Err(Diag::new("H001", format!("unexpected character `{}`", c), pos)),
         }
     }
-    toks.push(Token { tok: Tok::Eof, pos: Pos { line, col } });
+    toks.push(Token { tok: Tok::Eof, pos: Pos { line, col, file } });
     Ok(toks)
 }
 

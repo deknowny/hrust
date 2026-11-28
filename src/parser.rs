@@ -31,7 +31,28 @@ pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
         items.push(p.item()?);
     }
     items.append(&mut p.hoisted);
-    Ok((Program { items }, p.next_id))
+    Ok((Program { items, files: vec![] }, p.next_id))
+}
+
+/// Parse the items of a module file; node ids continue from `first_id`.
+pub fn parse_items(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Vec<bool>, NodeId)> {
+    let mut p = Parser { toks, i: 0, next_id: first_id, no_struct: false, hoisted: vec![] };
+    let mut items = Vec::new();
+    let mut vis = Vec::new();
+    while !p.at_eof() {
+        p.skip_attrs_inner()?;
+        if p.at_eof() {
+            break;
+        }
+        let (it, v) = p.item_vis()?;
+        items.push(it);
+        vis.push(v);
+    }
+    for h in p.hoisted.drain(..) {
+        items.push(h);
+        vis.push(false);
+    }
+    Ok((items, vis, p.next_id))
 }
 
 /// Parse REPL input: either items or statements. Returns (items, stmts-as-block).
@@ -140,15 +161,15 @@ impl Parser {
                 Ok(())
             }
             Tok::Punct(">>") => {
-                self.toks[self.i] = Token { tok: Tok::Punct(">"), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                self.toks[self.i] = Token { tok: Tok::Punct(">"), pos: Pos { col: pos.col + 1, ..pos } };
                 Ok(())
             }
             Tok::Punct(">=") => {
-                self.toks[self.i] = Token { tok: Tok::Punct("="), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                self.toks[self.i] = Token { tok: Tok::Punct("="), pos: Pos { col: pos.col + 1, ..pos } };
                 Ok(())
             }
             Tok::Punct(">>=") => {
-                self.toks[self.i] = Token { tok: Tok::Punct(">="), pos: Pos { line: pos.line, col: pos.col + 1 } };
+                self.toks[self.i] = Token { tok: Tok::Punct(">="), pos: Pos { col: pos.col + 1, ..pos } };
                 Ok(())
             }
             _ => self.err(format!("expected `>`, found {}", self.describe())),
@@ -256,13 +277,56 @@ impl Parser {
     }
 
     fn item(&mut self) -> PResult<Item> {
+        Ok(self.item_vis()?.0)
+    }
+
+    /// An item and whether it is `pub` (any `pub(..)` counts as visible in the crate).
+    fn item_vis(&mut self) -> PResult<(Item, bool)> {
         let derives = self.attrs()?;
-        self.eat_kw("pub");
-        if self.is_punct("(") {
-            // pub(crate)
+        let is_pub = self.eat_kw("pub");
+        if is_pub && self.is_punct("(") {
+            // pub(crate), pub(super), pub(in path)
             self.skip_delimited()?;
         }
         let pos = self.pos();
+        if self.is_kw("mod") {
+            self.bump();
+            let (name, npos) = self.ident()?;
+            if self.eat_punct(";") {
+                return Ok((Item::Mod(ModDecl { name, pos: npos, items: None, vis: vec![], file: pos.file }), is_pub));
+            }
+            self.expect_punct("{")?;
+            let saved = std::mem::take(&mut self.hoisted);
+            let mut items = Vec::new();
+            let mut vis = Vec::new();
+            self.skip_attrs_inner()?;
+            while !self.is_punct("}") {
+                if self.at_eof() {
+                    return self.err("unclosed module");
+                }
+                let (it, v) = self.item_vis()?;
+                items.push(it);
+                vis.push(v);
+            }
+            self.expect_punct("}")?;
+            for h in std::mem::replace(&mut self.hoisted, saved) {
+                items.push(h);
+                vis.push(false);
+            }
+            return Ok((Item::Mod(ModDecl { name, pos: npos, items: Some(items), vis, file: pos.file }), is_pub));
+        }
+        if self.is_kw("use") {
+            let mut it = self.use_decl()?;
+            if let Item::Use(u) = &mut it {
+                u.is_pub = is_pub;
+            }
+            return Ok((it, is_pub));
+        }
+        let it = self.item_inner(derives, pos)?;
+        Ok((it, is_pub))
+    }
+
+    fn item_inner(&mut self, derives: Vec<String>, pos: Pos) -> PResult<Item> {
         match self.peek().clone() {
             Tok::Ident(k) => match k.as_str() {
                 "fn" => Ok(Item::Fn(self.fn_decl(false)?)),
@@ -272,7 +336,6 @@ impl Parser {
                 "const" => Ok(Item::Const(self.const_decl()?)),
                 "use" => self.use_decl(),
                 "trait" => self.trait_decl(),
-                "mod" => Err(Diag::new("H010", "modules are not supported in v0", pos)),
                 "static" => Err(Diag::new("H010", "`static` items are not supported in v0 (use `const`)", pos)),
                 "type" => Err(Diag::new("H010", "type aliases are not supported in v0", pos)),
                 "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
@@ -301,7 +364,7 @@ impl Parser {
         let mut entries = Vec::new();
         self.use_tree(Vec::new(), &mut entries)?;
         self.expect_punct(";")?;
-        Ok(Item::Use(UseDecl { pos, entries }))
+        Ok(Item::Use(UseDecl { pos, is_pub: false, entries }))
     }
 
     fn use_tree(&mut self, prefix: Vec<String>, out: &mut Vec<(Vec<String>, Option<String>, Pos)>) -> PResult<()> {
@@ -323,7 +386,13 @@ impl Parser {
                 out.push((path, None, pos));
                 return Ok(());
             }
-            let (name, _) = self.ident()?;
+            let name = match self.peek().clone() {
+                Tok::Ident(s) if s == "crate" || s == "super" || s == "self" => {
+                    self.bump();
+                    s
+                }
+                _ => self.ident()?.0,
+            };
             path.push(name);
             if !self.eat_punct("::") {
                 break;
@@ -665,7 +734,7 @@ impl Parser {
         }
         if self.is_punct("&&") {
             // split
-            self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { line: pos.line, col: pos.col + 1 } };
+            self.toks[self.i] = Token { tok: Tok::Punct("&"), pos: Pos { col: pos.col + 1, ..pos } };
             let inner = self.ty()?;
             return Ok(TypeExpr::Ref(false, Box::new(inner), pos));
         }
@@ -1100,7 +1169,7 @@ impl Parser {
             self.bump();
             let m = self.eat_kw("mut");
             let e = self.unary_expr()?;
-            let inner = self.mk(Pos { line: pos.line, col: pos.col + 1 }, ExprKind::Ref(m, Box::new(e)));
+            let inner = self.mk(Pos { col: pos.col + 1, ..pos }, ExprKind::Ref(m, Box::new(e)));
             return Ok(self.mk(pos, ExprKind::Ref(false, Box::new(inner))));
         }
         if self.eat_punct("&") {

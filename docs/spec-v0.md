@@ -65,6 +65,14 @@ Items
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`;
   other attributes (`#[allow(..)]`, `#![allow(..)]`) are accepted and ignored.
 - `const NAME: T = expr;` (global and in impls).
+- Modules: `mod name { .. }` and `mod name;` (loads `name.hrs` or `name/mod.hrs`
+  next to the declaring file; a module file's own submodules live in the
+  directory `name/`, as in Rust 2018), paths `crate::`, `self::`, `super::`,
+  `a::b::Item`; `use` of items, modules, groups `{..}`, `self`, renames `as` and
+  globs `*`; `pub use` re-exports; `pub`, `pub(crate)`, `pub(super)`,
+  `pub(in path)` (all treated as visible in the crate). Privacy follows Rust:
+  an item is visible in its module and the module's descendants unless it is
+  `pub` (H015 otherwise). Panics and errors in module files report that file.
 - `use std::collections::{HashMap, HashSet, BTreeMap, BTreeSet, VecDeque}`, `use std::fmt`,
   `use std::fmt::Display`, `use std::cmp::Ordering`, `use std::cmp::{min, max}`,
   `use Enum::{A, B}` / `use Enum::*` for own enums. Paths that are not
@@ -99,7 +107,7 @@ structs/enums, closure types above. `i128`/`u128` are rejected (H010).
 Not in v0 (rejected by `check`): generic traits (`trait Foo<T>`), const
 generics, default type parameters, associated consts in traits, qualified paths
 `<T as Trait>::f`, manual `impl Debug/Clone/PartialEq/PartialOrd/Ord`, operator
-traits (`Add`, ...), formatting a `dyn Trait` value, modules, `unsafe`,
+traits (`Add`, ...), formatting a `dyn Trait` value, `unsafe`,
 `static`, async, `macro_rules!`, I/O beyond
 stdout/stderr, `std::process`, `std::env`, time, randomness.
 
@@ -281,11 +289,13 @@ error[H003]: mismatched types: expected `i32`, found `String`
 | H012 | missing `use` for a std item |
 | H013 | capability used without permission (`--allow-*`) |
 | H014 | trait impl does not match the trait (missing or extra items, incompatible signature) |
+| H015 | private item or module used outside its module |
 | H900 | internal VM error (bug in hrust) |
 
 ## 9. Tests
 
-- `tests/programs/*.hrs` — differential: each program is compiled with
+- `tests/programs/*.hrs` and `tests/programs/<dir>/main.hrs` (multi-file
+  programs, copied as `.rs` files with the same layout) — differential: each program is compiled with
   `rustc --edition 2021 -O` (as `.rs`) and run with `hrust run`; stdout must
   match byte for byte, the exit code must match, and for panics the location
   and message must match.
