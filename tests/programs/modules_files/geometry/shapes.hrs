@@ -1,0 +1,30 @@
+pub trait Shape {
+    fn area(&self) -> u64;
+    fn name(&self) -> String {
+        format!("shape of area {}", self.area())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Rect {
+    w: u64,
+    h: u64,
+}
+
+impl Rect {
+    pub fn new(w: u64, h: u64) -> Rect {
+        Rect { w, h }
+    }
+    pub fn square(s: u64) -> Self {
+        Self::new(s, s)
+    }
+}
+
+impl Shape for Rect {
+    fn area(&self) -> u64 {
+        self.w * self.h
+    }
+    fn name(&self) -> String {
+        format!("{}x{}", self.w, self.h)
+    }
+}

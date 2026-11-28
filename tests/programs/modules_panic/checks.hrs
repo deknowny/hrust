@@ -1,0 +1,4 @@
+pub fn ratio(a: u32, b: u32) -> u32 {
+    let v: Vec<u32> = vec![a];
+    v[0] / b
+}

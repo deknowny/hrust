@@ -56,6 +56,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `fn`, `let` (with patterns, `let … else`), `const`, nested `fn`
 - `struct` (named, tuple, unit), `enum` with data, `impl` blocks: methods (`self`, `&self`, `&mut self`) and associated functions
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`, `impl Display`, `impl Default`, `impl From<T>` (used by `?` and `.into()`), `impl Iterator`
+- modules: `mod` (inline and `mod name;` → `name.hrs`), `use`, `pub`, `crate::`/`self::`/`super::`, re-exports
 - traits: default methods, supertraits, impls for any type, blanket impls, `Box<dyn Trait>` / `&dyn Trait`; generic `fn`, `struct`, `enum`, `impl` with bounds and `where` (monomorphized, as rustc does)
 - `match` with guards, or-patterns, ranges, `@` bindings, struct/tuple/slice patterns; `if let`, `while let`, `matches!`
 - `loop` (with `break value`), `while`, `for` over ranges, collections and iterators; labels
@@ -67,7 +68,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `vec!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` — full format specs (`{:>8.2}`, `{:#?}`, `{:08b}`, `{name}`, …)
 - panics with Rust's messages and `file:line:col` (unwrap on `None`, index out of bounds, overflow, division by zero, …)
 
-Not yet: generic traits, operator traits, modules, lifetimes on structs, async, `macro_rules!`, I/O beyond stdout/stderr.
+Not yet: generic traits, operator traits, lifetimes on structs, async, `macro_rules!`, I/O beyond stdout/stderr.
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
 ## Modes
@@ -109,7 +110,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [x] Traits: `impl Trait for T`, default methods, `dyn Trait` — [tests/programs/traits.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/traits.hrs), [dyn_trait.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/dyn_trait.hrs), [iterator_impl.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/iterator_impl.hrs)
 - [x] Generics: generic `fn` / `struct` / `enum` / `impl` with trait bounds — [tests/programs/generics.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/generics.hrs), [generic_iter.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/generic_iter.hrs), [inventory_traits.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/inventory_traits.hrs)
 - [ ] Borrow checker (NLL) at `check` time
-- [ ] Modules: `mod`, `use`, `pub`, several files
+- [x] Modules: `mod`, `use`, `pub`, several files — [tests/programs/modules_inline.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/modules_inline.hrs), [modules_files/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_files), [modules_panic/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_panic)
 - [ ] `macro_rules!`
 - [ ] Lifetimes in signatures (accepted and checked by the borrow checker)
 

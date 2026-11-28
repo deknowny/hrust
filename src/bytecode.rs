@@ -148,6 +148,8 @@ pub struct Program {
     pub main_returns_result: bool,
     pub main_err_ty: u32,
     pub file: String,
+    /// all source files: `files[0] == file`, then module files (`Pos::file`)
+    pub files: Vec<String>,
 }
 
 impl Op {

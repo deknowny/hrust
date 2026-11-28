@@ -1,6 +1,8 @@
 //! Differential tests: every `tests/programs/*.hrs` is compiled with
 //! `rustc --edition 2021 -O` and run with hrust; stdout and the exit code must be
 //! identical, and for panics the location and message must match.
+//! A directory with `main.hrs` is a multi-file program: its `.hrs` files are
+//! copied as `.rs` files with the same layout and `main.rs` is compiled.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,10 +31,41 @@ fn panic_of(stderr: &str) -> Option<(String, String)> {
     Some((format!("{}:{}", line, col), msg.to_string()))
 }
 
+/// Copy a directory of `.hrs` files to `.rs` files with the same layout.
+fn copy_as_rs(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for e in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        if p.is_dir() {
+            copy_as_rs(&p, &to.join(p.file_name().unwrap()))?;
+        } else if p.extension().map(|x| x == "hrs").unwrap_or(false) {
+            let stem = p.file_stem().unwrap().to_string_lossy().to_string();
+            std::fs::copy(&p, to.join(format!("{}.rs", stem))).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn label(src: &Path) -> String {
+    if src.file_name().map(|n| n == "main.hrs").unwrap_or(false) {
+        format!("{}/", src.parent().unwrap().file_name().unwrap().to_string_lossy())
+    } else {
+        src.file_name().unwrap().to_string_lossy().to_string()
+    }
+}
+
 fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
     let name = src.file_stem().unwrap().to_string_lossy().to_string();
-    let rs = out_dir.join(format!("{}.rs", name));
-    std::fs::copy(src, &rs).map_err(|e| e.to_string())?;
+    let (rs, name) = if name == "main" {
+        let dir_name = src.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let dir = out_dir.join(format!("{}.d", dir_name));
+        copy_as_rs(src.parent().unwrap(), &dir)?;
+        (dir.join("main.rs"), dir_name)
+    } else {
+        let rs = out_dir.join(format!("{}.rs", name));
+        std::fs::copy(src, &rs).map_err(|e| e.to_string())?;
+        (rs, name)
+    };
     let exe = out_dir.join(&name);
     let c =
         Command::new("rustc").args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&rs).output().map_err(|e| format!("rustc: {}", e))?;
@@ -73,7 +106,8 @@ fn programs() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = ["tests/programs", "examples"]
         .iter()
         .flat_map(|d| std::fs::read_dir(root.join(d)).unwrap().map(|e| e.unwrap().path()))
-        .filter(|p| p.extension().map(|e| e == "hrs").unwrap_or(false))
+        .map(|p| if p.is_dir() { p.join("main.hrs") } else { p })
+        .filter(|p| p.is_file() && p.extension().map(|e| e == "hrs").unwrap_or(false))
         .collect();
     v.sort();
     if let Ok(only) = std::env::var("HRUST_ONLY") {
@@ -105,7 +139,7 @@ fn differential() {
                 Some(p) => p,
                 None => break,
             };
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let name = label(&p);
             let fail = |m: String| failures.lock().unwrap().push(format!("{}: {}", name, m));
             let r = match run_rustc(&p, &out_dir) {
                 Ok(r) => r,

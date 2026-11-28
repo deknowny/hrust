@@ -1,0 +1,6 @@
+// ERROR H015 5:5
+mod inner {
+    struct Secret;
+}
+use inner::Secret;
+fn main() {}

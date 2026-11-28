@@ -1,0 +1,9 @@
+// ERROR H015 8:5
+mod outer {
+    mod hidden {
+        pub fn f() {}
+    }
+}
+fn main() {
+    outer::hidden::f();
+}

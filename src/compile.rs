@@ -283,6 +283,15 @@ impl<'a> Compiler<'a> {
             main_returns_result,
             main_err_ty,
             file: file.to_string(),
+            files: {
+                let mut fs = self.ck.files.clone();
+                if fs.is_empty() {
+                    fs.push(file.to_string());
+                } else {
+                    fs[0] = file.to_string();
+                }
+                fs
+            },
         })
     }
 

@@ -1,0 +1,7 @@
+// ERROR H002 6:5
+mod tools {
+    pub fn hammer() {}
+}
+fn main() {
+    tools::saw();
+}
