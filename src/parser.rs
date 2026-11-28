@@ -24,6 +24,12 @@ pub struct Parser<'a> {
     fresh: u32,
     load: Option<&'a mut ModLoader<'a>>,
     mod_path: Vec<String>,
+    /// syntax errors so far (parsing recovers and goes on, as rustc does)
+    errors: Vec<Diag>,
+    /// errors of macro expansion; rustc reports them after the syntax errors
+    exp_errors: Vec<Diag>,
+    /// recover from errors (off when trying a macro fragment)
+    recover: bool,
 }
 
 /// Where a macro invocation is expanded.
@@ -82,17 +88,21 @@ pub fn parse_program(toks: Vec<Token>) -> PResult<(Program, NodeId)> {
 /// Parse the main file; `mod name;` files are read through `load` as they are
 /// met, so `macro_rules!` scope flows into them (and out with `#[macro_use]`).
 pub fn parse_program_loading<'a>(toks: Vec<Token>, load: Option<&'a mut ModLoader<'a>>) -> PResult<(Program, NodeId)> {
+    check_delims(&toks)?;
     let mut p = Parser::new(toks, 0);
     p.load = load;
     let (mut items, _) = p.items_body(false)?;
+    p.finish()?;
     items.append(&mut p.hoisted);
     Ok((Program { items, files: vec![], sources: vec![] }, p.next_id))
 }
 
 /// Parse the items of a module file; node ids continue from `first_id`.
 pub fn parse_items(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Vec<bool>, NodeId)> {
+    check_delims(&toks)?;
     let mut p = Parser::new(toks, first_id);
     let (mut items, mut vis) = p.items_body(false)?;
+    p.finish()?;
     for h in p.hoisted.drain(..) {
         items.push(h);
         vis.push(false);
@@ -103,6 +113,7 @@ pub fn parse_items(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Ve
 /// Parse REPL input: either items or statements. Returns (items, stmts-as-block).
 pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Option<Block>, NodeId)> {
     let mut p = Parser::new(toks, first_id);
+    p.recover = false;
     if p.looks_like_item() {
         let mut items = Vec::new();
         while !p.at_eof() {
@@ -149,6 +160,7 @@ fn parse_frag(macros: &[Rc<MacroDef>], f: Frag, ts: &[Token]) -> Option<usize> {
             toks.push(Token { tok: Tok::Eof, pos: last.pos, gen: last.gen, orig: last.orig });
             let n = toks.len();
             let mut p = Parser::new(toks, 0);
+            p.recover = false;
             p.macros = macros.to_vec();
             let ok = match f {
                 Frag::Expr => p.expr().is_ok(),
@@ -189,7 +201,100 @@ impl<'a> Parser<'a> {
             fresh: 0,
             load: None,
             mod_path: vec![],
+            errors: vec![],
+            exp_errors: vec![],
+            recover: true,
         }
+    }
+
+    /// Record an error and go on; errors met inside a macro expansion are
+    /// reported with the expansion errors.
+    fn report(&mut self, d: Diag) {
+        if self.toks[self.i].gen > 0 {
+            self.exp_errors.push(d);
+        } else {
+            self.errors.push(d);
+        }
+    }
+
+    /// Every error recorded, syntax errors first (rustc's order).
+    fn finish(&mut self) -> PResult<()> {
+        let mut all = std::mem::take(&mut self.errors);
+        all.append(&mut self.exp_errors);
+        match Diag::many(all) {
+            Some(d) => Err(d),
+            None => Ok(()),
+        }
+    }
+
+    /// Parse the contents of the delimited group opened at token `open`; on an
+    /// error, record it and skip to the closing delimiter (rustc's recovery in
+    /// argument, element and field lists). `f` must stop at the closing token.
+    fn in_group<T>(&mut self, open: usize, dummy: T, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        match f(self) {
+            Ok(v) => Ok(v),
+            Err(d) if self.recover => {
+                self.report(d);
+                if let Some(close) = group_end(&self.toks, open) {
+                    self.i = close;
+                }
+                Ok(dummy)
+            }
+            Err(d) => Err(d),
+        }
+    }
+
+    /// Error unless at closing delimiter `close` (not consumed).
+    fn at_close(&self, close: &str) -> PResult<()> {
+        if self.is_punct(close) {
+            Ok(())
+        } else {
+            self.err(format!("expected `{}`, found {}", close, self.describe()))
+        }
+    }
+
+    /// rustc's error after an expression that may go on with `.`, `?` or an
+    /// operator, or end with one of `ends`.
+    fn after_expr_err<T>(&self, ends: &[&str]) -> PResult<T> {
+        let mut v: Vec<&str> = ends.iter().copied().chain([".", "?"]).collect();
+        v.sort();
+        let list: Vec<String> = v.iter().map(|t| format!("`{}`", t)).collect();
+        self.err(format!("expected one of {}, or an operator, found {}", list.join(", "), self.describe()))
+    }
+
+    /// From token `from`, the index of the `}` that closes the enclosing block
+    /// (or of the end of input).
+    fn block_end_from(&self, from: usize) -> usize {
+        let mut k = from;
+        loop {
+            match &self.toks[k].tok {
+                Tok::Eof => return k,
+                t if is_close_tok(t) => return k,
+                t if is_open_tok(t) => match group_end(&self.toks, k) {
+                    Some(e) => k = e + 1,
+                    None => return self.toks.len() - 1,
+                },
+                _ => k += 1,
+            }
+        }
+    }
+
+    /// `;` expected after a statement: when the next token starts a new line
+    /// (or ends the block), report rustc's "expected `;`" at the end of the
+    /// previous token and go on as if it were there.
+    fn expect_semi(&mut self, ends: &[&str]) -> PResult<()> {
+        if self.eat_punct(";") {
+            return Ok(());
+        }
+        let prev = &self.toks[self.i.saturating_sub(1)];
+        let cur = &self.toks[self.i];
+        if self.recover && self.i > 0 && prev.gen == 0 && cur.gen == 0 && (cur.orig.line > prev.orig.line || self.is_punct("}")) {
+            let at = Pos { col: prev.orig.col + tok_len(&prev.tok), ..prev.orig };
+            let d = Diag::new("H001", format!("expected `;`, found {}", self.describe()), at);
+            self.errors.push(d);
+            return Ok(());
+        }
+        self.after_expr_err(ends)
     }
 
     fn id(&mut self) -> NodeId {
@@ -250,6 +355,9 @@ impl<'a> Parser<'a> {
     }
     fn describe(&self) -> String {
         match self.peek() {
+            Tok::Ident(s) if KEYWORDS.contains(&s.as_str()) || matches!(s.as_str(), "self" | "Self" | "extern") => {
+                format!("keyword `{}`", s)
+            }
             Tok::Ident(s) => format!("`{}`", s),
             Tok::Lifetime(s) => format!("`'{}`", s),
             Tok::Int(v, _) => format!("`{}`", v),
@@ -427,11 +535,44 @@ impl<'a> Parser<'a> {
             if self.macro_here(Ctx::Item)? {
                 continue;
             }
-            let (it, v) = self.item_vis()?;
-            items.push(it);
-            vis.push(v);
+            let start = self.i;
+            match self.item_vis() {
+                Ok((it, v)) => {
+                    items.push(it);
+                    vis.push(v);
+                }
+                Err(d) if self.recover => {
+                    // rustc goes on with the next item
+                    self.report(d);
+                    self.skip_item(start);
+                }
+                Err(d) => return Err(d),
+            }
         }
         Ok((items, vis))
+    }
+
+    /// Skip the item starting at token `start`: up to a `;` or through its
+    /// first `{ .. }` group, or to the `}` that closes the enclosing module.
+    fn skip_item(&mut self, start: usize) {
+        let mut k = start;
+        loop {
+            match &self.toks[k].tok {
+                Tok::Eof => break,
+                Tok::Punct(";") => {
+                    k += 1;
+                    break;
+                }
+                Tok::Punct("{") => {
+                    k = group_end(&self.toks, k).map(|e| e + 1).unwrap_or(self.toks.len() - 1);
+                    break;
+                }
+                t if is_close_tok(t) => break,
+                t if is_open_tok(t) => k = group_end(&self.toks, k).map(|e| e + 1).unwrap_or(self.toks.len() - 1),
+                _ => k += 1,
+            }
+        }
+        self.i = k.max(start + 1).min(self.toks.len() - 1);
     }
 
     // ---------------------------------------------------------------- macro_rules!
@@ -506,8 +647,14 @@ impl<'a> Parser<'a> {
         if !braces {
             self.expect_punct(";")?;
         }
-        let def = MacroDef::parse(name, &body, &end)?;
-        self.macros.push(Rc::new(def));
+        match MacroDef::parse(name.clone(), &body, &end) {
+            Ok(def) => self.macros.push(Rc::new(def)),
+            Err(d) if self.recover => {
+                self.exp_errors.push(d);
+                self.macros.push(Rc::new(MacroDef::broken(name)));
+            }
+            Err(d) => return Err(d),
+        }
         Ok(())
     }
 
@@ -521,9 +668,6 @@ impl<'a> Parser<'a> {
             _ => return self.err("expected a macro name"),
         };
         let def = self.find_macro(&name).unwrap();
-        if name_tok.gen >= RECURSION_LIMIT {
-            return Err(Diag::new("H001", format!("recursion limit reached while expanding `{}!`", name), name_tok.orig));
-        }
         let open = start + 2;
         let close = match (&self.toks[open].tok, group_end(&self.toks, open)) {
             (Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("{"), Some(e)) => e,
@@ -538,7 +682,24 @@ impl<'a> Parser<'a> {
         let fresh = self.fresh;
         let macros = self.macros.clone();
         let mut parse = |f: Frag, ts: &[Token]| parse_frag(&macros, f, ts);
-        let mut exp = def.expand(&args, &close_tok, name_tok.pos, name_tok.gen, fresh, &mut parse)?;
+        let r = if name_tok.gen >= RECURSION_LIMIT {
+            Err(Diag::new("H001", format!("recursion limit reached while expanding `{}!`", name), name_tok.orig))
+        } else {
+            def.expand(&args, &close_tok, name_tok.pos, name_tok.gen, fresh, &mut parse)
+        };
+        let mut exp = match r {
+            Ok(v) => v,
+            // the invocation expands to nothing; the error is reported after the syntax errors
+            Err(mut d) if self.recover => {
+                if args.is_empty() && d.msg == "unexpected end of macro invocation" {
+                    // rustc: at the invocation when it has no tokens
+                    d.pos = name_tok.orig;
+                }
+                self.exp_errors.push(d);
+                vec![]
+            }
+            Err(d) => return Err(d),
+        };
         let mut end = close + 1;
         match ctx {
             Ctx::Item => {
@@ -703,30 +864,45 @@ impl<'a> Parser<'a> {
     fn fields(&mut self) -> PResult<Fields> {
         if self.is_punct("{") {
             self.bump();
-            let mut fs = Vec::new();
-            while !self.is_punct("}") {
-                self.attrs()?;
-                self.eat_kw("pub");
-                let (n, p) = self.ident()?;
-                self.expect_punct(":")?;
-                let t = self.ty()?;
-                fs.push((n, t, p));
-                if !self.eat_punct(",") {
-                    break;
+            let open = self.i - 1;
+            let fs = self.in_group(open, vec![], |s| {
+                let mut fs = Vec::new();
+                while !s.is_punct("}") {
+                    s.attrs()?;
+                    s.eat_kw("pub");
+                    let (n, p) = s.ident()?;
+                    s.expect_punct(":")?;
+                    let t = s.ty()?;
+                    fs.push((n, t, p));
+                    if !s.eat_punct(",") {
+                        break;
+                    }
                 }
-            }
+                if !s.is_punct("}") {
+                    // rustc: at the end of the field before
+                    let prev = &s.toks[s.i - 1];
+                    let at = Pos { col: prev.orig.col + tok_len(&prev.tok), ..prev.orig };
+                    return Err(Diag::new("H001", format!("expected `,`, or `}}`, found {}", s.describe()), at));
+                }
+                Ok(fs)
+            })?;
             self.expect_punct("}")?;
             Ok(Fields::Named(fs))
         } else if self.is_punct("(") {
             self.bump();
-            let mut ts = Vec::new();
-            while !self.is_punct(")") {
-                self.eat_kw("pub");
-                ts.push(self.ty()?);
-                if !self.eat_punct(",") {
-                    break;
+            let open = self.i - 1;
+            let ts = self.in_group(open, vec![], |s| {
+                let mut ts = Vec::new();
+                while !s.is_punct(")") {
+                    s.eat_kw("pub");
+                    ts.push(s.ty()?);
+                    if !s.eat_punct(",") {
+                        break;
+                    }
                 }
-            }
+                s.at_close(")")?;
+                Ok(ts)
+            })?;
             self.expect_punct(")")?;
             Ok(Fields::Tuple(ts))
         } else {
@@ -847,17 +1023,26 @@ impl<'a> Parser<'a> {
         let mut generics = self.generic_params()?;
         self.where_clause(&mut generics, None)?;
         self.expect_punct("{")?;
-        let mut variants = Vec::new();
-        while !self.is_punct("}") {
-            self.attrs()?;
-            let (vn, vp) = self.ident()?;
-            let fields = self.fields()?;
-            let disc = if self.eat_punct("=") { Some(self.expr()?) } else { None };
-            variants.push(Variant { name: vn, pos: vp, fields, disc });
-            if !self.eat_punct(",") {
-                break;
+        let open = self.i - 1;
+        let variants = self.in_group(open, vec![], |s| {
+            let mut variants = Vec::new();
+            while !s.is_punct("}") {
+                s.attrs()?;
+                let (vn, vp) = s.ident()?;
+                let fields = s.fields()?;
+                let disc = if s.eat_punct("=") { Some(s.expr()?) } else { None };
+                let unit = matches!(fields, Fields::Unit) && disc.is_none();
+                variants.push(Variant { name: vn, pos: vp, fields, disc });
+                if !s.eat_punct(",") {
+                    if !s.is_punct("}") {
+                        let want = if unit { "`(`, `,`, `=`, `{`, or `}`" } else { "`,`, `=`, or `}`" };
+                        return s.err(format!("expected one of {}, found {}", want, s.describe()));
+                    }
+                    break;
+                }
             }
-        }
+            Ok(variants)
+        })?;
         self.expect_punct("}")?;
         Ok(Item::Enum(EnumDecl { name, pos, variants, derives, generics }))
     }
@@ -874,7 +1059,15 @@ impl<'a> Parser<'a> {
         while !self.is_punct("}") {
             self.attrs()?;
             if self.is_kw("fn") {
-                methods.push(self.fn_decl_opt(true, true)?);
+                let start = self.i;
+                match self.fn_decl_opt(true, true) {
+                    Ok(m) => methods.push(m),
+                    Err(d) if self.recover => {
+                        self.report(d);
+                        self.skip_item(start);
+                    }
+                    Err(d) => return Err(d),
+                }
             } else if self.is_kw("type") {
                 self.bump();
                 let (n, p) = self.ident()?;
@@ -930,7 +1123,15 @@ impl<'a> Parser<'a> {
             if self.is_kw("const") {
                 consts.push(self.const_decl()?);
             } else if self.is_kw("fn") {
-                fns.push(self.fn_decl(true)?);
+                let start = self.i;
+                match self.fn_decl(true) {
+                    Ok(f) => fns.push(f),
+                    Err(d) if self.recover => {
+                        self.report(d);
+                        self.skip_item(start);
+                    }
+                    Err(d) => return Err(d),
+                }
             } else if self.is_kw("type") {
                 self.bump();
                 let (n, p) = self.ident()?;
@@ -956,6 +1157,7 @@ impl<'a> Parser<'a> {
         let (name, pos) = self.ident()?;
         let mut generics = self.generic_params()?;
         self.expect_punct("(")?;
+        let open = self.i - 1;
         let mut self_param = None;
         let mut params = Vec::new();
         // self parameter
@@ -989,15 +1191,21 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        while !self.is_punct(")") {
-            let pat = self.pattern_no_alt()?;
-            self.expect_punct(":")?;
-            let ty = self.ty()?;
-            params.push(Param { pat, ty });
-            if !self.eat_punct(",") {
-                break;
+        let mut params = self.in_group(open, vec![], |s| {
+            while !s.is_punct(")") {
+                let pat = s.pattern_no_alt()?;
+                if !s.eat_punct(":") {
+                    return s.err(format!("expected one of `:`, `@`, or `|`, found {}", s.describe()));
+                }
+                let ty = s.ty()?;
+                params.push(Param { pat, ty });
+                if !s.eat_punct(",") {
+                    break;
+                }
             }
-        }
+            s.at_close(")")?;
+            Ok(params)
+        })?;
         self.expect_punct(")")?;
         let ret = if self.eat_punct("->") { Some(self.ty()?) } else { None };
         self.where_clause(&mut generics, None)?;
@@ -1221,20 +1429,39 @@ impl<'a> Parser<'a> {
             if self.eat_punct(";") {
                 continue;
             }
+            let start = self.i;
+            match self.stmt(top, &mut stmts, &mut tail) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(d) if self.recover => {
+                    // rustc skips the rest of the block
+                    self.report(d);
+                    self.i = self.block_end_from(start);
+                    break;
+                }
+                Err(d) => return Err(d),
+            }
+        }
+        Ok((stmts, tail))
+    }
+
+    /// One statement (or the tail expression); true at the end of the block.
+    fn stmt(&mut self, top: bool, stmts: &mut Vec<Stmt>, tail: &mut Option<Box<Expr>>) -> PResult<bool> {
+        {
             if self.macro_here(Ctx::Stmt)? {
-                continue;
+                return Ok(false);
             }
             if self.looks_like_item() && !(self.is_kw("use")) {
                 if self.is_punct("#") {
                     // attributes on statements (e.g. #[allow]) — skip
                     self.attrs()?;
-                    continue;
+                    return Ok(false);
                 }
                 if self.is_kw("fn") {
                     // nested fn items are hoisted to the top level
                     let f = self.fn_decl(false)?;
                     self.hoisted.push(Item::Fn(f));
-                    continue;
+                    return Ok(false);
                 }
                 return Err(Diag::new("H010", "items inside function bodies are not supported in v0", self.pos()));
             }
@@ -1247,28 +1474,33 @@ impl<'a> Parser<'a> {
                 let ty = if self.eat_punct(":") { Some(self.ty()?) } else { None };
                 let init = if self.eat_punct("=") { Some(self.expr()?) } else { None };
                 let els = if self.eat_kw("else") { Some(self.block()?) } else { None };
-                self.expect_punct(";")?;
+                if init.is_some() && els.is_none() {
+                    self.expect_semi(&[";", "else"])?;
+                } else {
+                    self.expect_punct(";")?;
+                }
                 stmts.push(Stmt::Let { pat, ty, init, els, pos });
-                continue;
+                return Ok(false);
             }
             let block_like = self.starts_block_like();
             let e = if block_like { self.block_like_stmt_expr()? } else { self.expr()? };
             if self.eat_punct(";") {
                 stmts.push(Stmt::Expr(e, true));
-                continue;
+                return Ok(false);
             }
             let at_end = if top { self.at_eof() } else { self.is_punct("}") };
             if at_end {
-                tail = Some(Box::new(e));
-                break;
+                *tail = Some(Box::new(e));
+                return Ok(true);
             }
             if block_like {
                 stmts.push(Stmt::Expr(e, false));
-                continue;
+                return Ok(false);
             }
-            return self.err(format!("expected `;`, found {}", self.describe()));
+            self.expect_semi(&[";", "}"])?;
+            stmts.push(Stmt::Expr(e, true));
+            Ok(false)
         }
-        Ok((stmts, tail))
     }
 
     fn starts_block_like(&self) -> bool {
@@ -1586,13 +1818,20 @@ impl<'a> Parser<'a> {
 
     fn call_args(&mut self) -> PResult<Vec<Expr>> {
         self.expect_punct("(")?;
-        let mut args = Vec::new();
-        while !self.is_punct(")") {
-            args.push(self.expr_ns(false)?);
-            if !self.eat_punct(",") {
-                break;
+        let open = self.i - 1;
+        let args = self.in_group(open, vec![], |p| {
+            let mut args = Vec::new();
+            while !p.is_punct(")") {
+                args.push(p.expr_ns(false)?);
+                if !p.eat_punct(",") {
+                    break;
+                }
             }
-        }
+            if !p.is_punct(")") {
+                return p.after_expr_err(&[")", ","]);
+            }
+            Ok(args)
+        })?;
         self.expect_punct(")")?;
         Ok(args)
     }
@@ -1670,16 +1909,23 @@ impl<'a> Parser<'a> {
             }
             Tok::Punct("(") => {
                 self.bump();
-                let mut es = Vec::new();
-                let mut trailing = false;
-                while !self.is_punct(")") {
-                    es.push(self.expr_ns(false)?);
-                    trailing = false;
-                    if !self.eat_punct(",") {
-                        break;
+                let open = self.i - 1;
+                let (mut es, trailing) = self.in_group(open, (vec![], true), |p| {
+                    let mut es = Vec::new();
+                    let mut trailing = false;
+                    while !p.is_punct(")") {
+                        es.push(p.expr_ns(false)?);
+                        trailing = false;
+                        if !p.eat_punct(",") {
+                            break;
+                        }
+                        trailing = true;
                     }
-                    trailing = true;
-                }
+                    if !p.is_punct(")") {
+                        return p.after_expr_err(&[")", ","]);
+                    }
+                    Ok((es, trailing))
+                })?;
                 self.expect_punct(")")?;
                 if es.len() == 1 && !trailing {
                     let e = es.pop().unwrap();
@@ -1690,24 +1936,31 @@ impl<'a> Parser<'a> {
             }
             Tok::Punct("[") => {
                 self.bump();
-                if self.eat_punct("]") {
-                    return Ok(self.mk(pos, ExprKind::Array(vec![])));
-                }
-                let first = self.expr_ns(false)?;
-                if self.eat_punct(";") {
-                    let n = self.expr_ns(false)?;
-                    self.expect_punct("]")?;
-                    return Ok(self.mk(pos, ExprKind::ArrayRepeat(Box::new(first), Box::new(n))));
-                }
-                let mut es = vec![first];
-                while self.eat_punct(",") {
-                    if self.is_punct("]") {
-                        break;
+                let open = self.i - 1;
+                let kind = self.in_group(open, ExprKind::Array(vec![]), |p| {
+                    if p.is_punct("]") {
+                        return Ok(ExprKind::Array(vec![]));
                     }
-                    es.push(self.expr_ns(false)?);
-                }
+                    let first = p.expr_ns(false)?;
+                    if p.eat_punct(";") {
+                        let n = p.expr_ns(false)?;
+                        p.at_close("]")?;
+                        return Ok(ExprKind::ArrayRepeat(Box::new(first), Box::new(n)));
+                    }
+                    let mut es = vec![first];
+                    while p.eat_punct(",") {
+                        if p.is_punct("]") {
+                            break;
+                        }
+                        es.push(p.expr_ns(false)?);
+                    }
+                    if !p.is_punct("]") {
+                        return p.after_expr_err(&[",", "]"]);
+                    }
+                    Ok(ExprKind::Array(es))
+                })?;
                 self.expect_punct("]")?;
-                Ok(self.mk(pos, ExprKind::Array(es)))
+                Ok(self.mk(pos, kind))
             }
             Tok::Punct("{") => {
                 let b = self.block_ns()?;
@@ -1728,6 +1981,24 @@ impl<'a> Parser<'a> {
                         let apos = self.pos();
                         let pat = self.pattern()?;
                         let guard = if self.eat_kw("if") { Some(self.expr_ns(false)?) } else { None };
+                        if self.recover && self.is_punct("}") {
+                            // rustc reports it and goes on
+                            self.errors.push(Diag::new("H001", "`match` arm with no body", apos));
+                            continue;
+                        }
+                        if self.recover && guard.is_none() && self.is_punct(",") {
+                            // `1, 2 => ..`: rustc takes the alternatives as one pattern
+                            self.errors.push(Diag::new("H001", "unexpected `,` in pattern", self.toks[self.i].orig));
+                            while self.eat_punct(",") {
+                                if self.is_punct("}") {
+                                    break;
+                                }
+                                self.pattern()?;
+                            }
+                            if self.is_punct("}") {
+                                continue;
+                            }
+                        }
                         self.expect_punct("=>")?;
                         let body_block_like = self.is_punct("{");
                         let body = if body_block_like {
@@ -1807,28 +2078,33 @@ impl<'a> Parser<'a> {
     fn struct_lit(&mut self, path: Path) -> PResult<Expr> {
         let pos = path.pos;
         self.expect_punct("{")?;
-        let mut fields = Vec::new();
-        let mut base = None;
-        while !self.is_punct("}") {
-            if self.eat_punct("..") {
-                base = Some(Box::new(self.expr_ns(false)?));
-                break;
-            }
-            let (name, fpos) = self.ident()?;
-            let value = if self.eat_punct(":") {
-                self.expr_ns(false)?
-            } else {
-                let p = Path {
-                    segs: vec![PathSeg { name: name.clone(), generics: vec![], assoc: vec![], lifetimes: vec![], pos: fpos }],
-                    pos: fpos,
+        let open = self.i - 1;
+        let (fields, base) = self.in_group(open, (vec![], None), |s| {
+            let mut fields = Vec::new();
+            let mut base = None;
+            while !s.is_punct("}") {
+                if s.eat_punct("..") {
+                    base = Some(Box::new(s.expr_ns(false)?));
+                    break;
+                }
+                let (name, fpos) = s.ident()?;
+                let value = if s.eat_punct(":") {
+                    s.expr_ns(false)?
+                } else {
+                    let p = Path {
+                        segs: vec![PathSeg { name: name.clone(), generics: vec![], assoc: vec![], lifetimes: vec![], pos: fpos }],
+                        pos: fpos,
+                    };
+                    s.mk(fpos, ExprKind::Path(p))
                 };
-                self.mk(fpos, ExprKind::Path(p))
-            };
-            fields.push((name, value, fpos));
-            if !self.eat_punct(",") {
-                break;
+                fields.push((name, value, fpos));
+                if !s.eat_punct(",") {
+                    break;
+                }
             }
-        }
+            s.at_close("}")?;
+            Ok((fields, base))
+        })?;
         self.expect_punct("}")?;
         Ok(self.mk(pos, ExprKind::Struct { path, fields, base }))
     }
@@ -1882,9 +2158,25 @@ impl<'a> Parser<'a> {
         self.bump();
         let save = self.no_struct;
         self.no_struct = false;
-        let r = self.macro_body(&name, close, pos);
+        let open = self.i - 1;
+        let r = self.macro_body(&name, close, pos).and_then(|m| self.at_close(close).map(|_| m));
         self.no_struct = save;
-        let m = r?;
+        let m = match r {
+            Ok(m) => m,
+            Err(mut d) if self.recover && d.code == "H001" => {
+                // rustc expands std macros after parsing: their errors come later
+                if let Some(c) = group_end(&self.toks, open) {
+                    let found = format!("found `{}`", close);
+                    if d.pos == self.toks[c].orig && d.msg.ends_with(&found) {
+                        d.msg = format!("{}found end of macro arguments", &d.msg[..d.msg.len() - found.len()]);
+                    }
+                    self.i = c;
+                }
+                self.exp_errors.push(d);
+                MacroCall::Vec(vec![])
+            }
+            Err(d) => return Err(d),
+        };
         self.expect_punct(close)?;
         Ok(self.mk(pos, ExprKind::Macro(m)))
     }
@@ -1921,6 +2213,10 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     es.push(self.expr()?);
+                }
+                if !self.is_punct(close) {
+                    // std's `vec!` is a `macro_rules!`
+                    return self.err(format!("no rules expected `{}`", tok_text(self.peek())));
                 }
                 Ok(MacroCall::Vec(es))
             }
@@ -2451,6 +2747,65 @@ fn align_of(c: char) -> Align {
         '<' => Align::Left,
         '>' => Align::Right,
         _ => Align::Center,
+    }
+}
+
+fn is_open_tok(t: &Tok) -> bool {
+    matches!(t, Tok::Punct("(") | Tok::Punct("[") | Tok::Punct("{"))
+}
+
+fn is_close_tok(t: &Tok) -> bool {
+    matches!(t, Tok::Punct(")") | Tok::Punct("]") | Tok::Punct("}"))
+}
+
+/// Delimiters must balance before parsing, as rustc's token trees: a closing
+/// delimiter that does not match is reported at the unclosed one, one with
+/// nothing to close stops there, and an unclosed one at the end of the file.
+pub fn check_delims(toks: &[Token]) -> PResult<()> {
+    let mut stack: Vec<&Token> = Vec::new();
+    let mut errs = Vec::new();
+    for t in toks {
+        let close = match &t.tok {
+            Tok::Punct(p @ ("(" | "[" | "{")) => {
+                let _ = p;
+                stack.push(t);
+                continue;
+            }
+            Tok::Punct(c @ (")" | "]" | "}")) => *c,
+            Tok::Eof => {
+                if !stack.is_empty() {
+                    errs.push(Diag::new("H001", "this file contains an unclosed delimiter", t.pos));
+                }
+                break;
+            }
+            _ => continue,
+        };
+        let opens = |o: &Token| matches!((&o.tok, close), (Tok::Punct("("), ")") | (Tok::Punct("["), "]") | (Tok::Punct("{"), "}"));
+        match stack.last() {
+            Some(o) if opens(o) => {
+                stack.pop();
+            }
+            None => {
+                errs.push(Diag::new("H001", format!("unexpected closing delimiter: `{}`", close), t.pos));
+                break;
+            }
+            Some(o) => {
+                errs.push(Diag::new("H001", format!("mismatched closing delimiter: `{}`", close), o.pos));
+                if stack.iter().any(|o| opens(o)) {
+                    while let Some(o) = stack.pop() {
+                        if opens(o) {
+                            break;
+                        }
+                    }
+                } else {
+                    stack.pop();
+                }
+            }
+        }
+    }
+    match Diag::many(errs) {
+        Some(d) => Err(d),
+        None => Ok(()),
     }
 }
 

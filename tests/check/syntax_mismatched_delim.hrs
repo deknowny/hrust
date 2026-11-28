@@ -1,0 +1,9 @@
+// ERROR H001 6:17
+// rustc: - 6:17
+// delimiters are matched before parsing: a closing delimiter that does not
+// match is reported at the unclosed one, and nothing else is parsed
+fn main() {
+    let v = vec![1, 2;
+    let x = 1 +;
+    println!("{}", v.len());
+}

@@ -1,0 +1,27 @@
+// ERROR H001 16:18, H001 19:17
+// rustc: - 16:18, - 19:17
+// errors in items: the item is skipped up to its body, the next item is parsed
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+struct Square(f64);
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+}
+
+enum Kind { A, B C }
+
+impl Square {
+    fn new(side f64) -> Square {
+        Square(2.0)
+    }
+}
+
+fn main() {
+    let s = Square(2.0);
+    println!("{}", s.area());
+}

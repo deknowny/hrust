@@ -324,7 +324,12 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             None => return Err(Diag::new("H001", format!("unexpected character `{}`", c), pos)),
         }
     }
-    toks.push(Token::new(Tok::Eof, Pos { line, col, file }));
+    // rustc's end of file: after the last character, a final newline included
+    let end = match chars.last() {
+        Some('\n') => Pos { line: line - 1, col: chars.iter().rev().skip(1).take_while(|&&c| c != '\n').count() as u32 + 2, file },
+        _ => Pos { line, col, file },
+    };
+    toks.push(Token::new(Tok::Eof, end));
     Ok(toks)
 }
 

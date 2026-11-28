@@ -1,0 +1,16 @@
+// ERROR H001 5:22, H001 7:19, H001 12:20, H001 13:20
+// rustc: - 5:22, - 7:19, - 12:20, - 13:20
+// an error inside parentheses, brackets or braces skips to the closing
+// delimiter; the statement and the rest of the block go on
+struct Point { x: i32 y: i32 }
+
+fn dist(a: i32, b i32) -> i32 {
+    a.abs()
+}
+
+fn main() {
+    let xs = [1, 2 3];
+    let d = dist(1 2);
+    let p = Point { x: 1, y: 2 };
+    println!("{} {} {}", xs.len(), d, p.x + p.y);
+}

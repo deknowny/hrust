@@ -424,6 +424,18 @@ checking of that body only, the other bodies are still type-checked, and the
 bodies that type-check are borrow-checked (one error per moved value and per
 position). Errors in item declarations stop checking.
 
+Syntax errors are all reported too, with rustc's recovery (and then checking
+stops): delimiters are matched first (a mismatched closing delimiter is
+reported at the unclosed one, an unclosed one at the end of the file, and
+nothing else is parsed); an error inside `( )`, `[ ]` or `{ }` of an
+argument, element, field, parameter or variant list skips to the closing
+delimiter; any other error in a statement skips the rest of its block; an
+error in an item skips the item; a missing `;` at the end of a line is
+reported after the last token and parsing goes on as if it were there.
+Errors of macro expansion (`macro_rules!` and std macros) come after the
+syntax errors, as rustc expands after parsing. `tests/check` compares the
+errors' number, positions and messages with rustc (`// rustc:` headers).
+
 | code | meaning |
 |------|---------|
 | H001 | syntax error |
