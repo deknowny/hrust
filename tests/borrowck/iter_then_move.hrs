@@ -1,0 +1,7 @@
+// rustc: E0505 5
+fn main() {
+    let v = vec![1, 2, 3];
+    let it = v.iter();
+    let w = v;
+    println!("{} {}", it.count(), w.len());
+}

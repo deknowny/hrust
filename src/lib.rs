@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod borrowck;
 pub mod builtins;
 pub mod bytecode;
 pub mod check;
@@ -11,6 +12,7 @@ pub mod exhaust;
 pub mod format;
 pub mod iter;
 pub mod lexer;
+pub mod mir;
 pub mod modules;
 pub mod natives;
 pub mod parser;
@@ -62,7 +64,10 @@ fn check_with_reader(src: &str, file: &str, perms: &perms::Permissions, read: &S
     let prog = parse_program_with(src, file, read)?;
     let mut ck = check::Checker::new();
     ck.perms = perms.clone();
-    ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files))
+    let checked = ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files))?;
+    let bodies = mir::build_all(&checked);
+    borrowck::check(&bodies).map_err(|d| attach_file(d, &prog.files))?;
+    Ok(checked)
 }
 
 /// Parse, check and compile with the given permissions.

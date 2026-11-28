@@ -1,0 +1,14 @@
+// rustc: ok
+fn main() {
+    let base = 10;
+    let mut total = 0;
+    let add = |x: i32| x + base;
+    for i in 0..3 {
+        total += add(i);
+    }
+    let names = vec![String::from("b"), String::from("a")];
+    let mut sorted = names.clone();
+    sorted.sort_by(|a, b| a.cmp(b));
+    let longest = names.iter().map(|s| s.len()).max().unwrap_or(0);
+    println!("{} {:?} {} {}", total, sorted, longest, base);
+}

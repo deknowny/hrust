@@ -69,6 +69,7 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 - `fn`, `let` (with patterns, `let … else`), `const`, nested `fn`
 - `struct` (named, tuple, unit), `enum` with data, `impl` blocks: methods (`self`, `&self`, `&mut self`) and associated functions
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`, `impl Display`, `impl Default`, `impl From<T>` (used by `?` and `.into()`), `impl Iterator`
+- borrow checker at `check` time (NLL-style: moves, borrow conflicts, dangling references; same verdict as rustc on the test corpus)
 - modules: `mod` (inline and `mod name;` → `name.hrs`), `use`, `pub`, `crate::`/`self::`/`super::`, re-exports
 - traits: default methods, supertraits, impls for any type, blanket impls, `Box<dyn Trait>` / `&dyn Trait`; generic `fn`, `struct`, `enum`, `impl` with bounds and `where` (monomorphized, as rustc does)
 - `match` with guards, or-patterns, ranges, `@` bindings, struct/tuple/slice patterns; `if let`, `while let`, `matches!`
@@ -122,7 +123,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 - [x] Traits: `impl Trait for T`, default methods, `dyn Trait` — [tests/programs/traits.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/traits.hrs), [dyn_trait.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/dyn_trait.hrs), [iterator_impl.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/iterator_impl.hrs)
 - [x] Generics: generic `fn` / `struct` / `enum` / `impl` with trait bounds — [tests/programs/generics.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/generics.hrs), [generic_iter.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/generic_iter.hrs), [inventory_traits.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/inventory_traits.hrs)
-- [ ] Borrow checker (NLL) at `check` time
+- [x] Borrow checker (NLL) at `check` time — [tests/borrowck/](https://github.com/deknowny/hrust/tree/main/tests/borrowck) (72 programs, same verdict and line as rustc), [docs/borrowck-gaps.md](https://github.com/deknowny/hrust/blob/main/docs/borrowck-gaps.md)
 - [x] Modules: `mod`, `use`, `pub`, several files — [tests/programs/modules_inline.hrs](https://github.com/deknowny/hrust/blob/main/tests/programs/modules_inline.hrs), [modules_files/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_files), [modules_panic/](https://github.com/deknowny/hrust/tree/main/tests/programs/modules_panic)
 - [ ] `macro_rules!`
 - [ ] Lifetimes in signatures (accepted and checked by the borrow checker)

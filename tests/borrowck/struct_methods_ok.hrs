@@ -1,0 +1,31 @@
+// rustc: ok
+struct Inventory {
+    items: Vec<(String, u32)>,
+}
+impl Inventory {
+    fn find(&self, name: &str) -> Option<&(String, u32)> {
+        self.items.iter().find(|(n, _)| n == name)
+    }
+    fn find_mut(&mut self, name: &str) -> Option<&mut (String, u32)> {
+        self.items.iter_mut().find(|(n, _)| n == name)
+    }
+    fn add(&mut self, name: &str, n: u32) {
+        match self.find_mut(name) {
+            Some(entry) => entry.1 += n,
+            None => self.items.push((name.to_string(), n)),
+        }
+    }
+    fn total(&self) -> u32 {
+        self.items.iter().map(|(_, n)| n).sum()
+    }
+}
+fn main() {
+    let mut inv = Inventory { items: vec![] };
+    inv.add("apple", 3);
+    inv.add("pear", 1);
+    inv.add("apple", 2);
+    let total = inv.total();
+    if let Some((name, n)) = inv.find("apple") {
+        println!("{} {} {}", name, n, total);
+    }
+}

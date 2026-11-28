@@ -1,0 +1,7 @@
+// rustc: E0502 5
+fn main() {
+    let mut v = vec![String::from("a")];
+    let first = v.first();
+    v.clear();
+    println!("{:?}", first);
+}

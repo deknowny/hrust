@@ -47,6 +47,8 @@ struct FnState {
     discard: Option<Reg>,
     /// open scopes with registers owning `Rc`/cells, released at scope exit
     drops: Vec<Vec<Reg>>,
+    /// the `let` local last registered for drop in each register (drop-order trace)
+    drop_lids: HashMap<Reg, LocalId>,
     /// temporary scrutinee of the last `if let` / `while let` condition that owns Rc/cells
     cond_temp: Option<Reg>,
     /// temporaries owning Rc/cells to release after the current instruction group
@@ -78,6 +80,10 @@ pub struct Compiler<'a> {
     dispatchers: Vec<((TraitId, String), u32)>,
     dispatch_dirty: bool,
     iter_wrappers: HashMap<u32, u32>,
+    /// scope-end drops of user locals (non-generic functions, outside closures),
+    /// for the cross-check against MIR `StorageDead` order
+    drop_trace: Vec<(FnId, LocalId)>,
+    cur_fn: Option<FnId>,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -243,10 +249,17 @@ impl<'a> Compiler<'a> {
             dispatchers: vec![],
             dispatch_dirty: false,
             iter_wrappers: HashMap::new(),
+            drop_trace: vec![],
+            cur_fn: None,
         }
     }
 
-    pub fn compile(mut self, file: &str) -> CResult<crate::bytecode::Program> {
+    pub fn compile(self, file: &str) -> CResult<crate::bytecode::Program> {
+        self.compile_traced(file).map(|x| x.0)
+    }
+
+    /// Compile and return the scope-end drop trace (user locals per function).
+    pub fn compile_traced(mut self, file: &str) -> CResult<(crate::bytecode::Program, Vec<(FnId, LocalId)>)> {
         for f in &self.ck.fns {
             self.funcs.push(Function {
                 name: f.name.clone(),
@@ -281,28 +294,32 @@ impl<'a> Compiler<'a> {
             Ty::App(Con::Result, a) => (true, self.tyid(&a[1])),
             _ => (false, 0),
         };
-        Ok(crate::bytecode::Program {
-            funcs: self.funcs,
-            consts: self.consts,
-            fmts: self.fmts,
-            types: self.types,
-            natives: self.natives,
-            adts: self.adts,
-            main,
-            main_returns_result,
-            main_err_ty,
-            file: file.to_string(),
-            files: {
-                let mut fs = self.ck.files.clone();
-                if fs.is_empty() {
-                    fs.push(file.to_string());
-                } else {
-                    fs[0] = file.to_string();
-                }
-                fs
+        let trace = std::mem::take(&mut self.drop_trace);
+        Ok((
+            crate::bytecode::Program {
+                funcs: self.funcs,
+                consts: self.consts,
+                fmts: self.fmts,
+                types: self.types,
+                natives: self.natives,
+                adts: self.adts,
+                main,
+                main_returns_result,
+                main_err_ty,
+                file: file.to_string(),
+                files: {
+                    let mut fs = self.ck.files.clone();
+                    if fs.is_empty() {
+                        fs.push(file.to_string());
+                    } else {
+                        fs[0] = file.to_string();
+                    }
+                    fs
+                },
+                sources: self.ck.sources.clone(),
             },
-            sources: self.ck.sources.clone(),
-        })
+            trace,
+        ))
     }
 
     // ------------------------------------------------------------ helpers
@@ -809,6 +826,7 @@ impl<'a> Compiler<'a> {
             }
         }
         let scalar_ret = scalar(&self.concrete(&f.ret));
+        let saved_fn = std::mem::replace(&mut self.cur_fn, if f.generics.is_empty() { Some(id) } else { None });
         let saved = self.begin_fn(np, f.decl.pos);
         let mut pi = 0;
         if f.decl.self_param.is_some() {
@@ -846,6 +864,7 @@ impl<'a> Compiler<'a> {
         self.funcs[out as usize].scalar_params = scalar_params;
         self.funcs[out as usize].scalar_ret = scalar_ret;
         self.subst = saved_subst;
+        self.cur_fn = saved_fn;
         Ok(())
     }
 
@@ -885,6 +904,9 @@ impl<'a> Compiler<'a> {
         let scope = self.st.drops.pop().unwrap_or_default();
         for r in scope.into_iter().rev() {
             if r != dst {
+                if let (Some(f), Some(&lid)) = (self.cur_fn, self.st.drop_lids.get(&r)) {
+                    self.drop_trace.push((f, lid));
+                }
                 self.emit(Op::Drop(r));
             }
         }
@@ -927,6 +949,7 @@ impl<'a> Compiler<'a> {
                             if let Some(sc) = self.st.drops.last_mut() {
                                 sc.push(r);
                             }
+                            self.st.drop_lids.insert(r, lid);
                         }
                         return Ok(());
                     }
@@ -2423,6 +2446,13 @@ impl<'a> Compiler<'a> {
     }
 
     fn closure(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
+        let saved_fn = self.cur_fn.take();
+        let r = self.closure_inner(e, dst);
+        self.cur_fn = saved_fn;
+        r
+    }
+
+    fn closure_inner(&mut self, e: &Expr, dst: Reg) -> CResult<()> {
         let (params, body) = match &e.kind {
             ExprKind::Closure { params, body, .. } => (params, body),
             _ => unreachable!(),
@@ -2933,5 +2963,49 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod drop_order_tests {
+    /// The compiler's scope-end drops and MIR's `StorageDead`s agree on which
+    /// owning user locals are released at scope ends and in which order.
+    #[test]
+    fn mir_and_compiler_agree_on_scope_drop_order() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+        let mut files: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        let mut checked = 0;
+        for f in files {
+            let f = if f.is_dir() { f.join("main.hrs") } else { f };
+            if f.extension().map(|e| e != "hrs").unwrap_or(true) {
+                continue;
+            }
+            let src = std::fs::read_to_string(&f).unwrap();
+            let file = f.to_string_lossy().to_string();
+            let ck = match crate::check_file(&src, &file) {
+                Ok(ck) => ck,
+                Err(_) => continue, // needs `--allow-*` permissions
+            };
+            let bodies = crate::mir::build_all(&ck);
+            let (_, trace) = super::Compiler::new(&ck).compile_traced(&file).unwrap();
+            let c = super::Compiler::new(&ck);
+            for b in &bodies {
+                let fid = match b.fn_id {
+                    Some(x) if ck.fns[x as usize].generics.is_empty() => x,
+                    _ => continue,
+                };
+                let owned = |lid: &u32| {
+                    let raw = &ck.t.raw_locals[*lid as usize];
+                    !matches!(raw, crate::types::Ty::Ref(..)) && c.needs_drop(&ck.t.locals[*lid as usize].ty)
+                };
+                let mir: Vec<u32> = b.scope_deads.iter().cloned().filter(|l| owned(l)).collect();
+                let comp: Vec<u32> = trace.iter().filter(|(g, _)| *g == fid).map(|(_, l)| *l).filter(|l| owned(l)).collect();
+                let names = |v: &[u32]| v.iter().map(|l| ck.t.locals[*l as usize].name.clone()).collect::<Vec<_>>();
+                assert_eq!(names(&mir), names(&comp), "{}: drop order of `{}` differs (MIR vs compiler)", file, b.name);
+                checked += mir.len();
+            }
+        }
+        assert!(checked > 0, "no owning locals with drop glue in the corpus");
     }
 }

@@ -1,0 +1,6 @@
+// rustc: E0499 4
+fn main() {
+    let mut a = 1;
+    std::mem::swap(&mut a, &mut a);
+    println!("{}", a);
+}
