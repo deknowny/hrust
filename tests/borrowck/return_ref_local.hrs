@@ -1,0 +1,8 @@
+// rustc: E0515 4
+fn make() -> &'static str {
+    let s = String::from("hello");
+    &s
+}
+fn main() {
+    println!("{}", make());
+}

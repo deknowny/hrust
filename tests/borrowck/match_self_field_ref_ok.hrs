@@ -1,0 +1,20 @@
+// rustc: ok
+enum State {
+    Idle,
+    Busy(String),
+}
+struct M {
+    state: State,
+}
+impl M {
+    fn label(&self) -> String {
+        match &self.state {
+            State::Idle => String::from("idle"),
+            State::Busy(s) => s.clone(),
+        }
+    }
+}
+fn main() {
+    let m = M { state: State::Busy(String::from("job")) };
+    println!("{}", m.label());
+}

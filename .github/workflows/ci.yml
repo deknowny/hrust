@@ -30,6 +30,8 @@ jobs:
         run: cargo test --lib --bins --test limits --test check
       - name: differential tests (rustc vs hrust)
         run: cargo test --test diff -- --nocapture
+      - name: borrow-checker corpus (rustc --emit=metadata vs hrust check)
+        run: cargo test --test borrowck -- --nocapture
 
   bench:
     name: bench (${{ matrix.os }})

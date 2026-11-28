@@ -1,0 +1,6 @@
+// rustc: E0507 4
+fn main() {
+    let v = vec![String::from("a"), String::from("b")];
+    let first = v[0];
+    println!("{}", first);
+}

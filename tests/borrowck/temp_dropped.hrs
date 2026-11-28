@@ -1,0 +1,5 @@
+// rustc: E0716 3
+fn main() {
+    let s: &str = String::from("abc").as_str();
+    println!("{}", s);
+}

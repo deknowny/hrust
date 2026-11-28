@@ -1,0 +1,7 @@
+// rustc: ok
+fn main() {
+    let v = vec![String::from("a"), String::from("b")];
+    let first = &v[0];
+    let second = v[1].clone();
+    println!("{} {}", first, second);
+}

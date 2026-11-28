@@ -1,0 +1,11 @@
+// rustc: ok
+fn eat(s: String) -> usize {
+    s.len()
+}
+fn main() {
+    let s = String::from("abc");
+    let r = &s;
+    println!("{}", r);
+    let n = eat(s);
+    println!("{}", n);
+}

@@ -1,0 +1,9 @@
+// rustc: ok
+fn main() {
+    let opt = Some(String::from("x"));
+    match &opt {
+        Some(s) => println!("{}", s),
+        None => println!("none"),
+    }
+    println!("{:?}", opt);
+}

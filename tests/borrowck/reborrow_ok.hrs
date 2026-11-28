@@ -1,0 +1,12 @@
+// rustc: ok
+fn add(v: &mut Vec<i32>, x: i32) {
+    v.push(x);
+}
+fn main() {
+    let mut v = Vec::new();
+    let r = &mut v;
+    add(r, 1);
+    add(r, 2);
+    r.push(3);
+    println!("{:?}", v);
+}

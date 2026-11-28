@@ -1,0 +1,6 @@
+// rustc: ok
+fn main() {
+    let name: Option<String> = Some(String::from("bob"));
+    let n = name.as_ref().unwrap();
+    println!("{} {}", n, name.is_some());
+}

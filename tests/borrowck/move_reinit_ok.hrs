@@ -1,0 +1,11 @@
+// rustc: ok
+fn main() {
+    let mut v = vec![String::from("a")];
+    let flag = v.len() > 0;
+    if flag {
+        let w = v;
+        println!("{}", w.len());
+        v = Vec::new();
+    }
+    println!("{}", v.len());
+}

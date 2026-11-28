@@ -1,0 +1,9 @@
+// rustc: E0381 8
+fn main() {
+    let x: i32;
+    let c = 3 > 2;
+    if c {
+        x = 1;
+    }
+    println!("{}", x);
+}

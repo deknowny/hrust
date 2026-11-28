@@ -1,0 +1,19 @@
+// rustc: ok
+struct Stack {
+    items: Vec<i32>,
+}
+impl Stack {
+    fn top(&self) -> Option<&i32> {
+        self.items.last()
+    }
+    fn push(&mut self, x: i32) {
+        self.items.push(x);
+    }
+}
+fn main() {
+    let mut s = Stack { items: vec![] };
+    s.push(1);
+    let t = s.top().copied();
+    s.push(2);
+    println!("{:?} {:?}", t, s.top());
+}
