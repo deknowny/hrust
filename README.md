@@ -69,11 +69,14 @@ The full list, and what `check` rejects, is in the [specification](docs/spec-v0.
 
 ## Modes
 
-| mode | flag | fuel / memory | checks | I/O | goal |
+| mode | command | limits | checks | I/O | speed |
 |---|---|---|---|---|---|
-| sandbox (default) | — | fuel and memory limits (`--fuel`, `--mem-limit`) | all VM checks, deterministic | none; capabilities only when granted by flag or config | run untrusted code: bounded, reproducible |
-| trusted | `--trusted` | no fuel accounting, no memory limit | Rust's panics stay (overflow, bounds, unwrap); VM checks proven when the bytecode is loaded are skipped | fs, net, env, time, threads available | your own scripts: about 10–20% faster than sandbox, plus I/O |
-| native | `hrust build` | none | rustc's | full std | Rust speed: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+| run (sandbox) | `hrust run FILE.hrs` | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`) | every VM check, deterministic | none unless granted by a permission flag | interpreter |
+| build (native) | `hrust build FILE.hrs` | none | rustc's | full std | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+
+### Permissions (`run`)
+
+Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
 
 ## Sandbox
 
@@ -114,9 +117,18 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 
 ### Modes
 
-- [x] sandbox (default): fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
-- [ ] trusted (`--trusted`): no fuel/memory accounting, load-time verified bytecode, I/O and threads enabled (`#![forbid(unsafe_code)]` holds in every mode)
-- [ ] native (`hrust build`): generated crate (`main.rs` + pure-Rust stubs of the batteries) → rustc → native binary; `--eject` writes the crate only; differential test "run == build" on all tests/programs (after traits and generics)
+- [x] run: sandbox with fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
+- [ ] build: generated crate (`main.rs` + pure-Rust stubs of the batteries) → rustc → native binary; `--eject` writes the crate only; differential test "run == build" on all tests/programs (after traits and generics)
+
+### Permissions
+
+- [ ] `--allow-fs[=PATH]`: `std::fs` limited to PATH
+- [ ] `--allow-net[=HOST]`: networking limited to HOST
+- [ ] `--allow-env`: `std::env`
+- [ ] `--allow-time`: real clock (`Instant`, `SystemTime`); without it a deterministic virtual clock
+- [ ] `--allow-threads`: OS threads; without it threads run as deterministic fibers
+- [ ] `--fuel=unlimited`, `--mem-limit`
+- [ ] the same permissions from an embedding host config
 
 ### Performance
 
@@ -163,6 +175,12 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - [ ] `hash` (sha2, crc)
 - [ ] `csv`
 - [ ] Packages from git with a hash lock
+
+## Non-goals
+
+- A JIT compiler.
+- `unsafe` code, in hrust programs or in the implementation (`#![forbid(unsafe_code)]`).
+- Full compatibility with crates.io: hrust ships its own batteries instead.
 
 ## License
 
