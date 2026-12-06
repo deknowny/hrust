@@ -89,6 +89,11 @@ pub struct Compiler<'a> {
     alias: Vec<LocalId>,
     /// nesting of inlined method bodies
     inline_depth: u32,
+    /// free functions being inlined (innermost last): never inlined into themselves
+    inline_fns: Vec<FnId>,
+    /// `return` inside an inlined function: (result register, drop depth at
+    /// entry, jumps to the end of the inlined body)
+    inline_ret: Vec<(Reg, usize, Vec<usize>)>,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -260,6 +265,8 @@ impl<'a> Compiler<'a> {
             iter_wrappers: HashMap::new(),
             alias: vec![],
             inline_depth: 0,
+            inline_fns: Vec::new(),
+            inline_ret: Vec::new(),
             drop_trace: vec![],
             cur_fn: None,
         }
@@ -1772,6 +1779,20 @@ impl<'a> Compiler<'a> {
                     None => self.st.loops[idx].continues.push(j),
                 }
             }
+            ExprKind::Return(v) if !self.inline_ret.is_empty() => {
+                // `return` of an inlined function: its result, its drops, a jump to its end
+                let k = self.inline_ret.len() - 1;
+                let (out, depth) = (self.inline_ret[k].0, self.inline_ret[k].1);
+                match v {
+                    Some(v) => self.expr_move(v, out)?,
+                    None => {
+                        self.emit(Op::Unit(out));
+                    }
+                }
+                self.emit_drops_to(depth, Some(out));
+                let j = self.emit(Op::Jmp(0));
+                self.inline_ret[k].2.push(j);
+            }
             ExprKind::Return(v) => {
                 let t = self.alloc();
                 match v {
@@ -2211,6 +2232,9 @@ impl<'a> Compiler<'a> {
         let n = args.len() as u32;
         match res {
             Some(Res::Fn(f)) => {
+                if self.try_inline_fn(f, args, dst)? {
+                    return Ok(());
+                }
                 let base = self.alloc_n(n.max(1));
                 self.args_into(args, base)?;
                 let fi = self.fn_at(f, callee.id);
@@ -2440,6 +2464,77 @@ impl<'a> Compiler<'a> {
             _ => return Err(Diag::new("H900", "internal: bad method resolution", e.pos)),
         }
         Ok(())
+    }
+
+    /// Inline a small free function `f(args)`: parameters become the argument
+    /// registers, `return` jumps to the end of the inlined body. Only
+    /// non-generic, non-recursive callees without `?`, closures or nested
+    /// items, whose parameters are plain bindings that need no drop.
+    fn try_inline_fn(&mut self, fid: FnId, args: &[Expr], dst: Reg) -> CResult<bool> {
+        if self.inline_depth >= 2 || self.cur_fn == Some(fid) || self.inline_fns.contains(&fid) {
+            return Ok(false);
+        }
+        let f = &self.ck.fns[fid as usize];
+        if !f.generics.is_empty() || f.decl.self_param.is_some() || f.decl.params.len() != args.len() {
+            return Ok(false);
+        }
+        let body = f.decl.body.clone();
+        let dbg = format!("{:?}", body);
+        if dbg.len() > 6000 || dbg.contains("Try(") || dbg.contains("Closure {") || dbg.contains("Item(") || dbg.contains("Macro(") {
+            return Ok(false);
+        }
+        let pats: Vec<Pat> = f.decl.params.iter().map(|p| p.pat.clone()).collect();
+        let mut plids = vec![];
+        for p in &pats {
+            match (&p.kind, self.ck.t.binds.get(&p.id)) {
+                (PatKind::Ident { by_ref: ByRef::No, sub: None, .. }, Some(&l)) => {
+                    let lt = self.ck.t.locals[l as usize].ty.clone();
+                    let lt = self.rt(&lt);
+                    if self.needs_drop(&lt) {
+                        return Ok(false);
+                    }
+                    plids.push(l);
+                }
+                _ => return Ok(false),
+            }
+        }
+        // arguments first, then bind
+        let mark = self.st.next;
+        let regs = self.alloc_n(args.len().max(1) as u32);
+        for (i, a) in args.iter().enumerate() {
+            self.expr_move(a, regs + i as u32)?;
+        }
+        let keys_before: Vec<LocalId> = self.st.locals.keys().cloned().collect();
+        for (i, l) in plids.iter().enumerate() {
+            self.st.locals.insert(*l, Slot::Reg(regs + i as u32));
+        }
+        let saved_fn = self.cur_fn.take();
+        self.inline_depth += 1;
+        self.inline_fns.push(fid);
+        let out = self.alloc();
+        self.inline_ret.push((out, self.st.drops.len(), Vec::new()));
+        let saved_d = self.st.discard.take();
+        let r = self.block(&body, out);
+        self.st.discard = saved_d;
+        let (_, _, jumps) = self.inline_ret.pop().unwrap_or((out, 0, Vec::new()));
+        self.inline_fns.pop();
+        self.inline_depth -= 1;
+        self.cur_fn = saved_fn;
+        // forget the callee's locals: a later inlining must get fresh registers
+        let fresh: Vec<LocalId> = self.st.locals.keys().filter(|k| !keys_before.contains(k)).cloned().collect();
+        for k in fresh {
+            self.st.locals.remove(&k);
+        }
+        r?;
+        if !jumps.is_empty() {
+            let end = self.label();
+            for j in jumps {
+                self.patch(j, end);
+            }
+        }
+        self.emit(Op::Move(dst, out));
+        self.st.next = mark;
+        Ok(true)
     }
 
     /// Inline a small user method `recv.m(args)` (`&self`/`&mut self`, scalar
