@@ -1913,6 +1913,44 @@ impl<'p> Vm<'p> {
                         }
                     }
                     Op::IterNext(d, it, target) => {
+                        // leaf iterators (`s.chars()`, a Vec's items) step here: one
+                        // fuel step per element as `iter_next` charges, no stack hand-off
+                        let leaf = match &st[r!(it)] {
+                            Value::Iter(rc) => rc.try_borrow().map(|o| matches!(*o, IterObj::Chars { .. } | IterObj::Seq { .. })).unwrap_or(false),
+                            _ => false,
+                        };
+                        if leaf && self.fuel > 0 {
+                            self.fuel -= 1;
+                            let next = match &st[r!(it)] {
+                                Value::Iter(rc) => match &mut *rc.borrow_mut() {
+                                    IterObj::Chars { s, front, back } => {
+                                        if *front >= *back {
+                                            None
+                                        } else {
+                                            let c = s.s[*front..].chars().next().unwrap_or('\0');
+                                            *front += c.len_utf8();
+                                            Some(Value::Char(c))
+                                        }
+                                    }
+                                    IterObj::Seq { items, front, back } => {
+                                        if *front >= *back {
+                                            None
+                                        } else {
+                                            let v = items.v[*front].clone();
+                                            *front += 1;
+                                            Some(v)
+                                        }
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            match next {
+                                Some(v) => st[r!(d)] = v,
+                                None => pc = target as usize,
+                            }
+                            continue;
+                        }
                         self.frames[fi].pc = pc as u32;
                         let itv = st[r!(it)].clone();
                         let next = with_self!(self.iter_next_value(&itv));
