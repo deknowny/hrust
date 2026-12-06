@@ -22,7 +22,7 @@ fn run(file: &str, limits: Limits) -> hrust::Outcome {
 fn infinite_loop_runs_out_of_fuel() {
     let out = run(
         "infinite_loop.hrs",
-        Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     assert_eq!(out.code, hrust::EXIT_FUEL);
     assert_eq!(out.stderr, "error: fuel exhausted (1000000 steps) at tests/limits/infinite_loop.hrs:3:5\n");
@@ -32,7 +32,7 @@ fn infinite_loop_runs_out_of_fuel() {
 fn runaway_recursion_hits_the_call_depth_limit() {
     let out = run(
         "runaway_recursion.hrs",
-        Limits { fuel: 1_000_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 1_000_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     assert_eq!(out.code, hrust::EXIT_PANIC);
     assert_eq!(out.stderr, "error: stack overflow (call depth limit 20000) at tests/limits/runaway_recursion.hrs:2:5\n");
@@ -42,7 +42,7 @@ fn runaway_recursion_hits_the_call_depth_limit() {
 fn growing_vec_hits_the_memory_limit() {
     let out = run(
         "growing_vec.hrs",
-        Limits { fuel: 1_000_000_000, mem: 16 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 1_000_000_000, mem: 16 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     assert_eq!(out.code, hrust::EXIT_MEMORY);
     assert_eq!(out.stderr, "error: memory limit exceeded (16777216 bytes) at tests/limits/growing_vec.hrs:5:11\n");
@@ -52,11 +52,11 @@ fn growing_vec_hits_the_memory_limit() {
 fn fuel_is_deterministic() {
     let a = run(
         "infinite_loop.hrs",
-        Limits { fuel: 12_345, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 12_345, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     let b = run(
         "infinite_loop.hrs",
-        Limits { fuel: 12_345, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 12_345, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     assert_eq!(a.stderr, b.stderr);
     assert_eq!(a.code, hrust::EXIT_FUEL);
@@ -68,7 +68,7 @@ fn huge_single_allocation_is_refused() {
     let prog = hrust::compile_source(src, "big.hrs").unwrap();
     let out = hrust::run_program(
         &prog,
-        &Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        &Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
         true,
     );
     assert_eq!(out.code, hrust::EXIT_MEMORY);
@@ -78,7 +78,7 @@ fn huge_single_allocation_is_refused() {
 fn deadlock_is_reported() {
     let out = run(
         "deadlock.hrs",
-        Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), host: Default::default() },
+        Limits { fuel: 1_000_000, mem: 64 << 20, perms: Default::default(), snapshot: Default::default(), ..Default::default() },
     );
     assert_eq!(out.code, hrust::EXIT_PANIC);
     assert_eq!(out.stderr, "error: deadlock: every thread is blocked (at tests/limits/deadlock.hrs:5:16)\n");
@@ -88,8 +88,7 @@ fn deadlock_is_reported() {
 fn path_outside_allow_fs_is_an_io_error() {
     let mut perms = hrust::perms::Permissions::default();
     perms.parse_flag("--allow-fs=target").unwrap();
-    let out =
-        run("fs_outside.hrs", Limits { fuel: 1_000_000, mem: 64 << 20, perms, snapshot: Default::default(), host: Default::default() });
+    let out = run("fs_outside.hrs", Limits { fuel: 1_000_000, mem: 64 << 20, perms, snapshot: Default::default(), ..Default::default() });
     assert_eq!(out.code, hrust::EXIT_PANIC);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
     assert!(
@@ -149,10 +148,8 @@ fn i32_overflow_panics() {
 fn time_without_permission_is_the_virtual_clock() {
     let mut perms = hrust::perms::Permissions::default();
     perms.parse_flag("--epoch=1518568087").unwrap();
-    let out = run(
-        "virtual_clock.hrs",
-        Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), host: Default::default() },
-    );
+    let out =
+        run("virtual_clock.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), ..Default::default() });
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "2018-02-14T00:28:07Z\n2018-02-14T00:28:08.500000000Z\n1.5s 1.5s\n1.5s\n1s 500ms\n");
 }
@@ -174,10 +171,8 @@ fn process_needs_allow_run() {
 fn process_outside_allow_run_is_permission_denied() {
     let mut perms = hrust::perms::Permissions::default();
     perms.parse_flag("--allow-run=echo").unwrap();
-    let out = run(
-        "process_perm.hrs",
-        Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), host: Default::default() },
-    );
+    let out =
+        run("process_perm.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), ..Default::default() });
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hrust: program \"sh\" is outside --allow-run=\"echo\"\nyes\npath\n");
 }
@@ -199,8 +194,7 @@ fn net_needs_allow_net() {
 fn host_outside_allow_net_is_permission_denied() {
     let mut perms = hrust::perms::Permissions::default();
     perms.parse_flag("--allow-net=127.0.0.1").unwrap();
-    let out =
-        run("net_perm.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), host: Default::default() });
+    let out = run("net_perm.hrs", Limits { fuel: 1_000_000_000, mem: 64 << 20, perms, snapshot: Default::default(), ..Default::default() });
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),

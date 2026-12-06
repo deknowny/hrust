@@ -9,6 +9,7 @@ pub mod bytecode;
 pub mod check;
 pub mod compile;
 pub mod diag;
+pub mod engine;
 pub mod exhaust;
 pub mod format;
 pub mod iter;
@@ -49,7 +50,7 @@ pub fn check_file(src: &str, file: &str) -> Result<check::Checked, Diag> {
 
 /// [`check_file`] with the given permissions.
 pub fn check_file_with(src: &str, file: &str, perms: &perms::Permissions) -> Result<check::Checked, Diag> {
-    check_with_reader(src, file, perms, &read_fs)
+    check_with_reader(src, file, perms, &vm::Host::default(), &read_fs)
 }
 
 /// Reads module files.
@@ -63,10 +64,17 @@ fn read_fs(p: &std::path::Path) -> Option<String> {
     }
 }
 
-fn check_with_reader(src: &str, file: &str, perms: &perms::Permissions, read: &SourceReader) -> Result<check::Checked, Diag> {
+fn check_with_reader(
+    src: &str,
+    file: &str,
+    perms: &perms::Permissions,
+    host: &vm::Host,
+    read: &SourceReader,
+) -> Result<check::Checked, Diag> {
     let prog = parse_program_with(src, file, read)?;
     let mut ck = check::Checker::new();
     ck.perms = perms.clone();
+    ck.host_fns = engine::signatures(&host.fns);
     let checked = ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files))?;
     // type errors of bodies, then borrow errors of the bodies that type-checked
     let mut errors = checked.errors.clone();
@@ -229,6 +237,8 @@ pub const EXIT_FUEL: i32 = 102;
 pub const EXIT_MEMORY: i32 = 103;
 /// the program stopped for a snapshot (see [`Outcome::snapshot`])
 pub const EXIT_SNAPSHOT: i32 = 104;
+/// the wall-time limit was exceeded ([`vm::Limits::timeout`])
+pub const EXIT_TIMEOUT: i32 = 105;
 
 fn sink(capture: bool) -> Sink {
     if capture {
@@ -255,6 +265,8 @@ pub struct ResumeOptions {
     pub perms: perms::Permissions,
     pub snapshot: vm::SnapshotTrigger,
     pub host: vm::Host,
+    /// wall-time limit of the resumed run
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// Continue a program from `.hsnap` bytes. Permissions are not stored in a
@@ -263,7 +275,7 @@ pub fn resume_program(bytes: &[u8], opts: &ResumeOptions, capture: bool) -> Resu
     let snap = snapshot::parse(bytes)?;
     let read = |p: &std::path::Path| snap.source_of(&p.to_string_lossy());
     let (file, src) = (&snap.files[0].0, &snap.files[0].1);
-    let ck = check_with_reader(src, file, &opts.perms, &read).map_err(|d| d.render(file))?;
+    let ck = check_with_reader(src, file, &opts.perms, &opts.host, &read).map_err(|d| d.render(file))?;
     let prog = compile_checked(&ck, file).map_err(|d| d.render(file))?;
     let limits = Limits {
         fuel: opts.fuel.unwrap_or(snap.fuel),
@@ -271,6 +283,7 @@ pub fn resume_program(bytes: &[u8], opts: &ResumeOptions, capture: bool) -> Resu
         perms: opts.perms.clone(),
         snapshot: opts.snapshot.clone(),
         host: opts.host.clone(),
+        timeout: opts.timeout,
     };
     let mut vm = Vm::new(&prog, &limits, sink(capture));
     vm.capture_err = capture;
@@ -313,6 +326,11 @@ fn finish(mut vm: Vm, r: vm::VResult<Value>, limits: &Limits) -> Outcome {
                 TrapKind::Memory => {
                     tail = format!("error: memory limit exceeded ({} bytes) at {}\n", limits.mem, at);
                     code = EXIT_MEMORY;
+                }
+                TrapKind::Timeout => {
+                    let ms = limits.timeout.map(|d| d.as_millis()).unwrap_or(0);
+                    tail = format!("error: time limit exceeded ({} ms) at {}\n", ms, at);
+                    code = EXIT_TIMEOUT;
                 }
                 TrapKind::StackOverflow => {
                     tail = format!("error: stack overflow (call depth limit {}) at {}\n", vm::MAX_FRAMES, at);

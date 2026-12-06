@@ -916,6 +916,9 @@ fn sat(t: IntTy, v: i128) -> i64 {
 
 /// Look up a native by key.
 pub fn lookup(key: &str) -> Option<NativeFn> {
+    if key.starts_with("host.call:") {
+        return n(crate::engine::host_call);
+    }
     if let Some(rest) = key.strip_prefix("cast.int:") {
         let _ = rest;
         return n(|vm, a, x| {

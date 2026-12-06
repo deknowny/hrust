@@ -394,6 +394,9 @@ pub struct Checker {
     deferring_uses: bool,
     /// capabilities granted to the program (`--allow-*`)
     pub perms: crate::perms::Permissions,
+    /// functions of the embedding host (`module::name`, parameters, result):
+    /// calls become the native `host.call:INDEX`
+    pub host_fns: Vec<(String, Vec<Ty>, Ty)>,
 }
 
 type CResult<T> = Result<T, Diag>;
@@ -660,6 +663,7 @@ impl Checker {
             mod_imports: HashMap::new(),
             deferring_uses: false,
             perms: crate::perms::Permissions::default(),
+            host_fns: vec![],
         };
         c.sigs = parse_sigs(builtins::METHODS);
         c.assoc_sigs = parse_sigs(builtins::ASSOC);
@@ -4451,6 +4455,13 @@ impl Checker {
                 self.check_args(args, &[], pos, "this function")?;
                 self.native_call(callee, "identity_unit", Aux::None);
                 return Ok(Some(Ty::App(if full == "io::stdin" { Con::Stdin } else { Con::Stdout }, vec![])));
+            }
+            f if self.host_fns.iter().any(|h| h.0 == f) => {
+                let i = self.host_fns.iter().position(|h| h.0 == f).unwrap_or(0);
+                let (params, ret) = (self.host_fns[i].1.clone(), self.host_fns[i].2.clone());
+                self.check_args(args, &params, pos, &format!("`{}`", f))?;
+                self.native_call(callee, &format!("host.call:{}", i), Aux::None);
+                return Ok(Some(ret));
             }
             f if f.starts_with("hrust_rt::") && self.battery_files.contains(&pos.file) => {
                 let (params, ret) = match rt_sig(&f["hrust_rt::".len()..]) {

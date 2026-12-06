@@ -37,8 +37,8 @@ jobs:
         run: cargo build -p hrust-cli --no-default-features
       - name: hrust-std crates build (std facade, leaf primitives, batteries)
         run: cargo build -p hrust-std -p hrust-std-rt -p hrust-std-serde-json -p hrust-std-regex -p hrust-std-humantime -p hrust-std-ureq
-      - name: unit, limit and check tests
-        run: cargo test -p hrust --lib --test limits --test check
+      - name: unit, limit, check and embedding tests
+        run: cargo test -p hrust --lib --test limits --test check --test embedding
       - name: snapshots (run, snapshot, resume == full run)
         run: cargo test -p hrust --release --test snapshot
       - name: differential tests (rustc vs hrust)

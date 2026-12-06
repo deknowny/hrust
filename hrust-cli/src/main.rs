@@ -163,6 +163,7 @@ fn real_main(args: Vec<String>) -> i32 {
                 perms: limits.perms.clone(),
                 snapshot: limits.snapshot.clone(),
                 host: limits.host.clone(),
+                timeout: None,
             };
             match hrust::resume_program(&bytes, &opts, false) {
                 Ok(out) => finish(&out, extra.snap_out.as_deref().unwrap_or(&file)),
