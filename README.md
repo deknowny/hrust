@@ -5,6 +5,8 @@
 
 **hrust** ("хруст", `.hrs` files) is a subset of Rust that runs instantly in a sandboxed bytecode VM: every valid hrust program is a valid Rust program with the same output.
 
+hrust is an interpreter. When a program needs native speed, compile the same `.hrs` with cargo against the [`hrust-std`](hrust-std) crate, which gives it the std and the batteries it sees under `hrust run` ([below](#speed-cargo-with-hrust-std)).
+
 ```rust
 // examples/word_count.hrs
 use std::collections::HashMap;
@@ -45,15 +47,11 @@ The core library (`hrust`) has no dependencies besides the Rust standard library
 ```sh
 hrust run [FLAGS] FILE.hrs [ARGS...]   # check, compile to bytecode, run
 hrust check [FLAGS] FILE.hrs           # type-check only: every error with line:col, as rustc
-hrust build [FLAGS] FILE.hrs [-o OUT]  # the same check, then rustc (through cargo) -> native binary ./FILE
-hrust build --run [FLAGS] FILE.hrs [ARGS...]   # build and run it (--mem-limit via `ulimit -v`)
-hrust build --eject[=DIR] FILE.hrs     # write the generated Cargo crate only
 hrust resume [FLAGS] SNAPSHOT.hsnap               # continue a program from a snapshot
 hrust repl                                          # interactive session
 ```
 
 Flags: `--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--epoch SECS`, `--allow-all`.
-`hrust build` needs `cargo` and `rustc`; the crate is kept in `$HRUST_BUILD_DIR` (default: the temp directory) between builds.
 Snapshots: `--snapshot-at N` (after N steps), `--snapshot-on-signal` (Ctrl-C or SIGTERM; a second Ctrl-C kills), `--snapshot-on-file PATH` (when PATH appears; for embedding and Windows), `--snapshot-out FILE`. The program stops at the next safe point, its whole state goes to a `.hsnap` file and `hrust resume FILE.hsnap` continues it with exactly the output an uninterrupted run would give.
 
 Limitation: a safe point is a loop header or function entry of the main thread outside callbacks, so a loop that runs entirely inside a callback (`v.iter().map(f).sum()` with a closure in a variable) cannot be snapshotted until it returns; hrust then says no snapshot was taken. Chains fused by the compiler (P5: a range, `map`/`filter` with closure literals, then `sum`/`count`/`fold`/`for_each`) are plain loops and can be snapshotted.
@@ -97,19 +95,65 @@ Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1
 Not yet: async; I/O beyond stdout/stderr only through permissions (files, env, time, processes).
 The full list, and what `check` rejects, is in the [specification](docs/spec-v0.md).
 
-## Modes
+## Speed: cargo with hrust-std
 
-| mode | command | purpose | limits | permissions | speed |
-|---|---|---|---|---|---|
-| run | `hrust run FILE.hrs` | isolation: untrusted code | fuel and memory limits (`--fuel N\|unlimited`, `--mem-limit SIZE`), deterministic | enforced by the VM; nothing to bypass them with (no `unsafe`, no external crates) | interpreter |
-| build | `hrust build FILE.hrs` | speed: your own code | no fuel, not deterministic; the binary itself has no limit code (no `unsafe`, so no `setrlimit`): `hrust build --run --mem-limit SIZE` starts it under `ulimit -v` (Linux; macOS does not enforce it), and for a manual start do the same: `sh -c 'ulimit -v 262144; exec ./prog'` | checked before rustc and enforced at run time by the battery wrappers; a guard against mistakes, not against a malicious author | Rust: the same `.hrs` compiled by rustc to a native binary; `hrust build --eject` writes the generated Cargo project without compiling |
+hrust has one mode, the interpreter: isolation for untrusted code, fuel and memory limits (`--fuel N|unlimited`, `--mem-limit SIZE`), determinism, permissions enforced by the VM with nothing to bypass them (no `unsafe`, no external crates).
+
+For speed there is no hrust command: a `.hrs` program *is* Rust, so it is compiled by rustc as an ordinary Cargo crate, unchanged. The only difference from a plain Rust crate is its `std`: the crate depends on [`hrust-std`](hrust-std) **under the name `std`**, so `std::fs`, `std::net`, `std::process`, `env::args`, the clock and `thread::sleep` behave as under `hrust run` (the same permission checks, the same virtual clock), and the batteries are the same `batteries/*.hrs` sources the VM runs, as crates:
+
+| the program uses | dependency line |
+|---|---|
+| std (always) | `std = { package = "hrust-std", git = "https://github.com/deknowny/hrust" }` |
+| `serde_json::` | `serde_json = { package = "hrust-std-serde-json", git = "https://github.com/deknowny/hrust" }` |
+| `regex::` | `regex = { package = "hrust-std-regex", git = "https://github.com/deknowny/hrust" }` |
+| `humantime::` | `humantime = { package = "hrust-std-humantime", git = "https://github.com/deknowny/hrust" }` |
+| `ureq::` | `ureq = { package = "hrust-std-ureq", git = "https://github.com/deknowny/hrust" }` (TLS: rustls) |
+
+`std::process` and `std::net` are part of `hrust-std` itself. A program `tool.hrs` with its modules:
+
+```text
+tool/
+  Cargo.toml
+  .cargo/config.toml
+  src/main.rs          tool.hrs, unchanged
+  src/util.rs          util.hrs (`mod util;`): rustc looks for `.rs` files
+```
+
+```toml
+# Cargo.toml
+[package]
+name = "tool"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+std = { package = "hrust-std", git = "https://github.com/deknowny/hrust" }
+serde_json = { package = "hrust-std-serde-json", git = "https://github.com/deknowny/hrust" }
+
+[profile.release]
+overflow-checks = true   # panics on overflow, as `hrust run`
+```
+
+```toml
+# .cargo/config.toml: the permissions, baked in at compile time (one flag per line; none = everything denied)
+[env]
+HRUST_GRANT = "--allow-fs=data\n--allow-env"
+HRUST_SCRIPT = "tool.hrs"   # env::args()[0], as in `hrust run` (optional)
+```
+
+```sh
+hrust check --allow-fs=data --allow-env tool.hrs   # the subset and the permissions (H013), as `hrust run` checks them
+cargo build --release                              # -> target/release/tool
+```
+
+What holds, and is checked in CI on every program of [tests/programs](tests/programs), [examples](examples), [tests/batteries](tests/batteries) and the permission matrix [tests/modes](tests/modes): `hrust run` and the binary give the same stdout, stderr (panic messages name the `.hrs` files when built with `--remap-path-prefix`) and exit code — [hrust-cli/tests/cargo_std.rs](hrust-cli/tests/cargo_std.rs). What does not: the binary has no fuel and no memory limit (no limit code, no `unsafe`; start it under `sh -c 'ulimit -v 262144; exec ./tool'` on Linux), is not deterministic (threads are OS threads, `HashMap` order is std's), and its permission checks guard against mistakes, not against a malicious author: anything compiled by rustc can call the real std.
 
 ### Permissions
 
 Off by default, granted like Deno: `--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env`, `--allow-time`, `--allow-threads`. An embedding host grants the same through its config.
 
-- `hrust run` and `hrust build` both type-check with the same `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (and before rustc in `build`).
-- At run time the path, host and program are checked on every call — by the VM in `run`; in `build` by the generated crate, whose `std` is a facade over the real std (`batteries/hrust_std.rs`): `std::fs`, `std::net`, `std::process`, `env::args`, the clock and `thread::sleep` go through the leaf primitives of `batteries/hrust_rt.rs`, which use the VM's own permission code (`src/perms.rs`) with the flags given to `hrust build`. The `.hrs` source itself is compiled unchanged.
+- `hrust run` and `hrust check` type-check with the `--allow-*` flags: a program that uses `fs`, `net`, `env`, `time` or threads without the permission is rejected before it runs (H013).
+- At run time the path, host and program are checked on every call — by the VM in `hrust run`; in a cargo build by `hrust-std`, whose `std` is a facade over the real std ([batteries/hrust_std.rs](batteries/hrust_std.rs)): `std::fs`, `std::net`, `std::process`, `env::args`, the clock and `thread::sleep` go through the leaf primitives of [batteries/hrust_rt.rs](batteries/hrust_rt.rs) (package `hrust-std-rt`), which use the VM's own permission code ([src/perms.rs](src/perms.rs)) with the flags of `HRUST_GRANT`.
 
 ## Sandbox
 
@@ -151,21 +195,20 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 ### Modes
 
 - [x] run: sandbox with fuel, memory limit, determinism — [tests/limits.rs](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
-- [x] build: generated crate (the program's files unchanged + a std facade + the batteries' own `.hrs` sources + `hrust_rt` leaf primitives) → rustc → native binary; `--run`, `--eject` writes the crate only; differential test "run == build" (stdout, stderr, exit code) on every program of tests/programs, examples, tests/batteries and the permission matrix tests/modes — [hrust-cli/src/build.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/src/build.rs), [hrust-cli/tests/modes.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/tests/modes.rs)
+- [x] speed: the `hrust-std` crates (std facade, `hrust_rt` leaf primitives, the batteries' own `.hrs` sources as crates) — a `.hrs` program compiled unchanged by cargo against them; differential test "`hrust run` == cargo build" (stdout, stderr, exit code) on every program of tests/programs, examples, tests/batteries and the permission matrix tests/modes — [hrust-std/](https://github.com/deknowny/hrust/tree/main/hrust-std), [hrust-cli/tests/cargo_std.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/tests/cargo_std.rs). `hrust build` (a crate generated by the CLI) was removed: hrust is an interpreter
 
 ### Permissions
 
 - [x] `--allow-fs[=PATH]`: `std::fs` limited to PATH (read, write, copy, rename, remove, create_dir, exists) — [io_files](https://github.com/deknowny/hrust/blob/main/tests/programs/io_files.hrs), [path outside → `io::Error` PermissionDenied](https://github.com/deknowny/hrust/blob/main/tests/limits.rs); `use std::fs` without the flag is H013
-- [x] `--allow-net[=HOST]`: `std::net::TcpStream` and the `ureq` HTTP client limited to HOST, `http://` and `https://` (TLS is rustls, supplied by the host: hrust-cli in `run`, the generated crate in `build` — [https_basics](https://github.com/deknowny/hrust/blob/main/tests/modes/https_basics.hrs), run == build against a local server with a self-signed certificate); without it H013, another host is `io::Error` PermissionDenied — [http_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/http_basics.hrs) (identical to std + ureq against a local server), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
+- [x] `--allow-net[=HOST]`: `std::net::TcpStream` and the `ureq` HTTP client limited to HOST, `http://` and `https://` (TLS is rustls, supplied by the host: hrust-cli in `run`, `hrust-std-rt` in a cargo build — [https_basics](https://github.com/deknowny/hrust/blob/main/tests/modes/https_basics.hrs), run == cargo build against a local server with a self-signed certificate); without it H013, another host is `io::Error` PermissionDenied — [http_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/http_basics.hrs) (identical to std + ureq against a local server), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-run[=PROG]`: `std::process::Command` (`output`, `status`, args, env, `current_dir`, `Stdio`) limited to PROG; without it `std::process` (but `process::exit`) is H013, a program outside the list is `io::Error` PermissionDenied — [process_basics](https://github.com/deknowny/hrust/blob/main/tests/batteries/process_basics.hrs) (identical to std), [permission tests](https://github.com/deknowny/hrust/blob/main/tests/limits.rs)
 - [x] `--allow-env`: `std::env::var` / `vars` (`env::args` needs no permission) — [env_denied](https://github.com/deknowny/hrust/blob/main/tests/check/env_denied.hrs)
 - [x] `--allow-time`: real clock (`Instant`, `SystemTime`); without it both run on the deterministic virtual clock (`SystemTime` starts at `--epoch`, default 0) and move only with `sleep`
-- [ ] `--allow-threads`: OS threads (in `build`); in v0 the flag is an error — threads always run as deterministic fibers in `run`
+- [ ] `--allow-threads`: OS threads; in v0 the flag is an error — threads always run as deterministic fibers in `run`
 - [ ] `random`: seeded deterministic generator; real entropy behind a flag
 - [x] `--fuel=unlimited`, `--mem-limit` in `run`
-- [x] `--mem-limit` in `build` (`ulimit -v` in `hrust build --run`, Linux) — [hrust-cli/src/build.rs](https://github.com/deknowny/hrust/blob/main/hrust-cli/src/build.rs)
 - [ ] the same permissions from an embedding host config
-- [x] Done when: a program touching `fs` without `--allow-fs` is rejected by both `run` and `build`, and a path outside the allowed one is an error in both — [tests/modes/](https://github.com/deknowny/hrust/tree/main/tests/modes) (`h013_*`, `fs_denied`, `net_denied`, `run_denied`, run == build)
+- [x] Done when: a program touching `fs` without `--allow-fs` is rejected by `run` and `check`, and a path outside the allowed one is an error both in `run` and in a cargo build with hrust-std — [tests/modes/](https://github.com/deknowny/hrust/tree/main/tests/modes) (`h013_*`, `fs_denied`, `net_denied`, `run_denied`, run == cargo build)
 
 ### Performance
 
@@ -225,6 +268,7 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 - A JIT compiler.
 - `unsafe` code, in hrust programs or in the implementation (`#![forbid(unsafe_code)]`).
 - Full compatibility with crates.io: hrust ships its own batteries instead.
+- A compiler mode: native speed is cargo with `hrust-std`, not an hrust command.
 
 ## License
 

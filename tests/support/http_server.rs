@@ -1,5 +1,5 @@
 //! The local HTTP test server of the battery and mode tests
-//! (`tests/batteries.rs`, `hrust-cli/tests/modes.rs`).
+//! (`tests/batteries.rs`, `hrust-cli/tests/cargo_std.rs`).
 
 /// A small HTTP/1.1 test server: one request per connection, `Connection: close`.
 /// `/404` -> 404, `/chunked` -> a chunked body, `/redirect` -> 302 to `/hello`,

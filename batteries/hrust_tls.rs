@@ -1,13 +1,13 @@
 //! The TLS client behind `hrust_rt::tls_connect` (`https://` in the `ureq`
-//! battery), one source for both modes: `hrust-cli` compiles it into the VM's
-//! host connector (`run`, feature `tls`), and the crate `hrust build`
-//! generates compiles it into `hrust_rt` (feature `tls`, enabled when the
-//! program uses `ureq`). hrust does not implement TLS itself: this is rustls
+//! battery), one source for both: `hrust-cli` compiles it into the VM's host
+//! connector (`run`, feature `tls`), and the hrust-std crates compile it into
+//! `hrust_rt` (package `hrust-std-rt`, feature `tls`, enabled by the `ureq`
+//! battery). hrust does not implement TLS itself: this is rustls
 //! with the ring provider and Mozilla's root certificates (webpki-roots).
 //!
 //! `HRUST_TLS_TEST_ROOT` names a PEM file of extra trusted roots. It exists for
 //! tests against a local server with a self-signed certificate
-//! (`hrust-cli/tests/modes.rs`); leave it unset otherwise.
+//! (`hrust-cli/tests/cargo_std.rs`); leave it unset otherwise.
 
 use std::io;
 use std::net::TcpStream;

@@ -1,0 +1,23 @@
+# hrust-std: the std a `.hrs` program sees, as an ordinary Rust crate.
+#
+# A `.hrs` program is Rust source. Compiled by rustc with this crate as its
+# `std` (`std = { package = "hrust-std", ... }`), it behaves as under `hrust run`:
+# `std::fs` / `std::net` / `std::process` / `env::args` / the clock go through the
+# same permission checks (`HRUST_GRANT`, set at compile time) and the same
+# virtual clock. The batteries (serde_json, regex, humantime, ureq) are the
+# packages next to this one, built from the same `batteries/*.hrs` sources the
+# VM runs. See the README, "Speed: cargo with hrust-std".
+[package]
+name = "hrust-std"
+version = "0.1.0"
+edition = "2021"
+description = "The std facade of hrust programs compiled by rustc"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "hrust_std"
+path = "../batteries/hrust_std.rs"
+
+[dependencies]
+hrust_rt = { package = "hrust-std-rt", path = "rt" }

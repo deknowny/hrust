@@ -116,8 +116,9 @@ impl Permissions {
     }
 
     /// The permissions as command-line flags, one value per flag, so that
-    /// [`Permissions::parse_flag`] on each gives them back (`hrust build`
-    /// passes them to the generated crate this way). `args` are not included.
+    /// [`Permissions::parse_flag`] on each gives them back (the format of
+    /// `HRUST_GRANT`, the grant of a program compiled with hrust-std). `args`
+    /// are not included.
     pub fn to_flags(&self) -> Vec<String> {
         fn list<T: std::fmt::Display>(out: &mut Vec<String>, flag: &str, l: &Option<Vec<T>>) {
             match l {

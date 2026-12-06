@@ -4,7 +4,6 @@ use std::io::{BufRead, Write};
 
 use hrust::vm::Limits;
 
-mod build;
 mod signals;
 #[cfg(feature = "tls")]
 mod tls;
@@ -14,7 +13,6 @@ const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 usage:
   hrust run [FLAGS] FILE.hrs [ARGS...]
   hrust check [FLAGS] FILE.hrs
-  hrust build [FLAGS] [--run] [--eject[=DIR]] [-o OUT] FILE.hrs [ARGS...]
   hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...]
   hrust repl [--fuel N] [--mem-limit SIZE]
 
@@ -25,8 +23,8 @@ snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH a
   --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),
   --snapshot-out FILE (default: the script or snapshot path with .hsnap);
   the program stops with exit code 104 and `hrust resume FILE` continues it
-build: compiles the same program with rustc (through cargo) to a native binary ./NAME;
-  --run runs it (--mem-limit via `ulimit -v`), --eject[=DIR] writes the Cargo crate only
+native speed: a .hrs program is Rust; compile it with cargo against the hrust-std crate
+  (see the README, \"Speed: cargo with hrust-std\")
 ";
 
 fn parse_size(s: &str) -> Option<u64> {
@@ -46,10 +44,6 @@ struct Extra {
     mem_set: bool,
     snap_out: Option<String>,
     snap_signal: bool,
-    /// `hrust build` flags
-    run: bool,
-    eject: Option<String>,
-    out: Option<String>,
 }
 
 /// Parse limits and permission flags (before the file); everything after
@@ -71,25 +65,6 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
             _ => (a, None),
         };
         match name {
-            "--run" => {
-                x.run = true;
-                i += 1;
-            }
-            "--eject" => {
-                x.eject = Some(inline.unwrap_or_default());
-                i += 1;
-            }
-            "-o" | "--out" => {
-                let v = match inline {
-                    Some(v) => v,
-                    None => {
-                        i += 1;
-                        args.get(i).cloned().ok_or(format!("{} needs a path", name))?
-                    }
-                };
-                x.out = Some(v);
-                i += 1;
-            }
             "--fuel" | "--mem" | "--mem-limit" | "--snapshot-at" | "--snapshot-on-file" | "--snapshot-out" => {
                 let v = match inline {
                     Some(v) => v,
@@ -157,10 +132,6 @@ fn real_main(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    if cmd != "build" && (extra.run || extra.eject.is_some() || extra.out.is_some()) {
-        eprintln!("error: --run, --eject and -o are flags of `hrust build`");
-        return 2;
-    }
     if extra.snap_signal {
         match signals::install() {
             Ok(flag) => limits.snapshot.flag = Some(flag),
@@ -200,42 +171,6 @@ fn real_main(args: Vec<String>) -> i32 {
                     2
                 }
             }
-        }
-        "build" => {
-            let file = match rest.first() {
-                Some(f) => f.clone(),
-                None => {
-                    eprint!("{}", USAGE);
-                    return 2;
-                }
-            };
-            let src = match std::fs::read_to_string(&file) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("error: cannot read {}: {}", file, e);
-                    return 2;
-                }
-            };
-            // the same check as `hrust run`, with the same permissions: errors stop the build before rustc
-            if let Err(d) = hrust::check_file_with(&src, &file, &limits.perms) {
-                eprint!("{}", d.render(&file));
-                return 1;
-            }
-            let prog = match hrust::parse_program_at(&src, &file) {
-                Ok(p) => p,
-                Err(d) => {
-                    eprint!("{}", d.render(&file));
-                    return 1;
-                }
-            };
-            let stem = std::path::Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let opts = build::Options {
-                eject: extra.eject.clone().map(|d| std::path::PathBuf::from(if d.is_empty() { format!("{}-crate", stem) } else { d })),
-                run: extra.run,
-                out: extra.out.clone().map(std::path::PathBuf::from),
-                mem: extra.mem_set.then_some(limits.mem),
-            };
-            build::build(&file, &prog, &limits.perms, &rest[1..], &opts)
         }
         "run" | "check" => {
             let file = match rest.first() {
@@ -281,6 +216,10 @@ fn real_main(args: Vec<String>) -> i32 {
             finish(&out, &snap)
         }
         "repl" => repl(limits),
+        "build" => {
+            eprintln!("error: `hrust build` was removed; for native speed compile the program with cargo and hrust-std (README)");
+            2
+        }
         "-h" | "--help" | "help" => {
             print!("{}", USAGE);
             0

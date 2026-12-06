@@ -1,5 +1,5 @@
-//! The std of a native build. `hrust build` generates a crate whose
-//! dependency named `std` is this crate (`std = { package = "hrust_std" }`), so
+//! The std of a `.hrs` program compiled by rustc: the crate `hrust-std`. The
+//! program's Cargo.toml names it as its `std` (`std = { package = "hrust-std" }`), so
 //! the program — the same `.hrs` source, unchanged — and the batteries see
 //! std through it: everything is std's own (`pub use ::std::*`), except the
 //! parts the VM gates or overlays, which go through the leaf primitives of
@@ -12,8 +12,9 @@
 //! - `process` and `net`: the `std_process` / `std_net` batteries (`--allow-run`,
 //!   `--allow-net`), `process::exit` is std's.
 //!
-//! Naming a gated module without its flag is rejected by `check` (H013) before
-//! rustc runs, so these wrappers only check paths, hosts and programs.
+//! Naming a gated module without its flag is rejected by `hrust check` (H013),
+//! run with the same flags before cargo, so these wrappers only check paths,
+//! hosts and programs.
 
 pub use ::std::*;
 
