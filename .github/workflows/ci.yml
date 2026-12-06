@@ -91,13 +91,21 @@ jobs:
         run: CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release
       - name: profile (callgrind, self cost)
         run: |
-          for b in fib loop structs closures sort hashmap; do
+          for b in fib loop structs closures sort hashmap text_scan; do
             echo "## $b" >> profile.md
             valgrind --tool=callgrind --callgrind-out-file=cg-$b.out target/release/hrust run benches/$b.hrs > /dev/null 2>&1 || true
             echo '```' >> profile.md
             callgrind_annotate --inclusive=no --threshold=95 cg-$b.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -22 >> profile.md || true
             echo '```' >> profile.md
           done
+          echo "## text_scan: inclusive" >> profile.md
+          echo '```' >> profile.md
+          callgrind_annotate --inclusive=yes --threshold=99 cg-text_scan.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -60 >> profile.md || true
+          echo '```' >> profile.md
+          echo "## text_scan: wall time" >> profile.md
+          echo '```' >> profile.md
+          ( time target/release/hrust run benches/text_scan.hrs ) >> profile.md 2>&1 || true
+          echo '```' >> profile.md
           echo "## fib: hottest source lines" >> profile.md
           echo '```' >> profile.md
           callgrind_annotate --auto=yes --show-percs=yes cg-fib.out src/vm.rs 2>/dev/null | grep -E '^ *[0-9,]{9,} ' | sort -t'(' -k2 -rn | head -60 >> profile.md || true
