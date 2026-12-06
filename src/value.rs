@@ -79,8 +79,10 @@ impl HStr {
     }
     pub fn recharge(&mut self) {
         let c = self.s.capacity() as i64 + 24;
-        mem_charge(c - self.charged);
-        self.charged = c;
+        if c != self.charged {
+            mem_charge(c - self.charged);
+            self.charged = c;
+        }
     }
 }
 
@@ -110,8 +112,10 @@ impl HVec {
     }
     pub fn recharge(&mut self) {
         let c = (self.v.capacity() * SLOT) as i64 + 24;
-        mem_charge(c - self.charged);
-        self.charged = c;
+        if c != self.charged {
+            mem_charge(c - self.charged);
+            self.charged = c;
+        }
     }
 }
 
