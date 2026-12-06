@@ -2404,6 +2404,10 @@ impl<'a> Compiler<'a> {
                             (Some(o), Ty::Int(it)) => {
                                 self.emit_at(Op::IBinW(o, it, dst, base, base + 1), name_pos);
                             }
+                            // `v.len()`, `s.len()`: the Len opcode (hot path in the VM)
+                            _ if n == 1 && (key == "slice.len" || key == "str.len") => {
+                                self.emit_at(Op::Len(dst, base), name_pos);
+                            }
                             _ => {
                                 let id = self.nat(&key, name_pos)?;
                                 let ax = match self.by_key_aux(&key, args) {

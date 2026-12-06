@@ -801,6 +801,18 @@ impl<'p> Vm<'p> {
                 Ok(Value::BMap(Rc::new(m)))
             }
             _ => {
+                // `s.chars().collect::<Vec<char>>()`: straight from the string
+                if let Value::Iter(rc) = &it {
+                    if let Ok(mut b) = rc.try_borrow_mut() {
+                        if let IterObj::Chars { s, front, back } = &mut *b {
+                            let v: Vec<Value> = s.s[*front..*back].chars().map(Value::Char).collect();
+                            *front = *back;
+                            self.charge(v.len() as u64)?;
+                            charge_mem((v.len() * SLOT) as u64)?;
+                            return Ok(Value::vec(v));
+                        }
+                    }
+                }
                 let mut v = Vec::new();
                 while let Some(x) = self.iter_next_value(&it)? {
                     v.push(x);
