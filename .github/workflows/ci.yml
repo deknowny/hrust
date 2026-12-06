@@ -102,6 +102,10 @@ jobs:
           echo '```' >> profile.md
           callgrind_annotate --inclusive=yes --threshold=99 cg-text_scan.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -60 >> profile.md || true
           echo '```' >> profile.md
+          echo "## text_scan: hottest source lines" >> profile.md
+          echo '```' >> profile.md
+          callgrind_annotate --auto=yes --show-percs=yes cg-text_scan.out src/vm.rs src/natives.rs src/iter.rs src/value.rs 2>/dev/null | grep -E '^ *[0-9,]{9,} ' | sort -t'(' -k2 -rn | head -80 >> profile.md || true
+          echo '```' >> profile.md
           echo "## text_scan: wall time" >> profile.md
           echo '```' >> profile.md
           ( time target/release/hrust run benches/text_scan.hrs ) >> profile.md 2>&1 || true
