@@ -908,6 +908,12 @@ impl<'p> Vm<'p> {
     }
     #[cold]
     #[inline(never)]
+    fn char_at_slow(&self, abs: usize) -> VResult<char> {
+        match self.deref(&self.stack[abs])? {
+            Value::Char(c) => Ok(c),
+            v => Err(type_err("char", &v)),
+        }
+    }
     fn float_at_slow(&self, abs: usize) -> VResult<f64> {
         match self.deref(&self.stack[abs])? {
             Value::Float(f) => Ok(f),
@@ -1645,6 +1651,24 @@ impl<'p> Vm<'p> {
                         };
                         jmp_if!(res == when, t);
                     }
+                    Op::JmpCCmp(o, when, a, b, t) => {
+                        let x = match st[r!(a)] {
+                            Value::Char(c) => c,
+                            _ => with_self!(self.char_at_slow(r!(a))),
+                        };
+                        let y = match st[r!(b)] {
+                            Value::Char(c) => c,
+                            _ => with_self!(self.char_at_slow(r!(b))),
+                        };
+                        jmp_if!(cmp_holds(o, x.cmp(&y)) == when, t);
+                    }
+                    Op::JmpCCmpK(o, when, a, k, t) => {
+                        let x = match st[r!(a)] {
+                            Value::Char(c) => c as u32,
+                            _ => with_self!(self.char_at_slow(r!(a))) as u32,
+                        };
+                        jmp_if!(cmp_holds(o, x.cmp(&k)) == when, t);
+                    }
                     Op::JmpFCmpK(o, when, a, k, t) => {
                         let x = float!(r!(a));
                         let y = match prog.consts[k as usize] {
@@ -1980,6 +2004,21 @@ impl<'p> Vm<'p> {
                         match next {
                             Some(v) => st[r!(d)] = v,
                             None => pc = target as usize,
+                        }
+                    }
+                    // `==`/`<`… on chars and bools as a value (not a branch)
+                    Op::VCmp(o, d, a, b) => {
+                        let fast = match (&st[r!(a)], &st[r!(b)]) {
+                            (Value::Char(x), Value::Char(y)) => Some(cmp_holds(o, x.cmp(y))),
+                            (Value::Bool(x), Value::Bool(y)) => Some(cmp_holds(o, x.cmp(y))),
+                            _ => None,
+                        };
+                        match fast {
+                            Some(res) => set!(r!(d), Value::Bool(res)),
+                            None => {
+                                self.frames[fi].pc = pc as u32;
+                                with_self!(self.exec_cold(code[pc - 1], base));
+                            }
                         }
                     }
                     Op::RefLocal(d, s) => {

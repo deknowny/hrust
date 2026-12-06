@@ -61,6 +61,10 @@ pub enum Op {
     /// (NaN compares false except `!=`), `K`: `b` is a float constant
     JmpFCmp(CmpOp, bool, Reg, Reg, u32),
     JmpFCmpK(CmpOp, bool, Reg, u32, u32),
+    /// jump when `a op b` on chars equals `when`
+    JmpCCmp(CmpOp, bool, Reg, Reg, u32),
+    /// jump when `a op 'k'` (k: a code point) equals `when`
+    JmpCCmpK(CmpOp, bool, Reg, u32, u32),
     FBin(IntOp, FloatTy, Reg, Reg, Reg),
     ICmp(CmpOp, IntTy, Reg, Reg, Reg),
     FCmp(CmpOp, Reg, Reg, Reg),
@@ -254,6 +258,8 @@ impl Op {
             JmpICmpKNot(_, _, a, _, _) => m(&[a]),
             JmpFCmp(_, _, a, b, _) => m(&[a, b]),
             JmpFCmpK(_, _, a, _, _) => m(&[a]),
+            JmpCCmp(_, _, a, b, _) => m(&[a, b]),
+            JmpCCmpK(_, _, a, _, _) => m(&[a]),
             FAdd(d, a, b) | FSub(d, a, b) | FMul(d, a, b) | FDiv(d, a, b) => m(&[d, a, b]),
             FCmp(_, d, a, b) | VCmp(_, d, a, b) | StrAdd(d, a, b) | Index(d, a, b) | RefIndex(d, a, b) => m(&[d, a, b]),
             TakeElem(d, a, b) | PutElem(d, a, b) => m(&[d, a, b]),
