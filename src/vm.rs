@@ -1913,12 +1913,93 @@ impl<'p> Vm<'p> {
                         }
                     }
                     Op::IterNext(d, it, target) => {
+                        // leaf iterators (`s.chars()`, a Vec's items) step here: one
+                        // fuel step per element as `iter_next` charges, no stack hand-off
+                        let leaf = match &st[r!(it)] {
+                            Value::Iter(rc) => {
+                                rc.try_borrow().map(|o| matches!(*o, IterObj::Chars { .. } | IterObj::Seq { .. })).unwrap_or(false)
+                            }
+                            _ => false,
+                        };
+                        if leaf && self.fuel > 0 {
+                            self.fuel -= 1;
+                            let next = match &st[r!(it)] {
+                                Value::Iter(rc) => match &mut *rc.borrow_mut() {
+                                    IterObj::Chars { s, front, back } => {
+                                        if *front >= *back {
+                                            None
+                                        } else {
+                                            let c = s.s[*front..].chars().next().unwrap_or('\0');
+                                            *front += c.len_utf8();
+                                            Some(Value::Char(c))
+                                        }
+                                    }
+                                    IterObj::Seq { items, front, back } => {
+                                        if *front >= *back {
+                                            None
+                                        } else {
+                                            let v = items.v[*front].clone();
+                                            *front += 1;
+                                            Some(v)
+                                        }
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            match next {
+                                Some(v) => st[r!(d)] = v,
+                                None => pc = target as usize,
+                            }
+                            continue;
+                        }
                         self.frames[fi].pc = pc as u32;
                         let itv = st[r!(it)].clone();
                         let next = with_self!(self.iter_next_value(&itv));
                         match next {
                             Some(v) => st[r!(d)] = v,
                             None => pc = target as usize,
+                        }
+                    }
+                    // `v[i]` and `v.len()` on a Vec or on a reference to a local
+                    // Vec of this fiber: no clone of the Vec; anything else (and
+                    // an index out of bounds) takes the cold path
+                    Op::Index(d, b, i) => {
+                        let fast = match (&st[r!(b)], &st[r!(i)]) {
+                            (Value::Vec(h), Value::Int(x)) => h.v.get(*x as u64 as usize).cloned(),
+                            (Value::Ref(p), Value::Int(x)) if p.cell.is_none() && p.path.is_empty() && p.fiber == self.current => {
+                                match st.get(p.root) {
+                                    Some(Value::Vec(h)) => h.v.get(*x as u64 as usize).cloned(),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        match fast {
+                            Some(v) => set!(r!(d), v),
+                            None => {
+                                self.frames[fi].pc = pc as u32;
+                                with_self!(self.exec_cold(code[pc - 1], base));
+                            }
+                        }
+                    }
+                    Op::Len(d, s) => {
+                        let fast = match &st[r!(s)] {
+                            Value::Vec(h) => Some(h.v.len()),
+                            Value::Str(x) => Some(x.s.len()),
+                            Value::Ref(p) if p.cell.is_none() && p.path.is_empty() && p.fiber == self.current => match st.get(p.root) {
+                                Some(Value::Vec(h)) => Some(h.v.len()),
+                                Some(Value::Str(x)) => Some(x.s.len()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        match fast {
+                            Some(n) => set!(r!(d), Value::Int(n as i64)),
+                            None => {
+                                self.frames[fi].pc = pc as u32;
+                                with_self!(self.exec_cold(code[pc - 1], base));
+                            }
                         }
                     }
                     _ => {
@@ -2206,6 +2287,29 @@ impl<'p> Vm<'p> {
     pub fn iter_next_value(&mut self, it: &Value) -> VResult<Option<Value>> {
         match it {
             Value::Iter(rc) => {
+                if let Ok(mut b) = rc.try_borrow_mut() {
+                    match &mut *b {
+                        IterObj::Chars { s, front, back } => {
+                            self.charge(1)?;
+                            if *front >= *back {
+                                return Ok(None);
+                            }
+                            let c = s.s[*front..].chars().next().unwrap_or('\0');
+                            *front += c.len_utf8();
+                            return Ok(Some(Value::Char(c)));
+                        }
+                        IterObj::Seq { items, front, back } => {
+                            self.charge(1)?;
+                            if *front >= *back {
+                                return Ok(None);
+                            }
+                            let v = items.v[*front].clone();
+                            *front += 1;
+                            return Ok(Some(v));
+                        }
+                        _ => {}
+                    }
+                }
                 let mut obj = match rc.try_borrow_mut() {
                     Ok(mut b) => std::mem::replace(&mut *b, IterObj::Busy),
                     Err(_) => return Err(Trap::internal("iterator is already in use")),
