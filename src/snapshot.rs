@@ -1041,6 +1041,7 @@ impl<'p> Vm<'p> {
         self.clock = r.uv()?;
         self.events = r.uv()?;
         self.mem_tick = r.uv()? as u32;
+        self.set_fuel_slow();
         let n = r.us()?;
         let mut fibers = Vec::with_capacity(n.min(10_000));
         for _ in 0..n {

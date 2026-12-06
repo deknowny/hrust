@@ -12,6 +12,9 @@ use crate::value::*;
 pub const MAX_FRAMES: usize = 20_000;
 pub const MAX_SLOTS: usize = 4_000_000;
 pub const MAX_NATIVE_DEPTH: usize = 400;
+/// Fuel steps between the periodic checks of a run (memory, wall time,
+/// snapshot flag and file)
+pub const FUEL_TICK: u64 = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrapKind {
@@ -110,6 +113,8 @@ pub struct Vm<'p> {
     pub started: std::time::Instant,
     /// a snapshot is due once `fuel < snap_fuel` (0 = never)
     pub(crate) snap_fuel: u64,
+    /// see `set_fuel_slow`
+    pub(crate) fuel_slow: u64,
     snap_trigger: SnapshotTrigger,
     snap_polls: u32,
     /// ordering descriptors by (type id, part): see `crate::ord`
@@ -470,7 +475,7 @@ pub fn type_err(what: &str, v: &Value) -> Trap {
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, limits: &Limits, out: Sink) -> Vm<'p> {
         mem_reset(limits.mem);
-        Vm {
+        let mut vm = Vm {
             prog,
             stack: Vec::new(),
             frames: Vec::new(),
@@ -501,6 +506,7 @@ impl<'p> Vm<'p> {
                 Some(n) => limits.fuel.saturating_sub(n).saturating_add(1),
                 None => 0,
             },
+            fuel_slow: 0,
             snap_trigger: limits.snapshot.clone(),
             snap_polls: 0,
             ord_cache: std::collections::HashMap::new(),
@@ -509,7 +515,9 @@ impl<'p> Vm<'p> {
             next_socket: 1,
             local_refs: Vec::new(),
             deadline: limits.timeout.and_then(|d| std::time::Instant::now().checked_add(d)),
-        }
+        };
+        vm.set_fuel_slow();
+        vm
     }
 
     /// The place of stack slot `root` of the running fiber (shared, see `local_refs`).
@@ -1049,6 +1057,13 @@ impl<'p> Vm<'p> {
         }
     }
 
+    /// The fuel level at which `Op::Fuel` next takes its slow arm: every
+    /// `FUEL_TICK` steps (memory, wall time, snapshot triggers), at the
+    /// snapshot step, and at every checkpoint while a snapshot is pending.
+    pub(crate) fn set_fuel_slow(&mut self) {
+        self.fuel_slow = if self.fuel < self.snap_fuel { u64::MAX } else { self.snap_fuel.max(self.fuel.saturating_sub(FUEL_TICK)) };
+    }
+
     /// A snapshot was requested but not taken yet.
     pub fn snapshot_pending(&self) -> bool {
         self.fuel < self.snap_fuel
@@ -1356,6 +1371,11 @@ impl<'p> Vm<'p> {
                 pc += 1;
                 // match on the instruction in place: binds only the fields, no copy of the whole op
                 match code[pc - 1] {
+                    Op::Fuel(n) if self.fuel > self.fuel_slow.saturating_add(n as u64) => {
+                        // nothing due before `fuel_slow`: the periodic checks, a
+                        // snapshot and running out of fuel all take the arm below
+                        self.fuel -= n as u64;
+                    }
                     Op::Fuel(n) => {
                         match self.fuel.checked_sub(n as u64) {
                             Some(f) => self.fuel = f,
@@ -1365,7 +1385,7 @@ impl<'p> Vm<'p> {
                             }
                         }
                         self.mem_tick = self.mem_tick.wrapping_add(1);
-                        if self.mem_tick & 63 == 0 {
+                        {
                             if mem_exceeded() {
                                 tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                             }
@@ -1382,6 +1402,7 @@ impl<'p> Vm<'p> {
                             self.mem_tick = self.mem_tick.wrapping_sub(1);
                             tr!(Err(Trap { kind: TrapKind::Snapshot, pos: None }));
                         }
+                        self.set_fuel_slow();
                     }
                     Op::Const(d, k) => set!(r!(d), prog.consts[k as usize].clone()),
                     Op::Int(d, v) => put!(r!(d), Int, v),
