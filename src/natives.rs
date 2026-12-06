@@ -2775,8 +2775,21 @@ fn str_native(m: &str) -> Option<NativeFn> {
 fn string_native(m: &str) -> Option<NativeFn> {
     match m {
         "push" => n(|vm, a, _| {
-            let r = vm.raw(a, 0);
             let c = chr(&vm.arg(a, 1)?)?;
+            // `s.push(c)` on a local String of this fiber: in place
+            let local = match &vm.stack[a.base] {
+                Value::Ref(p) if p.cell.is_none() && p.path.is_empty() && p.fiber == vm.current => Some(p.root),
+                _ => None,
+            };
+            if let Some(root) = local {
+                if let Some(Value::Str(h)) = vm.stack.get_mut(root) {
+                    let hh = Rc::make_mut(h);
+                    hh.s.push(c);
+                    hh.recharge();
+                    return Ok(Value::Unit);
+                }
+            }
+            let r = vm.raw(a, 0);
             str_mut(vm, &r, |s| {
                 s.push(c);
                 Ok(())
