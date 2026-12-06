@@ -22,10 +22,12 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # hrust-std/* compile batteries/*.hrs (hrust-subset sources) as crates:
+      # formatted and linted as hrust programs, not by rustfmt/clippy
       - name: fmt
-        run: cargo fmt --all --check
+        run: cargo fmt -p hrust -p hrust-cli --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy -p hrust -p hrust-cli --all-targets -- -D warnings
       - name: core library has no dependencies
         shell: bash
         run: |
@@ -33,6 +35,8 @@ jobs:
           test "$(wc -l < tree.txt)" -eq 1
       - name: CLI builds without signal support
         run: cargo build -p hrust-cli --no-default-features
+      - name: hrust-std crates build (std facade, leaf primitives, batteries)
+        run: cargo build -p hrust-std -p hrust-std-rt -p hrust-std-serde-json -p hrust-std-regex -p hrust-std-humantime -p hrust-std-ureq
       - name: unit, limit and check tests
         run: cargo test -p hrust --lib --test limits --test check
       - name: snapshots (run, snapshot, resume == full run)
@@ -43,8 +47,8 @@ jobs:
         run: cargo test --test borrowck -- --nocapture
       - name: batteries (real crates built by cargo vs hrust batteries)
         run: cargo test --release --test batteries -- --nocapture
-      - name: modes (hrust run == hrust build --run on every program)
-        run: cargo test -p hrust-cli --release --test modes -- --nocapture
+      - name: hrust run == cargo build with hrust-std, on every program
+        run: cargo test -p hrust-cli --release --test cargo_std -- --nocapture
 
   bench:
     name: bench (${{ matrix.os }})

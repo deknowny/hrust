@@ -386,42 +386,48 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
 
 - `hrust run` executes in the sandboxed VM (fuel, memory limit, determinism).
   It is the mode for untrusted code.
-- `hrust build` checks the program exactly as `run` does (same flags, so H013
-  stops it before rustc), generates a Cargo crate and compiles it with rustc
-  (`cargo build --release`, overflow checks on as in `run`) to `./NAME`
-  (`-o OUT`); `--run` runs it with the arguments after the file, `--eject[=DIR]`
-  writes the crate only. It is the mode for speed: no fuel, and not
-  deterministic beyond what the program itself guarantees. The crate holds the
-  program's files unchanged (`src/main.rs`, modules beside it), the batteries
-  it uses as crates of their own `.hrs` sources, `hrust_rt` (the leaf primitives
-  on std, `batteries/hrust_rt.rs`, with the VM's permission code
-  `src/perms.rs`) and `hrust_std`, which is the program's and the batteries'
-  `std` (`std = { package = "hrust_std" }`): std re-exported, with `fs`
-  (paths checked), `env::args` (the script path first) and `env::vars`
-  (sorted), `time::{Instant, SystemTime}` and `thread::sleep` (the virtual clock
-  without `--allow-time`), `process` and `net` (the `std_process` / `std_net`
-  batteries). The flags are compiled in (`HRUST_GRANT` in
-  `.cargo/config.toml`); file names are remapped so panics name the `.hrs`
-  files. `--mem-limit` applies only to `--run`, which starts the binary under
-  `sh -c 'ulimit -v KB; exec ...'` (Linux; macOS does not enforce it): the
-  binary has no limit code. `hrust-cli/tests/modes.rs` checks that `hrust run`
-  and `hrust build --run` give the same stdout, exit code and stderr (without
-  Rust's thread ids and backtrace note) on every test program. Outside that
-  contract: fuel and memory limits (exit 102 / 103 vs. none or the OS
-  killing the process), `HashMap` order, the interleaving of threads (OS
-  threads in `build`, fibers in `run`), `Debug` of `Instant` / `SystemTime`.
+- hrust has no compiler mode (`hrust build` was removed). Native speed is an
+  ordinary Cargo crate compiled by rustc: the program's files unchanged
+  (`src/main.rs`, modules beside it as `.rs` files), its dependency named `std`
+  the package `hrust-std` (`std = { package = "hrust-std", ... }`), and each
+  battery it uses the package `hrust-std-NAME` under the battery's name
+  (`serde_json = { package = "hrust-std-serde-json", ... }`); see the README
+  for the exact lines. The packages live in `hrust-std/` and are built from
+  the sources the VM runs: `hrust-std` is `batteries/hrust_std.rs`, std
+  re-exported, with `fs` (paths checked), `env::args` (the script path first)
+  and `env::vars` (sorted), `time::{Instant, SystemTime}` and `thread::sleep`
+  (the virtual clock without `--allow-time`), `process` and `net` (the
+  `std_process` / `std_net` batteries); `hrust-std-rt` (crate `hrust_rt`) is
+  the leaf primitives on std, `batteries/hrust_rt.rs`, with the VM's
+  permission code `src/perms.rs`; `hrust-std-serde-json`, `-regex`,
+  `-humantime`, `-ureq` are `batteries/NAME.hrs` compiled as crates. The
+  permissions are compiled in: `HRUST_GRANT` (the `--allow-*` flags, one per
+  line; unset = everything denied) and `HRUST_SCRIPT` (`env::args()[0]`) in
+  the crate's `.cargo/config.toml` `[env]`. `hrust check` with the same flags
+  stays the gate (H013 and the subset) before cargo; overflow checks belong in
+  the release profile (`overflow-checks = true`), as in `run`. The binary has
+  no fuel and no memory limit (no limit code; `ulimit -v` is the launcher's
+  business). `hrust-cli/tests/cargo_std.rs` checks that `hrust run` and the
+  binary built this way give the same stdout, exit code and stderr (without
+  Rust's thread ids and backtrace note; file names remapped to the `.hrs`
+  names with `--remap-path-prefix`) on every program of `tests/programs`,
+  `examples`, `tests/batteries` and `tests/modes`. Outside that contract: fuel
+  and memory limits (exit 102 / 103 vs. none or the OS killing the process),
+  `HashMap` order, the interleaving of threads (OS threads in the binary,
+  fibers in `run`), `Debug` of `Instant` / `SystemTime`.
 - Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`,
-  `--allow-env`, `--allow-time`, `--allow-threads`) are off by default and the same for both
-  modes. `check` rejects programs that use a capability they were not granted
-  (error H013, by mention: `use std::fs` alone needs `--allow-fs`), before
-  running and before rustc. Paths and hosts are checked at run time on every
-  call: by the VM in `run`, by the battery wrappers in `build`. A path outside
+  `--allow-env`, `--allow-time`, `--allow-threads`) are off by default and the
+  same for `run` and a cargo build with hrust-std (`HRUST_GRANT`). `check`
+  rejects programs that use a capability they were not granted (error H013, by
+  mention: `use std::fs` alone needs `--allow-fs`), before running. Paths and
+  hosts are checked at run time on every call: by the VM in `run`, by the
+  hrust-std wrappers in a cargo build. A path outside
   the allowed roots is an ordinary `io::Error` of kind `PermissionDenied`
   (`hrust: path "x" is outside --allow-fs="y"`), seen by the program like any
   other I/O error. Without `--allow-time`, `Instant` and `SystemTime` run on
   the virtual clock (`SystemTime` starts at `--epoch`, default 0). In v0
-  `--allow-threads` is an error. In `build` this guards against mistakes, not against a malicious
-  author; isolation is what `run` is for.
+  `--allow-threads` is an error. In a cargo build this guards against
+  mistakes, not against a malicious author; isolation is what `run` is for.
 
 ### 6.1 Batteries
 
@@ -474,7 +480,7 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   the list, others get an `io::Error` of kind `PermissionDenied`
   (`hrust: program "x" is outside --allow-run="y"`). The battery calls one
   leaf primitive, `hrust_rt::process_run` (VM native in `run`;
-  `batteries/hrust_rt.rs` on std for native builds). `status()` passes the
+  `batteries/hrust_rt.rs` on std in hrust-std). `status()` passes the
   child's output through the program's own stdout/stderr, after the text
   printed so far (Rust's line-buffered stdout may still hold a partial line).
   Not in v0: `spawn` / `Child`, writing to a child's stdin.
@@ -497,9 +503,9 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   primitive `hrust_rt::tls_connect` (same `--allow-net` check): hrust has no
   TLS of its own, the host supplies it — the core's `vm::Host::tls`
   (`TlsConnector`), which hrust-cli fills with rustls (ring, Mozilla's roots
-  from webpki-roots; feature `tls`, on by default), and the crate of
-  `hrust build` compiles the same client (`batteries/hrust_tls.rs`) into
-  `hrust_rt` when the program uses `ureq`. Without a connector `https://` fails
+  from webpki-roots; feature `tls`, on by default), and `hrust-std-rt`
+  compiles the same client (`batteries/hrust_tls.rs`) under its feature `tls`,
+  which `hrust-std-ureq` enables. Without a connector `https://` fails
   with an `io::Error` of kind `Unsupported`. `HRUST_TLS_TEST_ROOT` (a PEM file
   of extra trusted roots) exists for tests with a self-signed server.
 - `humantime` (time formatting on std time): `format_rfc3339`,
@@ -517,7 +523,6 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
 ```
 hrust run [FLAGS] FILE.hrs [ARGS...]               # check + compile + execute
 hrust check FILE.hrs                          # check only, exit 0/1
-hrust build [FLAGS] [--run] [--eject[=DIR]] [-o OUT] FILE.hrs [ARGS...]  # native binary (§6)
 hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...] # continue from a snapshot (§4.1)
 hrust repl                                    # interactive
 ```

@@ -1,7 +1,7 @@
 // hrust-args: --allow-net=127.0.0.1
 // hrust-tls-server
 // https:// in the ureq battery: TLS is the host's (rustls in hrust-cli for
-// `run`, the same rustls code in the generated crate for `build`), checked
+// `run`, the same rustls code in hrust-std for a cargo build), checked
 // against a local server with a self-signed certificate for 127.0.0.1.
 fn main() {
     let base = std::env::args().nth(1).expect("server URL");

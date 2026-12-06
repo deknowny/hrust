@@ -1,13 +1,15 @@
-//! Leaf primitives of the batteries for native builds: the same signatures as
-//! the VM natives behind `hrust_rt::*` (`src/natives.rs`, `rt.*`), on std.
-//! `tests/batteries.rs` compiles every battery against this crate; `hrust
-//! build` links it in place of the VM natives, together with the std facade
-//! (`hrust_std.rs`) that routes `std::fs`, `std::env`, `std::time`,
-//! `std::thread::sleep`, `std::process` and `std::net` through it.
+//! Leaf primitives of the batteries on std (package `hrust-std-rt`, crate
+//! `hrust_rt`): the same signatures as the VM natives behind `hrust_rt::*`
+//! (`src/natives.rs`, `rt.*`). `tests/batteries.rs` compiles every battery
+//! against this crate; a program compiled by cargo with hrust-std links it in
+//! place of the VM natives, together with the std facade (`hrust_std.rs`) that
+//! routes `std::fs`, `std::env`, `std::time`, `std::thread::sleep`,
+//! `std::process` and `std::net` through it.
 //!
-//! Permissions are the VM's own code (`src/perms.rs`), granted at build time:
-//! `hrust build` sets `HRUST_GRANT` to the `--allow-*` flags, one per line, and
-//! `HRUST_SCRIPT` to the script path (`env::args()[0]`, as in `hrust run`).
+//! Permissions are the VM's own code (`src/perms.rs`), granted at compile time:
+//! `HRUST_GRANT` holds the `--allow-*` flags, one per line (unset: everything
+//! denied), and `HRUST_SCRIPT` the script path (`env::args()[0]`, as in
+//! `hrust run`); set them in the program's `.cargo/config.toml` (`[env]`).
 
 use std::io::Write;
 use std::process::{Command, Stdio};

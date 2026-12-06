@@ -7163,7 +7163,7 @@ pub fn variant_field_tys(adts: &[AdtDef], a: AdtId, i: u32, args: &[Ty]) -> Vec<
 /// Find an impl of `tr` whose self type matches the concrete type `t`; returns the
 /// impl and its generic arguments.
 /// Signatures of the leaf primitives batteries call (`hrust_rt::NAME`, VM
-/// natives `rt.NAME`; `batteries/hrust_rt.rs` on std for native builds).
+/// natives `rt.NAME`; `batteries/hrust_rt.rs` on std in the hrust-std crate).
 fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
     let s = Ty::string;
     let bytes = || Ty::vec(Ty::Int(IntTy::U8));

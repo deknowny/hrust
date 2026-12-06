@@ -1,5 +1,5 @@
 //! The VM's TLS: `hrust::vm::Host::tls` backed by rustls (`batteries/hrust_tls.rs`,
-//! the same code native builds compile into `hrust_rt`). The core has no TLS.
+//! the same code the hrust-std crate compiles into `hrust_rt`). The core has no TLS.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

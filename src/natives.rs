@@ -236,7 +236,7 @@ fn io_res(r: std::io::Result<Value>) -> Value {
 /// Path argument checked against `--allow-fs` (a violation is an error the
 /// program cannot catch, like Deno's permission errors).
 /// Path argument checked against `--allow-fs`; outside it the call returns
-/// an `io::Error` of kind `PermissionDenied` (an ordinary value, as in `build`).
+/// an `io::Error` of kind `PermissionDenied` (an ordinary value, as with hrust-std).
 fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<Result<std::path::PathBuf, Value>> {
     let p = sv(&vm.arg(a, i)?)?;
     Ok(vm.perms.check_path(&p.s).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))

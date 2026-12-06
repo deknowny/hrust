@@ -1,0 +1,21 @@
+# The leaf primitives (`hrust_rt::*`) of hrust-std and the batteries, on std:
+# the same signatures as the VM natives, the VM's own permission checks.
+[package]
+name = "hrust-std-rt"
+version = "0.1.0"
+edition = "2021"
+description = "Leaf primitives of hrust-std (permissions, virtual clock, process, sockets)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "hrust_rt"
+path = "../../batteries/hrust_rt.rs"
+
+[features]
+# https:// (batteries/hrust_tls.rs): rustls with ring and Mozilla's roots
+tls = ["dep:rustls", "dep:webpki-roots"]
+
+[dependencies]
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { version = "1", optional = true }

@@ -73,6 +73,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrust-std"
+version = "0.1.0"
+dependencies = [
+ "hrust-std-rt",
+]
+
+[[package]]
+name = "hrust-std-humantime"
+version = "0.1.0"
+dependencies = [
+ "hrust-std",
+]
+
+[[package]]
+name = "hrust-std-regex"
+version = "0.1.0"
+dependencies = [
+ "hrust-std",
+]
+
+[[package]]
+name = "hrust-std-rt"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "hrust-std-serde-json"
+version = "0.1.0"
+dependencies = [
+ "hrust-std",
+]
+
+[[package]]
+name = "hrust-std-ureq"
+version = "0.1.0"
+dependencies = [
+ "hrust-std",
+ "hrust-std-rt",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

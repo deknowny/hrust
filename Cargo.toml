@@ -9,7 +9,19 @@ publish = false
 [dependencies]
 
 [workspace]
-members = [".", "hrust-cli"]
+# hrust-std/*: the std and batteries of a `.hrs` program compiled by rustc
+# (`std = { package = "hrust-std", ... }`), built from batteries/; not default
+# members (`cargo build` builds the interpreter only)
+members = [
+    ".",
+    "hrust-cli",
+    "hrust-std",
+    "hrust-std/rt",
+    "hrust-std/serde_json",
+    "hrust-std/regex",
+    "hrust-std/humantime",
+    "hrust-std/ureq",
+]
 default-members = [".", "hrust-cli"]
 
 [profile.release]

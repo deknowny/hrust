@@ -24,6 +24,6 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
-# the self-signed HTTPS server of tests/modes.rs
+# the self-signed HTTPS server of tests/cargo_std.rs
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

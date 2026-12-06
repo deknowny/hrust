@@ -196,7 +196,7 @@ fn batteries_are_rust() {
         .output()
         .unwrap();
     assert!(c.status.success(), "batteries/hrust_rt.rs does not compile:\n{}", String::from_utf8_lossy(&c.stderr));
-    // the std facade of native builds (`hrust build`) over it
+    // the std facade of the hrust-std crate over it
     let facade = Path::new(env!("CARGO_MANIFEST_DIR")).join("batteries/hrust_std.rs");
     let c = Command::new("rustc")
         .args(["--edition", "2021", "--crate-type", "lib", "--crate-name", "hrust_std", "-D", "warnings", "-L"])
