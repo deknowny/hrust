@@ -119,6 +119,9 @@ pub struct Vm<'p> {
     /// capabilities the embedding host supplies (TLS)
     pub(crate) host: Host,
     pub(crate) next_socket: u64,
+    /// `&local`: one shared place per stack slot (a place is only its slot and
+    /// fiber), so taking a reference does not allocate
+    local_refs: Vec<Option<Rc<Place>>>,
     /// when the wall-time limit runs out
     pub(crate) deadline: Option<std::time::Instant>,
 }
@@ -504,8 +507,26 @@ impl<'p> Vm<'p> {
             sockets: std::collections::HashMap::new(),
             host: limits.host.clone(),
             next_socket: 1,
+            local_refs: Vec::new(),
             deadline: limits.timeout.and_then(|d| std::time::Instant::now().checked_add(d)),
         }
+    }
+
+    /// The place of stack slot `root` of the running fiber (shared, see `local_refs`).
+    #[inline]
+    fn local_ref(&mut self, root: usize) -> Rc<Place> {
+        let cur = self.current;
+        if let Some(Some(p)) = self.local_refs.get(root) {
+            if p.fiber == cur {
+                return p.clone();
+            }
+        }
+        let p = Rc::new(Place::stack(root, cur));
+        if self.local_refs.len() <= root {
+            self.local_refs.resize(root + 1, None);
+        }
+        self.local_refs[root] = Some(p.clone());
+        p
     }
 
     pub fn write_out(&mut self, s: &str, err: bool) {
@@ -1961,6 +1982,13 @@ impl<'p> Vm<'p> {
                             None => pc = target as usize,
                         }
                     }
+                    Op::RefLocal(d, s) => {
+                        let v = match &st[r!(s)] {
+                            Value::Ref(p) => Value::Ref(p.clone()),
+                            _ => Value::Ref(self.local_ref(r!(s))),
+                        };
+                        set!(r!(d), v);
+                    }
                     // `v[i]` and `v.len()` on a Vec or on a reference to a local
                     // Vec of this fiber: no clone of the Vec; anything else (and
                     // an index out of bounds) takes the cold path
@@ -2213,7 +2241,7 @@ impl<'p> Vm<'p> {
             Op::RefLocal(d, s) => {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => Value::Ref(p.clone()),
-                    _ => Value::Ref(Rc::new(Place::stack(r!(s), self.current))),
+                    _ => Value::Ref(self.local_ref(r!(s))),
                 };
                 self.stack[r!(d)] = v;
             }
