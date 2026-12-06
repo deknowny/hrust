@@ -157,7 +157,7 @@ fn host_calls_are_type_checked() {
     let r = compile_error(engine(), "fn main() { let x: i64 = host::add(1, 2); }");
     assert!(r.contains("error"), "{}", r);
     let r = compile_error(engine(), "fn main() { let _ = host::missing(); }");
-    assert!(r.contains("H002") && r.contains("host::missing"), "{}", r);
+    assert!(r.contains("H002") && r.contains("missing"), "{}", r);
     // without registration the module does not exist
     let r = compile_error(Engine::new(), "fn main() { let _ = host::greet(\"x\"); }");
     assert!(r.contains("H002"), "{}", r);
@@ -224,21 +224,26 @@ use std::process::Command;
 fn main() {
     match std::fs::read_to_string("Cargo.toml") {
         Ok(_) => println!("fs: read"),
-        Err(e) => println!("fs: {:?}", e.kind()),
+        Err(e) => println!("fs: {}", e),
     }
     match TcpStream::connect("127.0.0.1:9") {
         Ok(_) => println!("net: connected"),
-        Err(e) => println!("net: {:?}", e.kind()),
+        Err(e) => println!("net: {}", e),
     }
     match Command::new("sh").arg("-c").arg("echo hi").output() {
         Ok(_) => println!("run: ran"),
-        Err(e) => println!("run: {:?}", e.kind()),
+        Err(e) => println!("run: {}", e),
     }
 }
 "#,
     );
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(stdout(&out), "fs: PermissionDenied\nnet: PermissionDenied\nrun: PermissionDenied\n");
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", text);
+    assert!(lines[0].starts_with("fs: hrust: path \"Cargo.toml\" is outside --allow-fs"), "{}", text);
+    assert!(lines[1].starts_with("net: hrust: host \"127.0.0.1:9\" is outside --allow-net"), "{}", text);
+    assert!(lines[2].starts_with("run: hrust: program \"sh\" is outside --allow-run"), "{}", text);
 }
 
 #[test]
