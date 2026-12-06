@@ -66,7 +66,9 @@ at 50000000 sum=4979410707925499968
 done sum=9818759198929703296
 ```
 
-Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 stopped for a snapshot.
+Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 stopped for a snapshot, 105 wall-time limit (embedding).
+
+To run programs inside an application — host functions, permissions and limits per engine — see [docs/embedding.md](docs/embedding.md).
 
 ## What v0 supports
 
@@ -207,7 +209,7 @@ Everything below is in scope for v0. A box is ticked in the same PR that does th
 - [ ] `--allow-threads`: OS threads; in v0 the flag is an error — threads always run as deterministic fibers in `run`
 - [ ] `random`: seeded deterministic generator; real entropy behind a flag
 - [x] `--fuel=unlimited`, `--mem-limit` in `run`
-- [ ] the same permissions from an embedding host config
+- [x] the same permissions from an embedding host (`Engine::permissions`) — [docs/embedding.md](docs/embedding.md)
 - [x] Done when: a program touching `fs` without `--allow-fs` is rejected by `run` and `check`, and a path outside the allowed one is an error both in `run` and in a cargo build with hrust-std — [tests/modes/](https://github.com/deknowny/hrust/tree/main/tests/modes) (`h013_*`, `fs_denied`, `net_denied`, `run_denied`, run == cargo build)
 
 ### Performance
@@ -250,9 +252,10 @@ Median wall time in ms (Linux CI runner, process start included; full tables and
 
 ### Embedding
 
-- [ ] Embedding API (`Vm::new().grant(..).run(..)`)
-- [ ] `#[hrust::export]` for host functions and types
-- [ ] Host modules (`use host::...`)
+- [x] Embedding API: `hrust::engine::Engine` — permissions, fuel / memory / wall-time limits, captured output, one engine for many scripts and runs — [docs/embedding.md](docs/embedding.md), [tests/embedding.rs](https://github.com/deknowny/hrust/blob/main/tests/embedding.rs)
+- [x] Host functions: `Engine::register_fn("module::name", params, ret, closure)`, called as `module::name(..)` from any module, type-checked, `Result<T, String>` with the host's error as a value — [tests/embedding.rs](https://github.com/deknowny/hrust/blob/main/tests/embedding.rs)
+- [ ] Host functions over structs and maps; `#[hrust::export]` for host types
+- [ ] `use module::name;` for host functions (today: full paths)
 
 ### Packages and batteries
 

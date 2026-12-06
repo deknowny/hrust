@@ -29,6 +29,8 @@ pub enum TrapKind {
     /// a snapshot was requested and the VM stopped at a safe point (the
     /// checkpoint instruction is re-executed on resume)
     Snapshot,
+    /// the wall-time limit ([`Limits::timeout`]) was exceeded
+    Timeout,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +119,8 @@ pub struct Vm<'p> {
     /// capabilities the embedding host supplies (TLS)
     pub(crate) host: Host,
     pub(crate) next_socket: u64,
+    /// when the wall-time limit runs out
+    pub(crate) deadline: Option<std::time::Instant>,
 }
 
 /// When to stop the program and take a snapshot. The VM stops at the first
@@ -162,12 +166,15 @@ pub struct Fiber {
     pub(crate) closure: Option<Rc<Closure>>,
 }
 
+#[derive(Clone, Debug)]
 pub struct Limits {
     pub fuel: u64,
     pub mem: u64,
     pub perms: crate::perms::Permissions,
     pub snapshot: SnapshotTrigger,
     pub host: Host,
+    /// wall-time limit of a run, checked at loop headers and function entries
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Default for Limits {
@@ -178,6 +185,7 @@ impl Default for Limits {
             perms: crate::perms::Permissions::default(),
             snapshot: SnapshotTrigger::default(),
             host: Host::default(),
+            timeout: None,
         }
     }
 }
@@ -186,14 +194,16 @@ impl Default for Limits {
 /// dependencies, so it has no TLS of its own: `hrust_rt::tls_connect` (the
 /// `https://` of the `ureq` battery) uses `tls`, and without it fails with an
 /// `io::Error` of kind `Unsupported`. `hrust-cli` plugs in rustls (feature `tls`).
+/// `fns` are the host functions of [`crate::engine::Engine::register_fn`].
 #[derive(Clone, Default)]
 pub struct Host {
     pub tls: Option<std::sync::Arc<dyn TlsConnector>>,
+    pub fns: Vec<crate::engine::HostFn>,
 }
 
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("Host").field("tls", &self.tls.is_some()).finish()
+        f.debug_struct("Host").field("tls", &self.tls.is_some()).field("fns", &self.fns).finish()
     }
 }
 
@@ -494,6 +504,7 @@ impl<'p> Vm<'p> {
             sockets: std::collections::HashMap::new(),
             host: limits.host.clone(),
             next_socket: 1,
+            deadline: limits.timeout.and_then(|d| std::time::Instant::now().checked_add(d)),
         }
     }
 
@@ -1330,6 +1341,9 @@ impl<'p> Vm<'p> {
                         if self.mem_tick & 63 == 0 {
                             if mem_exceeded() {
                                 tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
+                            }
+                            if self.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                                tr!(Err(Trap { kind: TrapKind::Timeout, pos: None }));
                             }
                             if self.snap_trigger.flag.is_some() || self.snap_trigger.file.is_some() {
                                 self.poll_snapshot();

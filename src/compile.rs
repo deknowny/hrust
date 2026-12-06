@@ -348,6 +348,8 @@ impl<'a> Compiler<'a> {
     fn nat(&mut self, key: &str, pos: Pos) -> CResult<u32> {
         let lookup_key = if key.starts_with("cast.int:") {
             "cast.int:"
+        } else if key.starts_with("host.call:") {
+            "host.call:"
         } else if key.starts_with("cast.int_float:") {
             "cast.int_float:"
         } else {
@@ -367,6 +369,10 @@ impl<'a> Compiler<'a> {
     }
 
     fn aux(&mut self, key: &str, aux: &Aux) -> u32 {
+        // host functions: the index into `Host::fns`
+        if let Some(i) = key.strip_prefix("host.call:") {
+            return i.parse().unwrap_or(u32::MAX);
+        }
         if let Some(rest) = key.strip_prefix("cast.int:").or_else(|| key.strip_prefix("cast.int_float:")) {
             let mut it = rest.split(':');
             let a: u32 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);

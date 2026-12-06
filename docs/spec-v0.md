@@ -322,6 +322,14 @@ E0597/E0716 and the returned expression for E0515.
   exit code 103. Default 256 MiB (`--mem-limit SIZE`, suffixes `K`, `M`, `G`).
   Call depth (20 000 frames) and the value stack are limited too:
   `error: stack overflow (call depth limit 20000) at FILE.hrs:LINE:COL`, exit 101.
+- **Wall time** (embedding only, `Engine::timeout` / `Limits::timeout`):
+  checked at the same checkpoints as fuel, every 64th; exceeding it stops the
+  program: `error: time limit exceeded (N ms) at FILE.hrs:LINE:COL`, exit
+  code 105. A call that blocks (a host function, a process, a socket read) is
+  not interrupted.
+- **Host functions** (embedding, `docs/embedding.md`): `module::name(..)` is
+  a call of a function the host registered, checked against its declared
+  signature; the result is `Result<T, String>`.
 - **Determinism.** No clocks, randomness, environment, files or network. Same
   program + same limits ⇒ same output, same fuel consumption.
 - **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
@@ -536,7 +544,7 @@ snapshot path with `.hsnap`).
 
 Exit codes: program's own (0 / 101 panic / `std::process::exit`), 1 check
 error, 2 usage/IO error, 102 fuel exhausted, 103 memory limit, 104 stopped
-for a snapshot.
+for a snapshot, 105 wall-time limit (embedding).
 
 ## 8. Check errors
 

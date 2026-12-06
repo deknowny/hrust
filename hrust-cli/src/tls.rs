@@ -44,5 +44,5 @@ impl hrust::vm::TlsStream for Conn {
 
 /// What the CLI supplies to the VM: rustls for `hrust_rt::tls_connect`.
 pub fn host() -> hrust::vm::Host {
-    hrust::vm::Host { tls: Some(Arc::new(Rustls)) }
+    hrust::vm::Host { tls: Some(Arc::new(Rustls)), ..Default::default() }
 }
