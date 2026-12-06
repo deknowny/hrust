@@ -1916,7 +1916,9 @@ impl<'p> Vm<'p> {
                         // leaf iterators (`s.chars()`, a Vec's items) step here: one
                         // fuel step per element as `iter_next` charges, no stack hand-off
                         let leaf = match &st[r!(it)] {
-                            Value::Iter(rc) => rc.try_borrow().map(|o| matches!(*o, IterObj::Chars { .. } | IterObj::Seq { .. })).unwrap_or(false),
+                            Value::Iter(rc) => {
+                                rc.try_borrow().map(|o| matches!(*o, IterObj::Chars { .. } | IterObj::Seq { .. })).unwrap_or(false)
+                            }
                             _ => false,
                         };
                         if leaf && self.fuel > 0 {
