@@ -1,0 +1,1188 @@
+// Documentation lint: the rules of a docs linter (backticked paths exist,
+// commands name real tasks, addresses only in one file, decision IDs defined
+// once and resolvable, no restated decision, review dates, complete unit
+// lists) over a synthetic corpus of Markdown documents — the workload of a
+// check body written in hrust. Character scanning over `Vec<char>`, small
+// helper functions, string building, a 4-word shingle index.
+
+use std::collections::BTreeSet;
+
+pub const REGISTRY: &str = "docs/registry.md";
+pub const TOPOLOGY: &str = "docs/topology.md";
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn words() -> Vec<&'static str> {
+    vec![
+        "the", "service", "runs", "checks", "before", "release", "when", "a", "change", "touches", "its", "paths", "and", "reuses", "proven",
+        "results", "otherwise", "it", "builds", "again", "with", "fresh", "inputs", "for", "every", "target", "of", "plan", "owner", "decision",
+        "registry", "states", "rule", "once", "links", "instead", "copy", "fact", "source", "truth", "node", "queue", "branch", "merge",
+        "проверка", "выпуск", "решение", "владелец", "источник", "правило", "очередь", "ветка", "сервис", "данные", "клиент", "ответ",
+        "запуск", "команда", "файл", "путь", "адрес", "документ", "задача", "срок", "ошибка", "сборка", "образ", "узел",
+    ]
+}
+
+fn sentence(rng: &mut Rng, ws: &Vec<&str>, min: usize, max: usize) -> String {
+    let n = min + rng.below(max - min + 1);
+    let mut s = String::new();
+    let mut i = 0;
+    while i < n {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(ws[rng.below(ws.len())]);
+        i += 1;
+    }
+    s
+}
+
+fn token(rng: &mut Rng) -> String {
+    match rng.below(14) {
+        0 => String::from("`docs/guide.md`"),
+        1 => String::from("`crates/core/src/lib.rs`"),
+        2 => String::from("`scripts/build.sh`"),
+        3 => String::from("`tool run`"),
+        4 => String::from("`tool do build_all`"),
+        5 => String::from("`tool status --json`"),
+        6 => String::from("(alpha, beta, gamma, delta)"),
+        7 => format!("DC-{:03}", 1 + rng.below(300)),
+        8 => String::from("[the guide](docs/guide.md)"),
+        9 => String::from("**important**"),
+        10 => String::from("`127.0.0.1:8080`"),
+        11 => String::from("`deploy/app/values.yaml`"),
+        12 => String::from("`web/app/page.tsx#L10`"),
+        _ => String::from("`docs/missing.md`"),
+    }
+}
+
+/// A Markdown document: front matter for skills, headings, paragraphs,
+/// list items, code blocks, inline code, links and decision references.
+fn document(rng: &mut Rng, ws: &Vec<&str>, skill: bool, registry: &Vec<String>, size: usize) -> String {
+    let mut d = String::new();
+    if skill {
+        d.push_str("---\nname: skill\nreviewed: 2026-11-");
+        d.push_str(&format!("{:02}", 1 + rng.below(28)));
+        d.push_str("\n---\n\n");
+    }
+    d.push_str("# Title\n\n");
+    while d.len() < size {
+        match rng.below(10) {
+            0 => {
+                d.push_str("```\ncode 10.9.9.9 make all\n```\n\n");
+            }
+            1 | 2 => {
+                let mut k = 0;
+                while k < 4 {
+                    d.push_str("- ");
+                    d.push_str(&sentence(rng, ws, 5, 14));
+                    d.push(' ');
+                    d.push_str(&token(rng));
+                    d.push('\n');
+                    k += 1;
+                }
+                d.push('\n');
+            }
+            3 => {
+                // a restated decision now and then
+                if !registry.is_empty() && rng.below(20) == 0 {
+                    d.push_str(&registry[rng.below(registry.len())]);
+                    d.push_str("\n\n");
+                }
+            }
+            _ => {
+                let mut k = 0;
+                while k < 4 {
+                    d.push_str(&sentence(rng, ws, 8, 24));
+                    if rng.below(3) == 0 {
+                        d.push(' ');
+                        d.push_str(&token(rng));
+                    }
+                    d.push_str(". ");
+                    k += 1;
+                }
+                d.push_str("\n\n");
+            }
+        }
+    }
+    d
+}
+
+fn item_names(configs: &Vec<String>, keyword: &str, indented: bool) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for config in configs {
+        let cs = text::chars(config);
+        let mut i = 0;
+        while i < cs.len() {
+            if i == 0 || cs[i - 1] == '\n' {
+                let mut j = if indented { text::skip_ws(&cs, i) } else { i };
+                if indented && text::at(&cs, j, "pub") {
+                    let w = text::skip_ws(&cs, j + 3);
+                    if w > j + 3 && text::at(&cs, w, keyword) {
+                        j = w;
+                    }
+                }
+                if text::at(&cs, j, keyword) {
+                    let k = j + keyword.chars().count();
+                    let s = text::skip_ws(&cs, k);
+                    let mut e = s;
+                    while e < cs.len() && (cs[e].is_ascii_alphanumeric() || cs[e] == '_') {
+                        e += 1;
+                    }
+                    if s > k && e > s {
+                        let name = text::slice(&cs, s, e);
+                        if indented {
+                            names.insert(name);
+                        } else {
+                            let b = text::skip_ws(&cs, e);
+                            if b < cs.len() && cs[b] == '{' {
+                                names.insert(name.replace('_', "-"));
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    names
+}
+
+fn main() {
+    let mut rng = Rng(42);
+    let ws = words();
+    // the registry: dated decisions with sources
+    let mut decisions: Vec<String> = Vec::new();
+    let mut reg = String::from("# Registry\n\n");
+    let mut n = 1;
+    while n <= 300 {
+        let text = sentence(&mut rng, &ws, 14, 30);
+        reg.push_str(&format!("- **DC-{:03}** · 2026-{:02}-{:02} · {}. Source: `docs/guide.md`, a1b2c3d:docs/old.md, `docs/gone.md`\n", n, 1 + n % 12, 1 + n % 28, text));
+        decisions.push(text);
+        n += 1;
+    }
+    let configs = vec![
+        String::from("task build_all {\n}\npub task test_all {\n}\nrelease alpha {\n}\nrelease beta {\n}\nrelease gamma {\n}\nrelease delta {\n}\nrelease epsilon {\n}\n"),
+    ];
+    let tasks = item_names(&configs, "task", true);
+    let units = item_names(&configs, "release", false);
+    let root = String::from("|docs/guide.md|crates/core/src/lib.rs|scripts/build.sh|deploy/app/values.yaml|web/app/page.tsx|docs/|crates/|");
+    let mut files: Vec<(String, String)> = Vec::new();
+    files.push((String::from(REGISTRY), reg));
+    let mut k = 0;
+    while k < 90 {
+        let skill = k % 6 == 0;
+        let path = if skill { format!("skills/s{}/SKILL.md", k) } else { format!("docs/d{}.md", k) };
+        let size = 6000 + rng.below(12000);
+        files.push((path, document(&mut rng, &ws, skill, &decisions, size)));
+        k += 1;
+    }
+    let today = text::days("2026-12-06");
+    let mut findings: Vec<String> = skills::check_skill_decisions(&files);
+    let mut plain: Vec<(String, String)> = Vec::new();
+    let mut registry_text = String::new();
+    for (path, content) in &files {
+        if path == REGISTRY {
+            registry_text = content.clone();
+        }
+        if text::generated(content) {
+            continue;
+        }
+        let body = text::strip_code_blocks(content);
+        findings.extend(rules::check_paths(&root, path, &body));
+        findings.extend(rules::check_commands(path, &body, &tasks));
+        findings.extend(rules::check_ips(path, content));
+        findings.extend(skills::check_reviewed(path, content, today));
+        findings.extend(rules::check_units(path, &body, &units));
+        plain.push((path.clone(), content.clone()));
+    }
+    findings.extend(registry::check_registry(&plain));
+    findings.extend(registry::check_sources(&root, &registry_text));
+    let mut bytes = 0;
+    for (_, c) in &files {
+        bytes += c.len();
+    }
+    println!("{} documents, {} bytes, {} findings", files.len(), bytes, findings.len());
+    for f in findings.iter().take(8) {
+        println!("{}", f);
+    }
+}
+mod text {
+
+    /// `\w`: a letter, a digit or `_`.
+    pub fn is_word(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+
+    /// The characters of `text`, for scanning by index.
+    pub fn chars(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
+    /// `cs[from..to]` as a string.
+    pub fn slice(cs: &Vec<char>, from: usize, to: usize) -> String {
+        let mut out = String::new();
+        let mut i = from;
+        while i < to {
+            out.push(cs[i]);
+            i += 1;
+        }
+        out
+    }
+
+    /// `cs[at..]` starts with `word`.
+    pub fn at(cs: &Vec<char>, at: usize, word: &str) -> bool {
+        let mut i = at;
+        for c in word.chars() {
+            if i >= cs.len() || cs[i] != c {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The index after the run of whitespace that starts at `from`.
+    pub fn skip_ws(cs: &Vec<char>, from: usize) -> usize {
+        let mut i = from;
+        while i < cs.len() && cs[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    }
+
+    /// `text` starts with one of `prefixes`.
+    pub fn starts_with_any(text: &str, prefixes: &Vec<&str>) -> bool {
+        for p in prefixes {
+            if text.starts_with(p) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A file the generator marked (`GENERATED by` in its first 400 characters).
+    pub fn generated(text: &str) -> bool {
+        let mut head = String::new();
+        for c in text.chars().take(400) {
+            head.push(c);
+        }
+        head.contains("GENERATED by")
+    }
+
+    /// Count of `\n` in `text`.
+    pub fn newlines(text: &str) -> usize {
+        let mut n = 0;
+        for c in text.chars() {
+            if c == '\n' {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// `text` without ``` fenced blocks (the first ``` to the next one), each
+    /// block replaced by its newlines so line numbers stay.
+    pub fn strip_code_blocks(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest: String = text.to_string();
+        loop {
+            let open = match rest.find("```") {
+                Some(i) => i,
+                None => break,
+            };
+            let close = match rest[open + 3..].find("```") {
+                Some(j) => open + 3 + j,
+                None => break,
+            };
+            out.push_str(&rest[..open]);
+            let block = newlines(&rest[open..close + 3]);
+            let mut k = 0;
+            while k < block {
+                out.push('\n');
+                k += 1;
+            }
+            rest = rest[close + 3..].to_string();
+        }
+        out.push_str(&rest);
+        out
+    }
+
+    /// `YYYY-MM-DD` (ASCII digits).
+    pub fn is_date(text: &str) -> bool {
+        let cs = chars(text);
+        if cs.len() != 10 {
+            return false;
+        }
+        let mut i = 0;
+        while i < 10 {
+            let ok = if i == 4 || i == 7 { cs[i] == '-' } else { cs[i].is_ascii_digit() };
+            if !ok {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// Days since 1970-01-01 of a `YYYY-MM-DD` date (proleptic Gregorian).
+    pub fn days(date: &str) -> i64 {
+        let y: i64 = date[0..4].parse().unwrap_or(1970);
+        let m: i64 = date[5..7].parse().unwrap_or(1);
+        let d: i64 = date[8..10].parse().unwrap_or(1);
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = (if y >= 0 { y } else { y - 399 }) / 400;
+        let yoe = y - era * 400;
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }
+
+    /// The `reviewed: YYYY-MM-DD` date of the first line among `lines` that has one.
+    pub fn reviewed_in(lines: &Vec<&str>) -> Option<String> {
+        for line in lines {
+            if let Some(rest) = line.strip_prefix("reviewed:") {
+                let date = rest.trim();
+                if is_date(date) {
+                    return Some(date.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// `DC-NNN` references of `line` (`\bDC-(\d{3})\b`): the three digits.
+    pub fn decision_refs(line: &str) -> Vec<String> {
+        let cs = chars(line);
+        let mut out = Vec::new();
+        let mut k = 0;
+        while k + 6 <= cs.len() {
+            let ok = at(&cs, k, "DC-")
+                && (k == 0 || !is_word(cs[k - 1]))
+                && cs[k + 3].is_ascii_digit()
+                && cs[k + 4].is_ascii_digit()
+                && cs[k + 5].is_ascii_digit()
+                && (k + 6 == cs.len() || !is_word(cs[k + 6]));
+            if ok {
+                out.push(slice(&cs, k + 3, k + 6));
+                k += 6;
+            } else {
+                k += 1;
+            }
+        }
+        out
+    }
+
+    /// `- **DC-NNN**` at the start of `line`: `DC-NNN`.
+    pub fn decision_defined(line: &str) -> Option<String> {
+        let cs = chars(line);
+        if cs.len() >= 12 && at(&cs, 0, "- **DC-") && cs[7].is_ascii_digit() && cs[8].is_ascii_digit() && cs[9].is_ascii_digit() && at(&cs, 10, "**") {
+            return Some(slice(&cs, 4, 10));
+        }
+        None
+    }
+
+}
+
+mod rules {
+
+    use std::collections::BTreeSet;
+
+    use crate::text::{at, chars, skip_ws, slice, starts_with_any};
+
+    /// Repo roots a backticked path is checked under. `analytics/` and `grafana/`
+    /// are also k8s namespaces and image names, so only roots that never collide.
+    pub fn path_roots() -> Vec<&'static str> {
+        vec!["crates/", "docs/", "deploy/", "scripts/", "web/", "migrations/", ".tool/", ".agents/", "bin/", "flows/"]
+    }
+
+    /// The tool's subcommands.
+    pub fn tool_subcommands() -> Vec<&'static str> {
+        vec![
+            "status", "plan", "run", "wait", "show", "log", "why", "cancel", "integrate", "tasks", "task", "agree", "version", "targets",
+            "artifacts", "diff", "apply", "release", "check", "test", "fmt", "deps", "do", "doctor", "disk", "stats", "agent", "pool", "self",
+            "ports", "queue", "help", "lane", "work", "works",
+        ]
+    }
+
+    /// Tokens of `line` written as `` `token` `` (no whitespace inside).
+    fn backticked(line: &str) -> Vec<String> {
+        let cs = chars(line);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < cs.len() {
+            if cs[i] == '`' {
+                let mut j = i + 1;
+                while j < cs.len() && cs[j] != '`' && !cs[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < cs.len() && cs[j] == '`' && j > i + 1 {
+                    out.push(slice(&cs, i + 1, j));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// The path part of a token: trailing `.,:;)` off, then before `#` and `:`.
+    fn path_of(token: &str) -> String {
+        let mut t = token.to_string();
+        loop {
+            let last = match t.chars().last() {
+                Some(c) => c,
+                None => break,
+            };
+            if last == '.' || last == ',' || last == ':' || last == ';' || last == ')' {
+                t.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(i) = t.find('#') {
+            t.truncate(i);
+        }
+        if let Some(i) = t.find(':') {
+            t.truncate(i);
+        }
+        t
+    }
+
+    fn pattern_like(token: &str) -> bool {
+        for c in token.chars() {
+            if c == '<' || c == '>' || c == '*' || c == '{' || c == '}' || c == '$' || c == '|' || c == '?' || c == '[' || c == ']' {
+                return true;
+            }
+        }
+        token.contains("...") || token.contains("…")
+    }
+
+    /// A path under the checkout exists (file or directory, tracked or not).
+    pub fn exists(root: &str, path: &str) -> bool {
+        // `root` lists the files of the synthetic checkout as `|path|`
+        root.contains(&format!("|{}|", path)) || root.contains(&format!("|{}/", path.trim_end_matches('/')))
+    }
+
+    /// paths: backticked repo paths exist.
+    pub fn check_paths(root: &str, path: &str, body: &str) -> Vec<String> {
+        let roots = path_roots();
+        let local_only = vec!["deploy/secrets/", ".codex/hooks.json", ".codex/config.toml"];
+        let mut found = Vec::new();
+        let mut n = 0;
+        for line in body.lines() {
+            n += 1;
+            for raw in backticked(line) {
+                let token = path_of(&raw);
+                if !starts_with_any(&token, &roots) || pattern_like(&token) {
+                    continue;
+                }
+                if starts_with_any(&token, &local_only) && token != "deploy/secrets/README.md" {
+                    continue;
+                }
+                if !exists(root, &token) {
+                    found.push(format!("{}:{}: path `{}` does not exist", path, n, token));
+                }
+            }
+        }
+        found
+    }
+
+    fn lower_alpha(c: char) -> bool {
+        c >= 'a' && c <= 'z'
+    }
+
+    /// `[a-z][a-z0-9-]+` at `j`.
+    fn make_target_at(cs: &Vec<char>, j: usize) -> bool {
+        j + 1 < cs.len() && lower_alpha(cs[j]) && (lower_alpha(cs[j + 1]) || cs[j + 1].is_ascii_digit() || cs[j + 1] == '-')
+    }
+
+    /// `(?:^|[`\s(])make\s+(?:-C\s+\S+\s+)?[a-z][a-z0-9-]+` somewhere in `cs`.
+    fn make_command(cs: &Vec<char>) -> bool {
+        let mut k = 0;
+        while k < cs.len() {
+            if at(cs, k, "make") && (k == 0 || cs[k - 1] == '`' || cs[k - 1] == '(' || cs[k - 1].is_whitespace()) {
+                let j = skip_ws(cs, k + 4);
+                if j > k + 4 {
+                    if j + 1 < cs.len() && cs[j] == '-' && cs[j + 1] == 'C' {
+                        let a = skip_ws(cs, j + 2);
+                        if a > j + 2 {
+                            let mut b = a;
+                            while b < cs.len() && !cs[b].is_whitespace() {
+                                b += 1;
+                            }
+                            if b > a {
+                                let c = skip_ws(cs, b);
+                                if c > b && make_target_at(cs, c) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    if make_target_at(cs, j) {
+                        return true;
+                    }
+                }
+            }
+            k += 1;
+        }
+        false
+    }
+
+    fn task_char(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_' || c == '-'
+    }
+
+    /// commands: no `make`; `tool do <task>` names a task; `tool <sub>` is a subcommand.
+    pub fn check_commands(path: &str, body: &str, tasks: &BTreeSet<String>) -> Vec<String> {
+        let subs = tool_subcommands();
+        let mut found = Vec::new();
+        let mut n = 0;
+        for line in body.lines() {
+            n += 1;
+            let cs = chars(line);
+            if line.contains("`make") && make_command(&cs) {
+                found.push(format!("{}:{}: `make` command (use the tool)", path, n));
+            }
+            // tool do ([A-Za-z0-9_-]+)
+            let mut k = 0;
+            while k < cs.len() {
+                if at(&cs, k, "tool do ") {
+                    let s = k + 10;
+                    let mut e = s;
+                    while e < cs.len() && task_char(cs[e]) {
+                        e += 1;
+                    }
+                    if e > s {
+                        let task = slice(&cs, s, e);
+                        if !(task.ends_with('-') || task.ends_with('_')) && !tasks.contains(&task.replace('-', "_")) {
+                            found.push(format!("{}:{}: `tool do {}` is not a task", path, n, task));
+                        }
+                        k = e;
+                        continue;
+                    }
+                }
+                k += 1;
+            }
+            // tool ([a-z][a-z-]+)
+            let mut k = 0;
+            while k < cs.len() {
+                if at(&cs, k, "tool ") {
+                    let s = k + 7;
+                    if s + 1 < cs.len() && lower_alpha(cs[s]) && (lower_alpha(cs[s + 1]) || cs[s + 1] == '-') {
+                        let mut e = s + 1;
+                        while e < cs.len() && (lower_alpha(cs[e]) || cs[e] == '-') {
+                            e += 1;
+                        }
+                        let sub = slice(&cs, s, e);
+                        if !subs.contains(&sub.as_str()) {
+                            found.push(format!("{}:{}: `tool {}` is not a tool subcommand", path, n, sub));
+                        }
+                        k = e;
+                        continue;
+                    }
+                }
+                k += 1;
+            }
+        }
+        found
+    }
+
+    /// A run of 1-3 ASCII digits at `i`: its end, if exactly that.
+    fn octet(cs: &Vec<char>, i: usize) -> Option<usize> {
+        let mut e = i;
+        while e < cs.len() && cs[e].is_ascii_digit() {
+            e += 1;
+        }
+        if e > i && e - i <= 3 {
+            Some(e)
+        } else {
+            None
+        }
+    }
+
+    /// IPv4 addresses of `line` not glued to other digits or dots.
+    fn addresses(line: &str) -> Vec<String> {
+        let cs = chars(line);
+        let mut out = Vec::new();
+        let mut p = 0;
+        while p < cs.len() {
+            let free = p == 0 || !(cs[p - 1].is_ascii_digit() || cs[p - 1] == '.');
+            if free && cs[p].is_ascii_digit() {
+                let mut e = p;
+                let mut ok = true;
+                let mut part = 0;
+                while part < 4 {
+                    match octet(&cs, e) {
+                        Some(end) => e = end,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    part += 1;
+                    if part < 4 {
+                        if e < cs.len() && cs[e] == '.' {
+                            e += 1;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok && (e == cs.len() || !(cs[e].is_ascii_digit() || cs[e] == '.')) {
+                    out.push(slice(&cs, p, e));
+                    p = e;
+                    continue;
+                }
+            }
+            p += 1;
+        }
+        out
+    }
+
+    /// ips: addresses only in the topology file (loopback, wildcard, public resolvers aside).
+    pub fn check_ips(path: &str, text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        if path == crate::TOPOLOGY {
+            return found;
+        }
+        let allowed = vec!["127.0.0.1", "0.0.0.0", "255.255.255.255", "1.1.1.1", "8.8.8.8"];
+        let mut n = 0;
+        for line in text.lines() {
+            n += 1;
+            for ip in addresses(line) {
+                let mut high = 0;
+                for part in ip.split('.') {
+                    let v: i64 = part.parse().unwrap_or(0);
+                    if v > high {
+                        high = v;
+                    }
+                }
+                if allowed.contains(&ip.as_str()) || high > 255 {
+                    continue;
+                }
+                found.push(format!("{}:{}: address {} outside {} (link the topology instead)", path, n, ip, crate::TOPOLOGY));
+            }
+        }
+        found
+    }
+
+    fn unit_char(c: char) -> bool {
+        lower_alpha(c) || c.is_ascii_digit() || c == '_' || c == '-'
+    }
+
+    /// The end of a `[a-z0-9_-]+` run at `i` (`i` itself when there is none).
+    fn unit_name(cs: &Vec<char>, i: usize) -> usize {
+        let mut e = i;
+        while e < cs.len() && unit_char(cs[e]) {
+            e += 1;
+        }
+        e
+    }
+
+    /// units: a parenthesised list of three or more unit names names every unit.
+    pub fn check_units(path: &str, body: &str, units: &BTreeSet<String>) -> Vec<String> {
+        let cs = chars(body);
+        let mut found = Vec::new();
+        let mut line = 1;
+        let mut counted = 0;
+        let mut i = 0;
+        while i < cs.len() {
+            if cs[i] != '(' {
+                i += 1;
+                continue;
+            }
+            let first = unit_name(&cs, i + 1);
+            if first == i + 1 {
+                i += 1;
+                continue;
+            }
+            let mut names: BTreeSet<String> = BTreeSet::new();
+            names.insert(slice(&cs, i + 1, first));
+            let mut j = first;
+            let mut more = 0;
+            loop {
+                if j < cs.len() && cs[j] == ',' {
+                    let w = skip_ws(&cs, j + 1);
+                    if w > j + 1 {
+                        let e = unit_name(&cs, w);
+                        if e > w {
+                            names.insert(slice(&cs, w, e));
+                            more += 1;
+                            j = e;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            if more < 2 || j >= cs.len() || cs[j] != ')' {
+                i += 1;
+                continue;
+            }
+            while counted < i {
+                if cs[counted] == '\n' {
+                    line += 1;
+                }
+                counted += 1;
+            }
+            if names.is_subset(units) && names != *units {
+                let mut missing: Vec<String> = Vec::new();
+                for u in units {
+                    if !names.contains(u) {
+                        missing.push(u.clone());
+                    }
+                }
+                found.push(format!("{}:{}: release-unit list misses {} (every unit)", path, line, missing.join(", ")));
+            }
+            i = j + 1;
+        }
+        found
+    }
+
+}
+
+mod registry {
+
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    use crate::text::{at, chars, decision_defined, decision_refs, is_word, skip_ws, slice};
+
+    /// The text with inline code dropped, links reduced to their text, `**` and
+    /// `DC-NNN` removed (before cutting it into sentences).
+    fn plain(text: &str) -> Vec<char> {
+        let cs = chars(text);
+        let mut out: Vec<char> = Vec::new();
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '`' {
+                let mut j = i + 1;
+                while j < cs.len() && cs[j] != '`' {
+                    j += 1;
+                }
+                if j < cs.len() {
+                    i = j + 1;
+                    continue;
+                }
+            } else if c == '[' {
+                let mut j = i + 1;
+                while j < cs.len() && cs[j] != ']' {
+                    j += 1;
+                }
+                if j + 1 < cs.len() && cs[j + 1] == '(' {
+                    let mut k = j + 2;
+                    while k < cs.len() && cs[k] != ')' {
+                        k += 1;
+                    }
+                    if k < cs.len() {
+                        let mut t = i + 1;
+                        while t < j {
+                            out.push(cs[t]);
+                            t += 1;
+                        }
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            } else if c == '*' && i + 1 < cs.len() && cs[i + 1] == '*' {
+                i += 2;
+                continue;
+            } else if c == 'O' && i + 5 < cs.len() && at(&cs, i, "DC-") && cs[i + 3].is_ascii_digit() && cs[i + 4].is_ascii_digit() && cs[i + 5].is_ascii_digit() {
+                i += 6;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+        }
+        out
+    }
+
+    fn sentence_end(c: char) -> bool {
+        c == '.' || c == '!' || c == '?' || c == '…'
+    }
+
+    /// The words of a piece (lowercased `\w` runs), kept when there are 12 or more.
+    fn words_of(cs: &Vec<char>, from: usize, to: usize, out: &mut Vec<Vec<String>>) {
+        let piece = slice(cs, from, to).to_lowercase();
+        let mut words: Vec<String> = Vec::new();
+        let mut word = String::new();
+        for c in piece.chars() {
+            if is_word(c) {
+                word.push(c);
+            } else if !word.is_empty() {
+                words.push(word.clone());
+                word.clear();
+            }
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+        if words.len() >= 12 {
+            out.push(words);
+        }
+    }
+
+    /// Sentences of 12 or more words: the text cut after `.!?…` + whitespace, at
+    /// list items (`\n` + `-`/`*` + whitespace) and at blank lines.
+    pub fn sentences(text: &str) -> Vec<Vec<String>> {
+        let cs = plain(text);
+        let n = cs.len();
+        let mut out: Vec<Vec<String>> = Vec::new();
+        let mut start = 0;
+        let mut p = 0;
+        while p < n {
+            if p > 0 && sentence_end(cs[p - 1]) && cs[p].is_whitespace() {
+                let q = skip_ws(&cs, p);
+                words_of(&cs, start, p, &mut out);
+                start = q;
+                p = q;
+                continue;
+            }
+            if cs[p] == '\n' {
+                let q = skip_ws(&cs, p + 1);
+                if q < n && (cs[q] == '-' || cs[q] == '*') {
+                    let r = skip_ws(&cs, q + 1);
+                    if r > q + 1 {
+                        words_of(&cs, start, p, &mut out);
+                        start = r;
+                        p = r;
+                        continue;
+                    }
+                }
+                if p + 1 < n && cs[p + 1] == '\n' {
+                    words_of(&cs, start, p, &mut out);
+                    start = p + 2;
+                    p = p + 2;
+                    continue;
+                }
+            }
+            p += 1;
+        }
+        words_of(&cs, start, n, &mut out);
+        out
+    }
+
+    /// The 4-word shingles of a sentence.
+    fn shingles(words: &Vec<String>) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut i = 0;
+        while i + 4 <= words.len() {
+            out.insert(format!("{} {} {} {}", words[i], words[i + 1], words[i + 2], words[i + 3]));
+            i += 1;
+        }
+        out
+    }
+
+    /// registry: (path, text) of the maintained, not generated docs.
+    pub fn check_registry(files: &Vec<(String, String)>) -> Vec<String> {
+        let registry_path = crate::REGISTRY;
+        let mut found = Vec::new();
+        let mut registry = String::new();
+        for (p, t) in files {
+            if p == registry_path {
+                registry = t.clone();
+            }
+        }
+        let mut defined: HashMap<String, usize> = HashMap::new();
+        let mut n = 0;
+        for line in registry.lines() {
+            n += 1;
+            if let Some(id) = decision_defined(line) {
+                if defined.contains_key(&id) {
+                    found.push(format!("{}:{}: {} defined twice", registry_path, n, id));
+                }
+                defined.insert(id, n);
+            }
+        }
+        if defined.is_empty() {
+            return vec![format!("{}: no decisions found", registry_path)];
+        }
+        // shingle -> the registry sentences that have it
+        let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut sizes: Vec<usize> = Vec::new();
+        for words in sentences(&registry) {
+            let id = sizes.len();
+            let theirs = shingles(&words);
+            sizes.push(theirs.len());
+            for s in theirs {
+                index.entry(s).or_insert(Vec::new()).push(id);
+            }
+        }
+        for (path, text) in files {
+            if path == registry_path {
+                continue;
+            }
+            let mut n = 0;
+            for line in text.lines() {
+                n += 1;
+                if decision_defined(line).is_some() {
+                    found.push(format!("{}:{}: decision defined outside {}", path, n, registry_path));
+                }
+                for num in decision_refs(line) {
+                    if !defined.contains_key(&format!("DC-{}", num)) {
+                        found.push(format!("{}:{}: DC-{} is not in {}", path, n, num, registry_path));
+                    }
+                }
+            }
+            for words in sentences(text) {
+                let mine = shingles(&words);
+                if mine.is_empty() {
+                    continue;
+                }
+                let mut common: BTreeMap<usize, usize> = BTreeMap::new();
+                for s in &mine {
+                    if let Some(ids) = index.get(s) {
+                        for id in ids {
+                            *common.entry(*id).or_insert(0) += 1;
+                        }
+                    }
+                }
+                let mut restated = false;
+                for (id, shared) in &common {
+                    let least = if mine.len() < sizes[*id] { mine.len() } else { sizes[*id] };
+                    if least > 0 && *shared * 5 >= least * 3 {
+                        restated = true;
+                        break;
+                    }
+                }
+                if restated {
+                    let mut head: Vec<String> = Vec::new();
+                    for w in words.iter().take(12) {
+                        head.push(w.clone());
+                    }
+                    found.push(format!("{}: restates a registry decision: «{}…» (link the ID instead)", path, head.join(" ")));
+                }
+            }
+        }
+        found
+    }
+
+    /// The part of `line` after `Source:` up to `; replaces` or the end.
+    fn source_of(line: &str) -> Option<Vec<char>> {
+        let start = match line.find("Source:") {
+            Some(i) => i,
+            None => return None,
+        };
+        let cs = chars(&line[start + "Source:".len()..]);
+        let from = skip_ws(&cs, 0);
+        let mut end = cs.len();
+        let mut t = from;
+        while t < cs.len() {
+            if cs[t] == ';' && at(&cs, skip_ws(&cs, t + 1), "replaces") {
+                end = t;
+                break;
+            }
+            t += 1;
+        }
+        let mut out: Vec<char> = Vec::new();
+        let mut k = from;
+        while k < end {
+            out.push(cs[k]);
+            k += 1;
+        }
+        Some(out)
+    }
+
+    fn all_hex(text: &str) -> bool {
+        for c in text.chars() {
+            if !(c.is_ascii_digit() || (c >= 'a' && c <= 'f')) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn mark(c: char) -> bool {
+        c == '`' || c == '.' || c == ';' || c == '(' || c == ')'
+    }
+
+    /// `token` without the marks `` `.;() `` at either end.
+    fn strip_marks(token: &str) -> String {
+        let cs = chars(token);
+        let mut from = 0;
+        let mut to = cs.len();
+        while from < to && mark(cs[from]) {
+            from += 1;
+        }
+        while to > from && mark(cs[to - 1]) {
+            to -= 1;
+        }
+        slice(&cs, from, to)
+    }
+
+    /// sources: repo paths of «Source:» exist (`commit:path` in that commit).
+    pub fn check_sources(root: &str, registry: &str) -> Vec<String> {
+        let registry_path = crate::REGISTRY;
+        let mut roots = crate::rules::path_roots();
+        roots.push("AGENTS.md");
+        roots.push("telenok/");
+        let mut found = Vec::new();
+        let mut n = 0;
+        for line in registry.lines() {
+            n += 1;
+            let cs = match source_of(line) {
+                Some(cs) => cs,
+                None => continue,
+            };
+            // tokens between runs of `,` and whitespace
+            let mut tokens: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            for c in cs {
+                if c == ',' || c.is_whitespace() {
+                    if !cur.is_empty() {
+                        tokens.push(cur.clone());
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            if !cur.is_empty() {
+                tokens.push(cur);
+            }
+            for raw in tokens {
+                let mut token = strip_marks(&raw);
+                if let Some(i) = token.find('#') {
+                    token.truncate(i);
+                }
+                if let Some(i) = token.find(':') {
+                    let commit = &token[..i];
+                    let rest = &token[i + 1..];
+                    if commit.len() >= 7 && commit.len() <= 40 && all_hex(commit) && !rest.is_empty() {
+                        let spec = format!("{}:{}", commit, rest);
+                        // a commit of the synthetic history: those starting with `a`
+                        let ok = spec.starts_with('a');
+                        if !ok {
+                            found.push(format!("{}:{}: source `{}` is not in that commit", registry_path, n, token));
+                        }
+                        continue;
+                    }
+                    token.truncate(i);
+                }
+                if crate::text::starts_with_any(&token, &roots) && !crate::rules::exists(root, &token) {
+                    found.push(format!("{}:{}: source `{}` does not exist (cite a deleted file as `commit:path`)", registry_path, n, token));
+                }
+            }
+        }
+        found
+    }
+
+}
+
+mod skills {
+
+    use std::collections::{BTreeSet, HashMap};
+
+    use crate::text::{days, decision_refs, reviewed_in};
+
+    pub const MAX_AGE_DAYS: i64 = 60;
+
+    pub fn is_skill(path: &str) -> bool {
+        path.starts_with("skills/") && path.ends_with("/SKILL.md")
+    }
+
+    /// The lines between a leading `---` line and the next `---` line.
+    fn front_matter(text: &str) -> Option<Vec<&str>> {
+        if !text.starts_with("---\n") {
+            return None;
+        }
+        let body = &text[4..];
+        match body.find("\n---\n") {
+            Some(end) => Some(body[..end].lines().collect()),
+            None => None,
+        }
+    }
+
+    /// reviewed: a skill has the date; no date is older than MAX_AGE_DAYS (`today` in days).
+    pub fn check_reviewed(path: &str, text: &str, today: i64) -> Vec<String> {
+        let mut found = Vec::new();
+        let reviewed = match front_matter(text) {
+            Some(lines) => reviewed_in(&lines),
+            None => None,
+        };
+        match reviewed {
+            None => {
+                if is_skill(path) {
+                    found.push(format!("{}: skill frontmatter has no `reviewed: YYYY-MM-DD`", path));
+                }
+            }
+            Some(date) => {
+                let age = today - days(&date);
+                if age > MAX_AGE_DAYS {
+                    found.push(format!("{}: reviewed {}, {} days ago (> {}); re-check facts and bump", path, date, age, MAX_AGE_DAYS));
+                }
+            }
+        }
+        found
+    }
+
+    /// A skill's `reviewed:` is not older than any decision ID it cites (`files`: every maintained doc).
+    pub fn check_skill_decisions(files: &Vec<(String, String)>) -> Vec<String> {
+        let mut dates: HashMap<String, String> = HashMap::new();
+        for (path, text) in files {
+            if path != crate::REGISTRY {
+                continue;
+            }
+            for line in text.lines() {
+                // `- **DC-NNN** · YYYY-MM-DD`
+                if let Some(id) = crate::text::decision_defined(line) {
+                    if let Some(rest) = line.strip_prefix(&format!("- **{}** · ", id)) {
+                        let mut date = String::new();
+                        for c in rest.chars().take(10) {
+                            date.push(c);
+                        }
+                        if crate::text::is_date(&date) {
+                            dates.insert(id, date);
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (path, text) in files {
+            if !is_skill(path) {
+                continue;
+            }
+            let lines: Vec<&str> = text.lines().collect();
+            let reviewed = match reviewed_in(&lines) {
+                Some(d) => d,
+                None => continue,
+            };
+            let mut newer: BTreeSet<String> = BTreeSet::new();
+            for line in &lines {
+                for num in decision_refs(line) {
+                    let id = format!("DC-{}", num);
+                    if let Some(date) = dates.get(&id) {
+                        if *date > reviewed {
+                            newer.insert(num);
+                        }
+                    }
+                }
+            }
+            if !newer.is_empty() {
+                let mut cited: Vec<String> = Vec::new();
+                for num in &newer {
+                    let id = format!("DC-{}", num);
+                    let date = dates.get(&id).cloned().unwrap_or_default();
+                    cited.push(format!("{} ({})", id, date));
+                }
+                found.push(format!("{}: reviewed {} predates {}; re-check the skill against it and bump", path, reviewed, cited.join(", ")));
+            }
+        }
+        found
+    }
+
+}

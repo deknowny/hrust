@@ -91,7 +91,7 @@ jobs:
         run: CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release
       - name: profile (callgrind, self cost)
         run: |
-          for b in fib loop structs closures sort hashmap text_scan; do
+          for b in fib loop structs closures sort hashmap text_scan doc_lint; do
             echo "## $b" >> profile.md
             valgrind --tool=callgrind --callgrind-out-file=cg-$b.out target/release/hrust run benches/$b.hrs > /dev/null 2>&1 || true
             echo '```' >> profile.md
@@ -109,6 +109,14 @@ jobs:
           echo "## text_scan: opcodes" >> profile.md
           echo '```' >> profile.md
           callgrind_annotate --auto=yes --show-percs=yes cg-text_scan.out src/vm.rs 2>/dev/null | grep -E '^ *[0-9,]{8,} .*Op::' | sort -t'(' -k2 -rn | head -40 >> profile.md || true
+          echo '```' >> profile.md
+          echo "## doc_lint: hottest source lines" >> profile.md
+          echo '```' >> profile.md
+          callgrind_annotate --auto=yes --show-percs=yes cg-doc_lint.out src/vm.rs src/natives.rs src/iter.rs src/value.rs src/format.rs 2>/dev/null | grep -E '^ *[0-9,]{9,} ' | sort -t'(' -k2 -rn | head -80 >> profile.md || true
+          echo '```' >> profile.md
+          echo "## doc_lint: wall time" >> profile.md
+          echo '```' >> profile.md
+          ( time target/release/hrust run benches/doc_lint.hrs ) >> profile.md 2>&1 || true
           echo '```' >> profile.md
           echo "## text_scan: wall time" >> profile.md
           echo '```' >> profile.md

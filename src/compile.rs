@@ -146,7 +146,9 @@ fn jump_target(op: &Op) -> Option<u32> {
         | Op::JmpICmpNot(_, _, _, _, t)
         | Op::JmpICmpKNot(_, _, _, _, t)
         | Op::JmpFCmp(_, _, _, _, t)
-        | Op::JmpFCmpK(_, _, _, _, t) => Some(*t),
+        | Op::JmpFCmpK(_, _, _, _, t)
+        | Op::JmpCCmp(_, _, _, _, t)
+        | Op::JmpCCmpK(_, _, _, _, t) => Some(*t),
         _ => None,
     }
 }
@@ -160,7 +162,9 @@ fn set_jump_target(op: &mut Op, v: u32) {
         | Op::JmpICmpNot(_, _, _, _, t)
         | Op::JmpICmpKNot(_, _, _, _, t)
         | Op::JmpFCmp(_, _, _, _, t)
-        | Op::JmpFCmpK(_, _, _, _, t) => *t = v,
+        | Op::JmpFCmpK(_, _, _, _, t)
+        | Op::JmpCCmp(_, _, _, _, t)
+        | Op::JmpCCmpK(_, _, _, _, t) => *t = v,
         _ => {}
     }
 }
@@ -830,7 +834,9 @@ impl<'a> Compiler<'a> {
             | Op::JmpICmpNot(_, _, _, _, x)
             | Op::JmpICmpKNot(_, _, _, _, x)
             | Op::JmpFCmp(_, _, _, _, x)
-            | Op::JmpFCmpK(_, _, _, _, x) => *x = t,
+            | Op::JmpFCmpK(_, _, _, _, x)
+            | Op::JmpCCmp(_, _, _, _, x)
+            | Op::JmpCCmpK(_, _, _, _, x) => *x = t,
             _ => {}
         }
     }
@@ -3052,6 +3058,11 @@ impl<'a> Compiler<'a> {
                 fail.push(j);
                 return Ok(());
             }
+            if let (Some(cop), Ty::Char) = (cmp_op(*op), self.ty(l.id)) {
+                let j = self.char_cmp_jump(c, cop, l, rhs, false)?;
+                fail.push(j);
+                return Ok(());
+            }
         }
         let r = self.alloc();
         self.expr(c, r)?;
@@ -3062,6 +3073,23 @@ impl<'a> Compiler<'a> {
 
     /// `l op rhs` on floats as one compare-and-branch that jumps when the
     /// comparison's result equals `when`; the jump target is patched later.
+    /// A compare-and-branch on chars: jumps when `l cop rhs` equals `when`;
+    /// a char literal on the right is an immediate.
+    fn char_cmp_jump(&mut self, c: &Expr, cop: CmpOp, l: &Expr, rhs: &Expr, when: bool) -> CResult<usize> {
+        let saved = self.st.pos;
+        self.st.pos = c.pos;
+        let a = self.expr_tmp(l)?;
+        let j = match &rhs.kind {
+            ExprKind::Lit(Lit::Char(ch)) if !self.ck.t.coerce.contains_key(&rhs.id) => self.emit(Op::JmpCCmpK(cop, when, a, *ch as u32, 0)),
+            _ => {
+                let b = self.expr_tmp(rhs)?;
+                self.emit(Op::JmpCCmp(cop, when, a, b, 0))
+            }
+        };
+        self.st.pos = saved;
+        Ok(j)
+    }
+
     fn float_cmp_jump(&mut self, c: &Expr, cop: CmpOp, l: &Expr, rhs: &Expr, when: bool) -> CResult<usize> {
         let saved = self.st.pos;
         self.st.pos = c.pos;
@@ -3143,6 +3171,11 @@ impl<'a> Compiler<'a> {
             }
             if let (Some(cop), Ty::Float(_)) = (cmp_op(*op), self.ty(l.id)) {
                 let j = self.float_cmp_jump(c, cop, l, rhs, true)?;
+                ok.push(j);
+                return Ok(());
+            }
+            if let (Some(cop), Ty::Char) = (cmp_op(*op), self.ty(l.id)) {
+                let j = self.char_cmp_jump(c, cop, l, rhs, true)?;
                 ok.push(j);
                 return Ok(());
             }
