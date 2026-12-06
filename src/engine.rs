@@ -120,22 +120,17 @@ impl std::fmt::Debug for HostFn {
 
 /// Signatures of the host functions for the checker: (path, parameters, result).
 pub(crate) fn signatures(fns: &[HostFn]) -> Vec<(String, Vec<Ty>, Ty)> {
-    fns.iter()
-        .map(|f| (f.path.clone(), f.params.iter().map(|p| p.ty(true)).collect(), Ty::result(f.ret.ty(false), Ty::string())))
-        .collect()
+    fns.iter().map(|f| (f.path.clone(), f.params.iter().map(|p| p.ty(true)).collect(), Ty::result(f.ret.ty(false), Ty::string()))).collect()
 }
 
 /// Modules of std a program names without `std::` (`env::var`, `mem::swap`).
-const STD_MODULES: &[&str] = &[
-    "alloc", "any", "cell", "char", "cmp", "collections", "convert", "env", "f32", "f64", "fmt", "fs", "hash", "i8", "i16", "i32",
-    "i64", "io", "isize", "iter", "mem", "net", "num", "ops", "option", "path", "prelude", "process", "ptr", "rc", "result", "slice",
-    "str", "string", "sync", "thread", "time", "u8", "u16", "u32", "u64", "usize", "vec",
-];
+const STD_MODULES: &str = "alloc any cell char cmp collections convert env f32 f64 fmt fs hash i8 i16 i32 i64 io isize iter mem net num \
+                           ops option path prelude process ptr rc result slice str string sync thread time u8 u16 u32 u64 usize vec";
 
 /// Names a host module cannot take: std's, the language's and the batteries'.
 fn reserved(module: &str) -> bool {
     matches!(module, "std" | "core" | "crate" | "self" | "super" | "hrust_rt")
-        || STD_MODULES.contains(&module)
+        || STD_MODULES.split_whitespace().any(|m| m == module)
         || crate::batteries::BATTERIES.iter().any(|b| b.0 == module)
 }
 

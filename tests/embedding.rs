@@ -97,10 +97,7 @@ fn main() {
 "#,
     );
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(
-        stdout(&out),
-        "hello, world\nhello, hrust\n42\n42\n2.5\ntrue\n[3, 2, 1]\n[\"a\", \"b\", \"c\"] 3\na+b+c\nOk(())\n"
-    );
+    assert_eq!(stdout(&out), "hello, world\nhello, hrust\n42\n42\n2.5\ntrue\n[3, 2, 1]\n[\"a\", \"b\", \"c\"] 3\na+b+c\nOk(())\n");
 }
 
 #[test]
@@ -317,7 +314,9 @@ fn output_is_captured_with_args_and_exit_code() {
 fn one_engine_runs_many_scripts_many_times() {
     let (a, b, c, fa, fb) = big(|| {
         let e = engine();
-        let s1 = e.compile("fn main() { let mut t = 0i64; for i in 0..1000 { t = host::add(t, i).unwrap(); } println!(\"{}\", t); }", "a.hrs").unwrap();
+        let s1 = e
+            .compile("fn main() { let mut t = 0i64; for i in 0..1000 { t = host::add(t, i).unwrap(); } println!(\"{}\", t); }", "a.hrs")
+            .unwrap();
         let s2 = e.compile("fn main() { println!(\"{}\", host::greet(\"again\").unwrap()); }", "b.hrs").unwrap();
         let r1 = e.run(&s1, &[]);
         let r2 = e.run(&s2, &[]);
