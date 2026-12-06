@@ -142,7 +142,7 @@ fn write_of(o: &Op) -> Option<Write> {
         Format(d, _, _) | IntoIter(d, _, _) | IterNext(d, _, _) | SetField(d, _, _) => Any(d),
         // no register written (Drop only resets to Unit)
         Fuel(_) | Jmp(_) | JmpIf(..) | JmpIfNot(..) | JmpICmpNot(..) | JmpICmpKNot(..) | JmpFCmp(..) | JmpFCmpK(..) | JmpCCmp(..)
-        | JmpCCmpK(..) | Ret(_) | Print(..) | Panic(_) | Drop(_) | StoreRef(..) | PutElem(..) | Unreachable => return None,
+        | JmpCCmpK(..) | JmpLenNot(..) | Ret(_) | Print(..) | Panic(_) | Drop(_) | StoreRef(..) | PutElem(..) | Unreachable => return None,
         JmpEq(..) | JmpNe(..) | JmpLtS(..) | JmpLeS(..) | JmpGtS(..) | JmpGeS(..) | JmpLtU(..) | JmpLeU(..) | JmpGtU(..) | JmpGeU(..) => {
             return None
         }

@@ -148,7 +148,8 @@ fn jump_target(op: &Op) -> Option<u32> {
         | Op::JmpFCmp(_, _, _, _, t)
         | Op::JmpFCmpK(_, _, _, _, t)
         | Op::JmpCCmp(_, _, _, _, t)
-        | Op::JmpCCmpK(_, _, _, _, t) => Some(*t),
+        | Op::JmpCCmpK(_, _, _, _, t)
+        | Op::JmpLenNot(_, _, _, t) => Some(*t),
         _ => None,
     }
 }
@@ -164,7 +165,8 @@ fn set_jump_target(op: &mut Op, v: u32) {
         | Op::JmpFCmp(_, _, _, _, t)
         | Op::JmpFCmpK(_, _, _, _, t)
         | Op::JmpCCmp(_, _, _, _, t)
-        | Op::JmpCCmpK(_, _, _, _, t) => *t = v,
+        | Op::JmpCCmpK(_, _, _, _, t)
+        | Op::JmpLenNot(_, _, _, t) => *t = v,
         _ => {}
     }
 }
@@ -836,7 +838,8 @@ impl<'a> Compiler<'a> {
             | Op::JmpFCmp(_, _, _, _, x)
             | Op::JmpFCmpK(_, _, _, _, x)
             | Op::JmpCCmp(_, _, _, _, x)
-            | Op::JmpCCmpK(_, _, _, _, x) => *x = t,
+            | Op::JmpCCmpK(_, _, _, _, x)
+            | Op::JmpLenNot(_, _, _, x) => *x = t,
             _ => {}
         }
     }
@@ -3037,6 +3040,22 @@ impl<'a> Compiler<'a> {
                 let l2 = self.label();
                 self.patch_all(&ok, l2);
                 return Ok(());
+            }
+            if let (Some(cop), Ty::Int(IntTy::Usize)) = (cmp_op(*op), self.ty(l.id)) {
+                // `i < v.len()`: one instruction reads the length and branches
+                if let ExprKind::MethodCall { recv, name, args: margs, .. } = &rhs.kind {
+                    let len_of = matches!(self.ck.t.res.get(&rhs.id), Some(Res::Method { target: MethodTarget::Native(k, _), .. }) if k.as_str() == "slice.len" || k.as_str() == "str.len");
+                    if name.as_str() == "len" && margs.is_empty() && len_of {
+                        let saved = self.st.pos;
+                        self.st.pos = c.pos;
+                        let a = self.expr_tmp(l)?;
+                        let v = self.expr_tmp(recv)?;
+                        let j = self.emit(Op::JmpLenNot(cop, a, v, 0));
+                        self.st.pos = saved;
+                        fail.push(j);
+                        return Ok(());
+                    }
+                }
             }
             if let (Some(cop), Ty::Int(it)) = (cmp_op(*op), self.ty(l.id)) {
                 let saved = self.st.pos;
