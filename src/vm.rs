@@ -916,6 +916,13 @@ impl<'p> Vm<'p> {
     }
     #[cold]
     #[inline(never)]
+    fn len_slow(&self, abs: usize) -> VResult<usize> {
+        match self.deref(&self.stack[abs])? {
+            Value::Vec(h) => Ok(h.v.len()),
+            Value::Str(x) => Ok(x.s.len()),
+            v => Err(type_err("vec", &v)),
+        }
+    }
     fn char_at_slow(&self, abs: usize) -> VResult<char> {
         match self.deref(&self.stack[abs])? {
             Value::Char(c) => Ok(c),
@@ -1671,6 +1678,20 @@ impl<'p> Vm<'p> {
                             None => o == CmpOp::Ne,
                         };
                         jmp_if!(res == when, t);
+                    }
+                    Op::JmpLenNot(o, a, v, t) => {
+                        let len = match &st[r!(v)] {
+                            Value::Vec(h) => h.v.len(),
+                            Value::Str(x) => x.s.len(),
+                            Value::Ref(p) if p.cell.is_none() && p.path.is_empty() && p.fiber == self.current => match st.get(p.root) {
+                                Some(Value::Vec(h)) => h.v.len(),
+                                Some(Value::Str(x)) => x.s.len(),
+                                _ => with_self!(self.len_slow(r!(v))),
+                            },
+                            _ => with_self!(self.len_slow(r!(v))),
+                        };
+                        let x = int!(r!(a)) as u64;
+                        jmp_if!(!cmp_holds(o, x.cmp(&(len as u64))), t);
                     }
                     Op::JmpCCmp(o, when, a, b, t) => {
                         let x = match st[r!(a)] {
