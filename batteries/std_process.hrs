@@ -1,6 +1,6 @@
 // std::process battery: `Command`, `Output`, `ExitStatus`, `Stdio`, written in
-// the hrust subset over one leaf primitive (`hrust_rt::process_run`, which
-// checks `--allow-run` on every call). `std::process::X` paths in a program
+// the hrust subset over `hrust_rt` leaf primitives (which check
+// `--allow-run` before starting a program). `std::process::X` paths in a program
 // are served by this module (`process::exit` stays native); a program that
 // names them needs `--allow-run` (H013). Running a program waits for it:
 // `output()` collects stdout/stderr, `status()` passes them through.
@@ -58,6 +58,11 @@ pub struct Command {
     stdin: Stdio,
     stdout: Stdio,
     stderr: Stdio,
+    private_group: bool,
+    input_child: u64,
+    input_path: String,
+    output_path: String,
+    error_path: String,
 }
 
 impl Command {
@@ -72,6 +77,11 @@ impl Command {
             stdin: Stdio { mode: 0 },
             stdout: Stdio { mode: 0 },
             stderr: Stdio { mode: 0 },
+            private_group: false,
+            input_child: 0,
+            input_path: String::new(),
+            output_path: String::new(),
+            error_path: String::new(),
         }
     }
 
@@ -116,17 +126,74 @@ impl Command {
 
     pub fn stdin(&mut self, cfg: Stdio) -> &mut Command {
         self.stdin = cfg;
+        self.input_child = 0;
+        self.input_path = String::new();
         self
     }
 
     pub fn stdout(&mut self, cfg: Stdio) -> &mut Command {
         self.stdout = cfg;
+        self.output_path = String::new();
         self
     }
 
     pub fn stderr(&mut self, cfg: Stdio) -> &mut Command {
         self.stderr = cfg;
+        self.error_path = String::new();
         self
+    }
+
+    /// Place this child in its own Unix process group.
+    pub fn new_process_group(&mut self, enabled: bool) -> &mut Command {
+        self.private_group = enabled;
+        self
+    }
+
+    /// Move an upstream child's stdout pipe into this command's stdin on spawn.
+    pub fn stdin_from_stdout(&mut self, upstream: &Child) {
+        self.input_child = upstream.handle;
+        self.input_path = String::new();
+    }
+
+    /// Read directly from a file, with the same filesystem grant as std::fs.
+    pub fn stdin_file<P: AsArg>(&mut self, path: P) -> &mut Command {
+        self.input_child = 0;
+        self.input_path = path.as_arg();
+        self
+    }
+
+    /// Create or truncate a file and direct stdout to it.
+    pub fn stdout_file<P: AsArg>(&mut self, path: P) -> &mut Command {
+        self.output_path = path.as_arg();
+        self
+    }
+
+    /// Create or truncate a file and direct stderr to it.
+    pub fn stderr_file<P: AsArg>(&mut self, path: P) -> &mut Command {
+        self.error_path = path.as_arg();
+        self
+    }
+
+    fn extended(&self) -> bool {
+        self.private_group || self.input_child != 0 || !self.input_path.is_empty() ||
+            !self.output_path.is_empty() || !self.error_path.is_empty()
+    }
+
+    fn start(&mut self, default_in: u8, default_out: u8) -> Result<Child, std::io::Error> {
+        let pick = |s: Stdio, d: u8| if s.mode == 0 { d } else { s.mode };
+        let modes = (pick(self.stdin, default_in), pick(self.stdout, default_out), pick(self.stderr, default_out));
+        let handle = hrust_rt::process_spawn(
+            self.program.clone(), self.args.clone(), self.envs.clone(), self.removed.clone(),
+            self.clear, self.dir.clone(), modes, self.private_group, self.input_child,
+            (self.input_path.clone(), self.output_path.clone(), self.error_path.clone()),
+        )?;
+        Ok(Child { handle })
+    }
+
+    /// Start a subprocess and return immediately. Its standard streams are
+    /// inherited by default; pipe them explicitly to use the streaming methods.
+    pub fn spawn(&mut self) -> Result<Child, std::io::Error> {
+        self.start(1, 1)
     }
 
     fn run(&mut self, default_in: u8, default_out: u8) -> Result<Output, std::io::Error> {
@@ -147,12 +214,26 @@ impl Command {
 
     /// Run and collect stdout and stderr (stdin is empty unless set).
     pub fn output(&mut self) -> Result<Output, std::io::Error> {
-        self.run(3, 2)
+        if self.extended() {
+            let mut child = self.start(3, 2)?;
+            let result = child.wait_with_output();
+            let _ = child.close();
+            result
+        } else {
+            self.run(3, 2)
+        }
     }
 
     /// Run with stdin, stdout and stderr passed through; the exit status.
     pub fn status(&mut self) -> Result<ExitStatus, std::io::Error> {
-        Ok(self.run(1, 1)?.status)
+        if self.extended() {
+            let mut child = self.start(1, 1)?;
+            let result = child.wait();
+            let _ = child.close();
+            result
+        } else {
+            Ok(self.run(1, 1)?.status)
+        }
     }
 }
 
@@ -163,6 +244,104 @@ impl fmt::Debug for Command {
             write!(f, " {:?}", a)?;
         }
         Ok(())
+    }
+}
+
+/// A VM-owned subprocess. Close it once finished to release its pipes and
+/// disable access through this handle. Closing a running child kills and reaps it.
+pub struct Child {
+    handle: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Signal {
+    Hangup,
+    Interrupt,
+    Terminate,
+    Kill,
+}
+
+impl Signal {
+    fn number(&self) -> u8 {
+        match self {
+            Signal::Hangup => 0,
+            Signal::Interrupt => 1,
+            Signal::Terminate => 2,
+            Signal::Kill => 3,
+        }
+    }
+}
+
+fn exit_status(pair: (i32, i32)) -> ExitStatus {
+    ExitStatus { raw: pair.0, code: pair.1 }
+}
+
+impl Child {
+    pub fn id(&self) -> Result<u32, std::io::Error> {
+        hrust_rt::process_id(self.handle)
+    }
+
+    /// Read at most 1 MiB from stdout. An empty chunk with a nonzero request means EOF.
+    pub fn read_stdout(&mut self, limit: usize) -> Result<Vec<u8>, std::io::Error> {
+        hrust_rt::process_read(self.handle, false, limit)
+    }
+
+    /// Read one chunk from a piped stderr.
+    pub fn read_stderr(&mut self, limit: usize) -> Result<Vec<u8>, std::io::Error> {
+        hrust_rt::process_read(self.handle, true, limit)
+    }
+
+    /// Write to a piped stdin and return the number of bytes accepted.
+    pub fn write_stdin(&mut self, bytes: Vec<u8>) -> Result<usize, std::io::Error> {
+        hrust_rt::process_write(self.handle, bytes)
+    }
+
+    pub fn close_stdin(&mut self) -> Result<(), std::io::Error> {
+        hrust_rt::process_close_input(self.handle)
+    }
+
+    /// On Linux and macOS, observe a private group’s leader without reaping it.
+    /// Use this before signalling descendants after the leader has exited.
+    pub fn peek_exit(&mut self) -> Result<bool, std::io::Error> {
+        hrust_rt::process_peek_exit(self.handle)
+    }
+
+    /// Check the child without blocking or closing stdin.
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, std::io::Error> {
+        Ok(hrust_rt::process_wait(self.handle, 0, 0)?.map(exit_status))
+    }
+
+    /// Wait after closing stdin. Drain piped output first or use wait_with_output.
+    pub fn wait(&mut self) -> Result<ExitStatus, std::io::Error> {
+        Ok(exit_status(hrust_rt::process_wait(self.handle, 1, 0)?.unwrap()))
+    }
+
+    /// Close stdin and wait up to the supplied number of real milliseconds.
+    pub fn wait_timeout(&mut self, millis: u64) -> Result<Option<ExitStatus>, std::io::Error> {
+        Ok(hrust_rt::process_wait(self.handle, 2, millis)?.map(exit_status))
+    }
+
+    /// Drain all remaining piped output and wait for the child.
+    pub fn wait_with_output(&mut self) -> Result<Output, std::io::Error> {
+        let (raw, code, stdout, stderr) = hrust_rt::process_capture(self.handle)?;
+        Ok(Output { status: ExitStatus { raw, code }, stdout, stderr })
+    }
+
+    pub fn signal(&mut self, signal: Signal) -> Result<(), std::io::Error> {
+        hrust_rt::process_signal(self.handle, signal.number(), false)
+    }
+
+    /// Send a signal to this child's private Unix group before waiting for it.
+    pub fn signal_group(&mut self, signal: Signal) -> Result<(), std::io::Error> {
+        hrust_rt::process_signal(self.handle, signal.number(), true)
+    }
+
+    pub fn kill(&mut self) -> Result<(), std::io::Error> {
+        self.signal(Signal::Kill)
+    }
+
+    pub fn close(self) -> Result<(), std::io::Error> {
+        hrust_rt::process_close(self.handle)
     }
 }
 
@@ -177,6 +356,11 @@ impl ExitStatus {
     pub fn success(&self) -> bool {
         self.code == 0
     }
+    /// The Unix signal number for a process terminated by a signal.
+    pub fn signal(&self) -> Option<i32> {
+        if self.code == i32::MIN { Some(self.raw & 0x7f) } else { None }
+    }
+
     pub fn code(&self) -> Option<i32> {
         if self.code == i32::MIN {
             None

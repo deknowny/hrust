@@ -1,0 +1,36 @@
+// Additional filesystem operations implemented with host-native handles.
+
+/// A persistent advisory lock file. Competing users must lock the same inode.
+pub struct FileLock {
+    handle: u64,
+}
+
+impl FileLock {
+    pub fn open(path: &str) -> Result<FileLock, std::io::Error> {
+        Ok(FileLock { handle: hrust_rt::lock_open(path.to_string())? })
+    }
+
+    /// Try to acquire an exclusive lock. False means another holder has it.
+    pub fn try_lock(&mut self) -> Result<bool, std::io::Error> {
+        hrust_rt::lock_try(self.handle, true)
+    }
+
+    /// Try to acquire a shared lock; several readers can hold it.
+    pub fn try_lock_shared(&mut self) -> Result<bool, std::io::Error> {
+        hrust_rt::lock_try(self.handle, false)
+    }
+
+    pub fn unlock(&mut self) -> Result<(), std::io::Error> {
+        hrust_rt::lock_unlock(self.handle)
+    }
+
+    /// Close this lock handle and release any lock still held on it.
+    pub fn close(self) -> Result<(), std::io::Error> {
+        hrust_rt::lock_close(self.handle)
+    }
+}
+
+/// Write then atomically replace a file using a staging file in its directory.
+pub fn write_atomic(path: &str, data: &[u8]) -> Result<(), std::io::Error> {
+    hrust_rt::write_atomic(path.to_string(), data.to_vec())
+}

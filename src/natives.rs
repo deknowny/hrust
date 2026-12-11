@@ -251,6 +251,32 @@ macro_rules! fs_arg {
     };
 }
 
+fn native_string(value: &Value) -> VResult<String> {
+    Ok(sv(value)?.s.clone())
+}
+
+fn native_strings(value: &Value) -> VResult<Vec<String>> {
+    vv(value)?.v.iter().map(native_string).collect()
+}
+
+fn native_bytes(value: &Value) -> VResult<Vec<u8>> {
+    vv(value)?.v.iter().map(|value| int(value).map(|byte| byte as u8)).collect()
+}
+
+fn native_byte_values(bytes: Vec<u8>) -> Value {
+    Value::vec(bytes.into_iter().map(|byte| Value::Int(byte as i64)).collect())
+}
+
+fn denied_io(message: String) -> Value {
+    Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, message)))
+}
+
+fn child_op(vm: &Vm, args: Args, operation: impl FnOnce(&mut crate::process_ops::Process) -> std::io::Result<Value>) -> VResult<Value> {
+    let token = int(&vm.arg(args, 0)?)? as u64;
+    let result = vm.processes.get(token).and_then(|process| operation(&mut process.lock().unwrap_or_else(|e| e.into_inner())));
+    Ok(io_res(result))
+}
+
 /// Connect to the first address of `host:port` that answers (timeout in ms, 0 = none).
 fn tcp_connect(host: &str, port: u16, ms: u64) -> std::io::Result<std::net::TcpStream> {
     use std::net::ToSocketAddrs;
@@ -1141,6 +1167,118 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let raw = out.status.code().unwrap_or(1) << 8;
             let code = out.status.code().unwrap_or(i32::MIN);
             Ok(Value::ok(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64), bytes(so), bytes(se)])))
+        }),
+        "rt.process_spawn" => n(|vm, a, _| {
+            let program = native_string(&vm.arg(a, 0)?)?;
+            if let Err(message) = vm.perms.check_run(&program) {
+                return Ok(denied_io(message));
+            }
+            let mut envs = Vec::new();
+            for pair in vv(&vm.arg(a, 2)?)?.v.iter() {
+                let fields = pair.fields().ok_or_else(|| type_err("pair", pair))?;
+                envs.push((native_string(&fields[0])?, native_string(&fields[1])?));
+            }
+            let modes = vm.arg(a, 6)?;
+            let m = modes.fields().ok_or_else(|| type_err("tuple", &modes))?;
+            let paths = vm.arg(a, 9)?;
+            let paths = paths.fields().ok_or_else(|| type_err("tuple", &paths))?;
+            let mut files = [None, None, None];
+            for (file, value) in files.iter_mut().zip(paths) {
+                let path = native_string(value)?;
+                if !path.is_empty() {
+                    match vm.perms.check_path(&path) {
+                        Ok(checked) => *file = Some(checked),
+                        Err(message) => return Ok(denied_io(message)),
+                    }
+                }
+            }
+            let launch = crate::process_ops::Launch {
+                program,
+                args: native_strings(&vm.arg(a, 1)?)?,
+                envs,
+                removed: native_strings(&vm.arg(a, 3)?)?,
+                clear: boo(&vm.arg(a, 4)?)?,
+                dir: native_string(&vm.arg(a, 5)?)?,
+                modes: (int(&m[0])? as u8, int(&m[1])? as u8, int(&m[2])? as u8),
+                group: boo(&vm.arg(a, 7)?)?,
+                input: int(&vm.arg(a, 8)?)? as u64,
+                files,
+            };
+            vm.charge(10_000)?;
+            vm.flush();
+            Ok(io_res(vm.processes.spawn(launch).map(|id| Value::Int(id as i64))))
+        }),
+        "rt.process_id" => n(|vm, a, _| child_op(vm, a, |child| child.id().map(|id| Value::Int(id as i64)))),
+        "rt.process_read" => n(|vm, a, _| {
+            let stderr = boo(&vm.arg(a, 1)?)?;
+            let size = usz(&vm.arg(a, 2)?)?;
+            child_op(vm, a, |child| child.read(stderr, size).map(native_byte_values))
+        }),
+        "rt.process_write" => n(|vm, a, _| {
+            let bytes = native_bytes(&vm.arg(a, 1)?)?;
+            child_op(vm, a, |child| child.write(&bytes).map(|size| Value::Int(size as i64)))
+        }),
+        "rt.process_peek_exit" => n(|vm, a, _| child_op(vm, a, |child| child.peek_exit().map(Value::Bool))),
+        "rt.process_close_input" => n(|vm, a, _| child_op(vm, a, |child| child.close_input().map(|()| Value::Unit))),
+        "rt.process_close" => n(|vm, a, _| {
+            let id = int(&vm.arg(a, 0)?)? as u64;
+            Ok(io_res(vm.processes.close(id).map(|()| Value::Unit)))
+        }),
+        "rt.process_wait" => n(|vm, a, _| {
+            let mode = int(&vm.arg(a, 1)?)?;
+            let time = std::time::Duration::from_millis(int(&vm.arg(a, 2)?)? as u64);
+            child_op(vm, a, |child| {
+                let status = match mode {
+                    0 => child.try_wait(),
+                    1 => child.wait_timeout(None),
+                    _ => child.wait_timeout(Some(time)),
+                };
+                status.map(|value| {
+                    value
+                        .map(|(raw, code)| Value::some(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64)])))
+                        .unwrap_or_else(Value::none)
+                })
+            })
+        }),
+        "rt.process_capture" => n(|vm, a, _| {
+            child_op(vm, a, |child| {
+                child.collect().map(|(raw, code, stdout, stderr)| {
+                    Value::tuple(vec![
+                        Value::Int(raw as i64),
+                        Value::Int(code as i64),
+                        native_byte_values(stdout),
+                        native_byte_values(stderr),
+                    ])
+                })
+            })
+        }),
+        "rt.process_signal" => n(|vm, a, _| {
+            let signal = int(&vm.arg(a, 1)?)? as u8;
+            let group = boo(&vm.arg(a, 2)?)?;
+            child_op(vm, a, |child| child.signal(signal, group).map(|()| Value::Unit))
+        }),
+        "rt.lock_open" => n(|vm, a, _| {
+            let path = fs_arg!(vm, a, 0);
+            Ok(io_res(vm.locks.open(&path).map(|handle| Value::Int(handle as i64))))
+        }),
+        "rt.lock_try" => n(|vm, a, _| {
+            let token = int(&vm.arg(a, 0)?)? as u64;
+            let exclusive = boo(&vm.arg(a, 1)?)?;
+            let result = vm.locks.get(token).and_then(|file| crate::fs_ops::try_lock(file, exclusive));
+            Ok(io_res(result.map(Value::Bool)))
+        }),
+        "rt.lock_unlock" => n(|vm, a, _| {
+            let token = int(&vm.arg(a, 0)?)? as u64;
+            Ok(io_res(vm.locks.get(token).and_then(crate::fs_ops::unlock).map(|()| Value::Unit)))
+        }),
+        "rt.lock_close" => n(|vm, a, _| {
+            let token = int(&vm.arg(a, 0)?)? as u64;
+            Ok(io_res(vm.locks.close(token).map(|()| Value::Unit)))
+        }),
+        "rt.write_atomic" => n(|vm, a, _| {
+            let path = fs_arg!(vm, a, 0);
+            let bytes = native_bytes(&vm.arg(a, 1)?)?;
+            Ok(io_res(crate::fs_ops::write_atomic(&path, &bytes).map(|()| Value::Unit)))
         }),
         "rt.tcp_connect" => n(|vm, a, _| {
             let host = sv(&vm.arg(a, 0)?)?.s.clone();

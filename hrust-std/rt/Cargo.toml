@@ -13,9 +13,14 @@ name = "hrust_rt"
 path = "../../batteries/hrust_rt.rs"
 
 [features]
+default = ["unix-process"]
+unix-process = ["dep:rustix"]
 # https:// (batteries/hrust_tls.rs): rustls with ring and Mozilla's roots
 tls = ["dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", optional = true, features = ["process"] }

@@ -121,6 +121,8 @@ pub struct Vm<'p> {
     pub(crate) ord_cache: std::collections::HashMap<(u32, u8), crate::ord::Ord_>,
     /// open connections of `hrust_rt::tcp_*` / `tls_connect` (not part of snapshots)
     pub(crate) sockets: std::collections::HashMap<u64, Sock>,
+    pub(crate) processes: crate::process_ops::Processes,
+    pub(crate) locks: crate::fs_ops::Locks,
     /// capabilities the embedding host supplies (TLS)
     pub(crate) host: Host,
     pub(crate) next_socket: u64,
@@ -511,6 +513,8 @@ impl<'p> Vm<'p> {
             snap_polls: 0,
             ord_cache: std::collections::HashMap::new(),
             sockets: std::collections::HashMap::new(),
+            processes: crate::process_ops::Processes::default(),
+            locks: crate::fs_ops::Locks::default(),
             host: limits.host.clone(),
             next_socket: 1,
             local_refs: Vec::new(),

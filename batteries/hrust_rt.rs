@@ -120,6 +120,108 @@ pub fn process_run(
     Ok((raw, out.status.code().unwrap_or(i32::MIN), out.stdout, out.stderr))
 }
 
+#[path = "hrust_process_ops.rs"]
+mod process_ops;
+
+fn processes() -> &'static Mutex<process_ops::Processes> {
+    static TABLE: OnceLock<Mutex<process_ops::Processes>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(process_ops::Processes::default()))
+}
+
+pub fn close_processes() {
+    *processes().lock().unwrap_or_else(|e| e.into_inner()) = process_ops::Processes::default();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn process_spawn(
+    program: String, args: Vec<String>, envs: Vec<(String, String)>, removed: Vec<String>,
+    clear: bool, dir: String, modes: (u8, u8, u8), group: bool, input: u64,
+    paths: (String, String, String),
+) -> std::io::Result<u64> {
+    grant().check_run(&program).map_err(denied)?;
+    let checked = |path: String| if path.is_empty() { Ok(None) } else { check_path(&path).map(Some) };
+    let files = [checked(paths.0)?, checked(paths.1)?, checked(paths.2)?];
+    let launch = process_ops::Launch { program, args, envs, removed, clear, dir, modes, group, input, files };
+    processes().lock().unwrap_or_else(|e| e.into_inner()).spawn(launch)
+}
+
+fn child_op<T>(token: u64, operation: impl FnOnce(&mut process_ops::Process) -> std::io::Result<T>) -> std::io::Result<T> {
+    let child = processes().lock().unwrap_or_else(|e| e.into_inner()).get(token)?;
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+    operation(&mut child)
+}
+
+pub fn process_id(token: u64) -> std::io::Result<u32> {
+    child_op(token, process_ops::Process::id)
+}
+
+pub fn process_read(token: u64, stderr: bool, max: usize) -> std::io::Result<Vec<u8>> {
+    child_op(token, |child| child.read(stderr, max))
+}
+
+pub fn process_write(token: u64, data: Vec<u8>) -> std::io::Result<usize> {
+    child_op(token, |child| child.write(&data))
+}
+
+pub fn process_peek_exit(token: u64) -> std::io::Result<bool> {
+    child_op(token, process_ops::Process::peek_exit)
+}
+
+pub fn process_close_input(token: u64) -> std::io::Result<()> {
+    child_op(token, process_ops::Process::close_input)
+}
+
+pub fn process_close(token: u64) -> std::io::Result<()> {
+    processes().lock().unwrap_or_else(|e| e.into_inner()).close(token)
+}
+
+pub fn process_wait(token: u64, mode: u8, millis: u64) -> std::io::Result<Option<process_ops::Status>> {
+    child_op(token, |child| match mode {
+        0 => child.try_wait(),
+        1 => child.wait_timeout(None),
+        _ => child.wait_timeout(Some(Duration::from_millis(millis))),
+    })
+}
+
+pub fn process_capture(token: u64) -> std::io::Result<process_ops::Captured> {
+    child_op(token, process_ops::Process::collect)
+}
+
+pub fn process_signal(token: u64, signal: u8, group: bool) -> std::io::Result<()> {
+    child_op(token, |child| child.signal(signal, group))
+}
+
+#[path = "hrust_fs_ops.rs"]
+mod fs_ops;
+
+fn locks() -> &'static Mutex<fs_ops::Locks> {
+    static TABLE: OnceLock<Mutex<fs_ops::Locks>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(fs_ops::Locks::default()))
+}
+
+pub fn lock_open(path: String) -> std::io::Result<u64> {
+    let path = check_path(&path)?;
+    locks().lock().unwrap_or_else(|e| e.into_inner()).open(&path)
+}
+
+pub fn lock_try(token: u64, exclusive: bool) -> std::io::Result<bool> {
+    let table = locks().lock().unwrap_or_else(|e| e.into_inner());
+    fs_ops::try_lock(table.get(token)?, exclusive)
+}
+
+pub fn lock_unlock(token: u64) -> std::io::Result<()> {
+    let table = locks().lock().unwrap_or_else(|e| e.into_inner());
+    fs_ops::unlock(table.get(token)?)
+}
+
+pub fn lock_close(token: u64) -> std::io::Result<()> {
+    locks().lock().unwrap_or_else(|e| e.into_inner()).close(token)
+}
+
+pub fn write_atomic(path: String, data: Vec<u8>) -> std::io::Result<()> {
+    fs_ops::write_atomic(&check_path(&path)?, &data)
+}
+
 // ------------------------------------------------------------------ TCP and TLS
 
 use std::collections::HashMap;

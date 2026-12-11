@@ -68,6 +68,9 @@ done sum=9818759198929703296
 
 Exit codes: the program's own (0, 101 on panic like Rust, `process::exit(n)`), 1 check error, 102 fuel exhausted, 103 memory limit, 104 stopped for a snapshot, 105 wall-time limit (embedding).
 
+For child processes, streaming pipes, advisory locks, and atomic publication, see
+[process and file operations](docs/process-io.md).
+
 To run programs inside an application — host functions, permissions and limits per engine — see [docs/embedding.md](docs/embedding.md).
 
 ## What v0 supports

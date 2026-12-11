@@ -14,17 +14,39 @@ pub const BATTERIES: &[(&str, &str, &str)] = &[
     ("regex", "<batteries>/regex.hrs", include_str!("../batteries/regex.hrs")),
     ("humantime", "<batteries>/humantime.hrs", include_str!("../batteries/humantime.hrs")),
     ("std_process", "<batteries>/std_process.hrs", include_str!("../batteries/std_process.hrs")),
+    ("std_fs", "<batteries>/std_fs.hrs", include_str!("../batteries/std_fs.hrs")),
     ("std_net", "<batteries>/std_net.hrs", include_str!("../batteries/std_net.hrs")),
     ("ureq", "<batteries>/ureq.hrs", include_str!("../batteries/ureq.hrs")),
 ];
 
 /// Batteries whose mention needs a capability (`ureq::get` needs `--allow-net`).
-pub const BATTERY_CAPS: &[(&str, &str)] = &[("ureq", "net")];
+pub const BATTERY_CAPS: &[(&str, &str)] = &[("ureq", "net"), ("std_fs", "fs")];
 
 /// Parts of std implemented as batteries: `std::<module>::Item` paths (all
 /// items but `except`) are rewritten to the battery, which needs `--allow-<cap>`.
 /// (std module, battery, capability, items that stay native)
-pub const STD_OVERLAYS: &[(&str, &str, &str, &[&str])] = &[("process", "std_process", "run", &["exit"]), ("net", "std_net", "net", &[])];
+pub const STD_OVERLAYS: &[(&str, &str, &str, &[&str])] = &[
+    ("process", "std_process", "run", &["exit"]),
+    ("net", "std_net", "net", &[]),
+    (
+        "fs",
+        "std_fs",
+        "fs",
+        &[
+            "read",
+            "read_to_string",
+            "write",
+            "create_dir",
+            "create_dir_all",
+            "remove_file",
+            "remove_dir",
+            "remove_dir_all",
+            "rename",
+            "copy",
+            "exists",
+        ],
+    ),
+];
 
 /// The battery a std path is served by: `std::process::Command` -> `std_process::Command`.
 pub fn std_overlay(path: &[String]) -> Option<Vec<String>> {

@@ -963,6 +963,8 @@ impl<'p> Vm<'p> {
     /// fiber waiting inside a host call)
     pub fn can_snapshot(&self) -> bool {
         self.current == 0
+            && !self.processes.live()
+            && self.locks.is_empty()
             && self.native_depth == 0
             && self.fibers.iter().enumerate().all(|(i, f)| i == 0 || (!f.active && f.native_depth == 0))
     }
