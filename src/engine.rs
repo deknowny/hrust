@@ -244,6 +244,13 @@ impl Engine {
         self
     }
 
+    /// Expose a host-maintained POSIX signal number to the running script.
+    /// The script can poll it while supervising children and clean up before exit.
+    pub fn signal_flag(&mut self, signal: Arc<std::sync::atomic::AtomicUsize>) -> &mut Engine {
+        self.limits.host.signal_flag = Some(signal);
+        self
+    }
+
     /// Fuel: the number of steps a run may take (exit code [`crate::EXIT_FUEL`]).
     pub fn fuel(&mut self, steps: u64) -> &mut Engine {
         self.limits.fuel = steps;

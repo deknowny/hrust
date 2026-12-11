@@ -272,6 +272,11 @@ impl Signal {
     }
 }
 
+/// The last interrupt signal received by a cooperating host, or zero.
+pub fn pending_signal() -> i32 {
+    hrust_rt::process_pending_signal()
+}
+
 fn exit_status(pair: (i32, i32)) -> ExitStatus {
     ExitStatus { raw: pair.0, code: pair.1 }
 }

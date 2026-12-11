@@ -58,6 +58,13 @@ The standalone CLI and compiled std facade enable Unix process support.
 Embedders can enable the core crate's `unix-process` feature when they need
 private groups and Unix signals.
 
+For standalone tasks that need to clean up on shutdown, run the CLI with
+`--handle-signals` and poll `std::process::pending_signal()` at intervals
+while supervising children. On a nonzero result, stop and wait for managed
+groups, release other resources, and return the desired exit code. This is
+cooperative. The flag does not interrupt a blocking read or wait. Embedders
+can supply an analogous signal flag on the engine.
+
 ## File locks and publication
 
 Open `std::fs::FileLock` with `--allow-fs[=PATH]` and use `try_lock` or

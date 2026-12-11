@@ -217,6 +217,7 @@ pub struct Host {
     pub tls: Option<std::sync::Arc<dyn TlsConnector>>,
     pub fns: Vec<crate::engine::HostFn>,
     pub process_context: Option<ProcessContext>,
+    pub signal_flag: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl std::fmt::Debug for Host {

@@ -7212,6 +7212,7 @@ fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
             io(u64t()),
         ),
         "process_peek_exit" => (vec![u64t()], io(Ty::Bool)),
+        "process_pending_signal" => (vec![], Ty::Int(IntTy::I32)),
         "process_id" => (vec![u64t()], io(Ty::Int(IntTy::U32))),
         "process_read" => (vec![u64t(), Ty::Bool, Ty::Int(IntTy::Usize)], io(bytes())),
         "process_write" => (vec![u64t(), bytes()], io(Ty::Int(IntTy::Usize))),

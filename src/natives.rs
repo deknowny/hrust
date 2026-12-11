@@ -1230,6 +1230,10 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             vm.flush();
             Ok(io_res(vm.processes.spawn(launch).map(|id| Value::Int(id as i64))))
         }),
+        "rt.process_pending_signal" => n(|vm, _, _| {
+            let signal = vm.host.signal_flag.as_ref().map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(0);
+            Ok(Value::Int(signal as i64))
+        }),
         "rt.process_id" => n(|vm, a, _| child_op(vm, a, |child| child.id().map(|id| Value::Int(id as i64)))),
         "rt.process_read" => n(|vm, a, _| {
             let stderr = boo(&vm.arg(a, 1)?)?;

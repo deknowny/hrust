@@ -151,6 +151,11 @@ fn child_op<T>(token: u64, operation: impl FnOnce(&mut process_ops::Process) -> 
     operation(&mut child)
 }
 
+pub fn process_pending_signal() -> i32 {
+    // A compiled program has no VM or cooperating host.
+    0
+}
+
 pub fn process_id(token: u64) -> std::io::Result<u32> {
     child_op(token, process_ops::Process::id)
 }

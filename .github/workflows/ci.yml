@@ -86,7 +86,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: install valgrind
-        run: sudo apt-get install -y valgrind >/dev/null
+        run: |
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y valgrind >/dev/null
       - name: build release with symbols
         run: CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release
       - name: profile (callgrind, self cost)
