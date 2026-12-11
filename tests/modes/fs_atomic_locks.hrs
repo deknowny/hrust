@@ -1,11 +1,11 @@
 // hrust-args: --allow-fs=io-test-lock --allow-run=cat,sh
-use std::fs::{FileLock, write_atomic};
+use std::fs;
 use std::process::Command;
 
 fn main() {
-    std::fs::create_dir("io-test-lock").unwrap();
-    let mut first = FileLock::open("io-test-lock/file.lock").unwrap();
-    let mut second = FileLock::open("io-test-lock/file.lock").unwrap();
+    fs::create_dir("io-test-lock").unwrap();
+    let mut first = fs::FileLock::open("io-test-lock/file.lock").unwrap();
+    let mut second = fs::FileLock::open("io-test-lock/file.lock").unwrap();
     assert!(first.try_lock().unwrap());
     assert!(!second.try_lock_shared().unwrap());
     first.unlock().unwrap();
@@ -15,9 +15,9 @@ fn main() {
     second.close().unwrap();
 
     let out = "io-test-lock/published";
-    write_atomic(out, "alpha".as_bytes()).unwrap();
-    assert_eq!(std::fs::read_to_string(out).unwrap(), "alpha");
-    write_atomic(out, "beta".as_bytes()).unwrap();
+    fs::write_atomic(out, "alpha".as_bytes()).unwrap();
+    assert_eq!(fs::read_to_string(out).unwrap(), "alpha");
+    fs::write_atomic(out, "beta".as_bytes()).unwrap();
     let mut from_file = Command::new("cat");
     from_file.stdin_file(out);
     let result = from_file.output().unwrap();
@@ -25,12 +25,12 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&result.stdout), "beta");
     from_file.stdin_file("Cargo.toml");
     assert!(from_file.spawn().is_err());
-    assert!(FileLock::open("Cargo.toml").is_err());
-    assert!(write_atomic("Cargo.toml", "denied".as_bytes()).is_err());
+    assert!(fs::FileLock::open("Cargo.toml").is_err());
+    assert!(fs::write_atomic("Cargo.toml", "denied".as_bytes()).is_err());
     let mut logged = Command::new("sh");
     logged.args(["-c", "printf stdout; printf stderr >&2"]).stdout_file(out).stderr_file(out);
     assert!(logged.status().unwrap().success());
-    assert_eq!(std::fs::read_to_string(out).unwrap(), "stdoutstderr");
-    std::fs::remove_dir_all("io-test-lock").unwrap();
+    assert_eq!(fs::read_to_string(out).unwrap(), "stdoutstderr");
+    fs::remove_dir_all("io-test-lock").unwrap();
     println!("lock, publication and file-backed stdin ok");
 }

@@ -65,6 +65,17 @@ pub fn std_overlay(path: &[String]) -> Option<Vec<String>> {
 /// Std overlays a token stream uses (`std :: process :: X`, X not native),
 /// with the capability they need and the position of the first mention.
 pub fn std_mentions(toks: &[Token], out: &mut Vec<(&'static str, &'static str, crate::diag::Pos)>) {
+    if !out.iter().any(|entry| entry.0 == "std_fs") {
+        if let Some(window) = toks.windows(4).find(|w| {
+            matches!((&w[0].tok, &w[1].tok, &w[2].tok),
+                (Tok::Ident(s), Tok::Punct("::"), Tok::Ident(m)) if s == "std" && m == "fs")
+                && !matches!(w[3].tok, Tok::Punct("::"))
+        }) {
+            // A module import can later refer to FileLock or write_atomic
+            // through the local alias, e.g. `use std::fs; fs::FileLock`.
+            out.push(("std_fs", "fs", window[0].pos));
+        }
+    }
     for w in toks.windows(5) {
         if let (Tok::Ident(s), Tok::Punct("::"), Tok::Ident(m), Tok::Punct("::")) = (&w[0].tok, &w[1].tok, &w[2].tok, &w[3].tok) {
             if s != "std" {
