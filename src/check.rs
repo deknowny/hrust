@@ -7181,7 +7181,7 @@ fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
     let io = |t: Ty| Ty::result(t, Ty::App(Con::IoError, vec![]));
     let u64t = || Ty::Int(IntTy::U64);
     Some(match name {
-        // (program, args, env set, env removed, env clear, dir, stdin, (stdin, stdout, stderr) modes)
+        // process_spawn also receives a same-destination stderr merge flag.
         // -> (raw wait status, exit code or i32::MIN, stdout, stderr)
         "process_run" => (
             vec![
@@ -7208,6 +7208,7 @@ fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
                 Ty::Bool,
                 u64t(),
                 Ty::Tuple(vec![s(), s(), s()]),
+                Ty::Bool,
             ],
             io(u64t()),
         ),

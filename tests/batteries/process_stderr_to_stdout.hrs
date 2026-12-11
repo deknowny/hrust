@@ -1,0 +1,16 @@
+// hrust-args: --allow-run=sh
+use std::process::{Command, Stdio};
+
+fn main() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf O; printf E >&2"])
+        .stdout(Stdio::piped())
+        .stderr_to_stdout();
+    let output = command.output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout.len(), 2);
+    assert!(output.stdout.contains(&79_u8));
+    assert!(output.stdout.contains(&69_u8));
+    assert!(output.stderr.is_empty());
+    println!("merged stdout and stderr ok");
+}

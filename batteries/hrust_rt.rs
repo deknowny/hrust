@@ -137,11 +137,12 @@ pub fn process_spawn(
     program: String, args: Vec<String>, envs: Vec<(String, String)>, removed: Vec<String>,
     clear: bool, dir: String, modes: (u8, u8, u8), group: bool, input: u64,
     paths: (String, String, String),
+    merge_stderr: bool,
 ) -> std::io::Result<u64> {
     grant().check_run(&program).map_err(denied)?;
     let checked = |path: String| if path.is_empty() { Ok(None) } else { check_path(&path).map(Some) };
     let files = [checked(paths.0)?, checked(paths.1)?, checked(paths.2)?];
-    let launch = process_ops::Launch { program, args, envs, removed, clear, dir, modes, group, input, files };
+    let launch = process_ops::Launch { program, args, envs, removed, clear, dir, modes, group, input, files, merge_stderr };
     processes().lock().unwrap_or_else(|e| e.into_inner()).spawn(launch)
 }
 
