@@ -200,6 +200,13 @@ impl Default for Limits {
     }
 }
 
+/// Filesystem base and baseline child environment selected by an embedding.
+#[derive(Clone)]
+pub struct ProcessContext {
+    pub(crate) directory: std::path::PathBuf,
+    pub(crate) env: Vec<(String, String)>,
+}
+
 /// What the embedding host supplies to the VM beyond std. The core has no
 /// dependencies, so it has no TLS of its own: `hrust_rt::tls_connect` (the
 /// `https://` of the `ureq` battery) uses `tls`, and without it fails with an
@@ -209,6 +216,7 @@ impl Default for Limits {
 pub struct Host {
     pub tls: Option<std::sync::Arc<dyn TlsConnector>>,
     pub fns: Vec<crate::engine::HostFn>,
+    pub process_context: Option<ProcessContext>,
 }
 
 impl std::fmt::Debug for Host {

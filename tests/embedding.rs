@@ -352,3 +352,36 @@ fn engine_is_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<Engine>();
 }
+
+#[test]
+fn process_context_uses_checkout_and_prepared_environment() {
+    let dir = std::env::temp_dir().join(format!("hrust-process-context-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let mut grants = hrust::perms::Permissions::default();
+    grants.parse_flag("--allow-run=sh").unwrap();
+    grants.parse_flag(&format!("--allow-fs={}", dir.display())).unwrap();
+    let mut engine = Engine::new();
+    engine.permissions(grants).process_context(dir.clone(), vec![("BASELINE".to_string(), "prepared".to_string())]);
+    let script = r#"
+use std::process::{Command, Stdio};
+
+fn main() -> Result<(), std::io::Error> {
+    std::fs::write("fixture", "data")?;
+    let mut command = Command::new("sh");
+    command.args(["-c", "read_from_file=$(cat fixture); printf '%s:%s:%s' \"$read_from_file\" \"$BASELINE\" \"${HOME-none}\""])
+        .stdout(Stdio::piped());
+    let mut child = command.spawn()?;
+    let output = child.wait_with_output()?;
+    child.close()?;
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    let visible = command.output()?;
+    assert_eq!(output.stdout, visible.stdout);
+    Ok(())
+}
+"#;
+    let result = engine.eval(script, "context.hrs", &[]).unwrap();
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert_eq!(result.stdout, b"data:prepared:none\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

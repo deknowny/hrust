@@ -239,7 +239,7 @@ fn io_res(r: std::io::Result<Value>) -> Value {
 /// an `io::Error` of kind `PermissionDenied` (an ordinary value, as with hrust-std).
 fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<Result<std::path::PathBuf, Value>> {
     let p = sv(&vm.arg(a, i)?)?;
-    Ok(vm.perms.check_path(&p.s).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))
+    Ok(checked_path(vm, &p.s).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))
 }
 
 macro_rules! fs_arg {
@@ -249,6 +249,26 @@ macro_rules! fs_arg {
             Err(e) => return Ok(Value::err(e)),
         }
     };
+}
+
+fn checked_path(vm: &Vm, path: &str) -> Result<std::path::PathBuf, String> {
+    if let Some(context) = &vm.host.process_context {
+        vm.perms.check_path(&context.directory.join(path).to_string_lossy())
+    } else {
+        vm.perms.check_path(path)
+    }
+}
+
+fn child_environment(vm: &Vm, envs: &mut Vec<(String, String)>, clear: &mut bool, dir: &mut String) {
+    if let Some(context) = &vm.host.process_context {
+        *dir = context.directory.join(&*dir).to_string_lossy().into_owned();
+        if !*clear {
+            let mut selected = context.env.clone();
+            selected.append(envs);
+            *envs = selected;
+            *clear = true;
+        }
+    }
 }
 
 fn native_string(value: &Value) -> VResult<String> {
@@ -1108,12 +1128,13 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 envs.push((sv(&f[0])?.s.clone(), sv(&f[1])?.s.clone()));
             }
             let removed = strs(&vm.arg(a, 3)?)?;
-            let clear = boo(&vm.arg(a, 4)?)?;
-            let dir = sv(&vm.arg(a, 5)?)?.s.clone();
+            let mut clear = boo(&vm.arg(a, 4)?)?;
+            let mut dir = sv(&vm.arg(a, 5)?)?.s.clone();
             let stdin: Vec<u8> = vv(&vm.arg(a, 6)?)?.v.iter().map(|x| int(x).map(|b| b as u8)).collect::<VResult<_>>()?;
             let modes = vm.arg(a, 7)?;
             let m: Vec<i64> = modes.fields().unwrap_or(&[]).iter().map(int).collect::<VResult<_>>()?;
             let (min, mout, merr) = (m.first().copied().unwrap_or(3), m.get(1).copied().unwrap_or(2), m.get(2).copied().unwrap_or(2));
+            child_environment(vm, &mut envs, &mut clear, &mut dir);
             vm.charge(10_000)?;
             use std::process::Stdio;
             let mut cmd = std::process::Command::new(&program);
@@ -1121,11 +1142,9 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             if clear {
                 cmd.env_clear();
             }
+            cmd.envs(envs);
             for k in &removed {
                 cmd.env_remove(k);
-            }
-            for (k, v) in &envs {
-                cmd.env(k, v);
             }
             if !dir.is_empty() {
                 cmd.current_dir(&dir);
@@ -1186,19 +1205,22 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             for (file, value) in files.iter_mut().zip(paths) {
                 let path = native_string(value)?;
                 if !path.is_empty() {
-                    match vm.perms.check_path(&path) {
+                    match checked_path(vm, &path) {
                         Ok(checked) => *file = Some(checked),
                         Err(message) => return Ok(denied_io(message)),
                     }
                 }
             }
+            let mut clear = boo(&vm.arg(a, 4)?)?;
+            let mut dir = native_string(&vm.arg(a, 5)?)?;
+            child_environment(vm, &mut envs, &mut clear, &mut dir);
             let launch = crate::process_ops::Launch {
                 program,
                 args: native_strings(&vm.arg(a, 1)?)?,
                 envs,
                 removed: native_strings(&vm.arg(a, 3)?)?,
-                clear: boo(&vm.arg(a, 4)?)?,
-                dir: native_string(&vm.arg(a, 5)?)?,
+                clear,
+                dir,
                 modes: (int(&m[0])? as u8, int(&m[1])? as u8, int(&m[2])? as u8),
                 group: boo(&vm.arg(a, 7)?)?,
                 input: int(&vm.arg(a, 8)?)? as u64,

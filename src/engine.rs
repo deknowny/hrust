@@ -236,6 +236,14 @@ impl Engine {
         self
     }
 
+    /// Resolve relative script filesystem paths and child working directories
+    /// from this directory. Child processes start with the supplied environment.
+    /// This does not grant filesystem or command access.
+    pub fn process_context(&mut self, directory: std::path::PathBuf, env: Vec<(String, String)>) -> &mut Engine {
+        self.limits.host.process_context = Some(crate::vm::ProcessContext { directory, env });
+        self
+    }
+
     /// Fuel: the number of steps a run may take (exit code [`crate::EXIT_FUEL`]).
     pub fn fuel(&mut self, steps: u64) -> &mut Engine {
         self.limits.fuel = steps;

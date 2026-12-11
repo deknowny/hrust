@@ -37,10 +37,10 @@ impl Processes {
         if launch.clear {
             command.env_clear();
         }
+        command.envs(launch.envs);
         for key in launch.removed {
             command.env_remove(key);
         }
-        command.envs(launch.envs);
         if !launch.dir.is_empty() {
             command.current_dir(launch.dir);
         }
