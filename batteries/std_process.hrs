@@ -58,6 +58,7 @@ pub struct Command {
     stdin: Stdio,
     stdout: Stdio,
     stderr: Stdio,
+    merge_stderr: bool,
     private_group: bool,
     input_child: u64,
     input_path: String,
@@ -77,6 +78,7 @@ impl Command {
             stdin: Stdio { mode: 0 },
             stdout: Stdio { mode: 0 },
             stderr: Stdio { mode: 0 },
+            merge_stderr: false,
             private_group: false,
             input_child: 0,
             input_path: String::new(),
@@ -140,6 +142,13 @@ impl Command {
     pub fn stderr(&mut self, cfg: Stdio) -> &mut Command {
         self.stderr = cfg;
         self.error_path = String::new();
+        self.merge_stderr = false;
+        self
+    }
+
+    /// Direct stderr to the same destination as stdout.
+    pub fn stderr_to_stdout(&mut self) -> &mut Command {
+        self.merge_stderr = true;
         self
     }
 
@@ -171,11 +180,12 @@ impl Command {
     /// Create or truncate a file and direct stderr to it.
     pub fn stderr_file<P: AsArg>(&mut self, path: P) -> &mut Command {
         self.error_path = path.as_arg();
+        self.merge_stderr = false;
         self
     }
 
     fn extended(&self) -> bool {
-        self.private_group || self.input_child != 0 || !self.input_path.is_empty() ||
+        self.private_group || self.input_child != 0 || self.merge_stderr || !self.input_path.is_empty() ||
             !self.output_path.is_empty() || !self.error_path.is_empty()
     }
 
@@ -185,7 +195,7 @@ impl Command {
         let handle = hrust_rt::process_spawn(
             self.program.clone(), self.args.clone(), self.envs.clone(), self.removed.clone(),
             self.clear, self.dir.clone(), modes, self.private_group, self.input_child,
-            (self.input_path.clone(), self.output_path.clone(), self.error_path.clone()),
+            (self.input_path.clone(), self.output_path.clone(), self.error_path.clone()), self.merge_stderr,
         )?;
         Ok(Child { handle })
     }

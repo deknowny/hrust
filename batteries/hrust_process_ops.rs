@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +21,7 @@ pub struct Launch {
     pub group: bool,
     pub input: u64,
     pub files: [Option<PathBuf>; 3],
+    pub merge_stderr: bool,
 }
 
 #[derive(Default)]
@@ -65,14 +66,35 @@ impl Processes {
             }),
         };
         let [input_path, output_path, error_path] = launch.files;
-        match (output_path, error_path) {
-            (Some(output), Some(error)) if output == error => {
+        let mut merged_reader = None;
+        if launch.merge_stderr {
+            if let Some(output) = output_path {
                 let log = File::create(output)?;
                 command.stdout(log.try_clone()?).stderr(log);
+            } else if launch.modes.1 == 2 {
+                let (reader, writer) = io::pipe()?;
+                command.stdout(Stdio::from(writer.try_clone()?)).stderr(Stdio::from(writer));
+                merged_reader = Some(reader);
+            } else {
+                match launch.modes.1 {
+                    1 => {
+                        command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+                    }
+                    _ => {
+                        command.stdout(Stdio::null()).stderr(Stdio::null());
+                    }
+                }
             }
-            (output, error) => {
-                command.stdout(stdio(launch.modes.1, output, false)?);
-                command.stderr(stdio(launch.modes.2, error, false)?);
+        } else {
+            match (output_path, error_path) {
+                (Some(output), Some(error)) if output == error => {
+                    let log = File::create(output)?;
+                    command.stdout(log.try_clone()?).stderr(log);
+                }
+                (output, error) => {
+                    command.stdout(stdio(launch.modes.1, output, false)?);
+                    command.stderr(stdio(launch.modes.2, error, false)?);
+                }
             }
         }
         command.stdin(if launch.input != 0 {
@@ -84,7 +106,7 @@ impl Processes {
         let child = command.spawn()?;
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.0.insert(token, Arc::new(Mutex::new(Process { child: Some(child), status: None, group: launch.group })));
+        self.0.insert(token, Arc::new(Mutex::new(Process { child: Some(child), status: None, group: launch.group, merged_reader })));
         Ok(token)
     }
 
@@ -106,6 +128,7 @@ pub struct Process {
     child: Option<Child>,
     status: Option<ExitStatus>,
     group: bool,
+    merged_reader: Option<PipeReader>,
 }
 
 fn wait_status(status: ExitStatus) -> Status {
@@ -126,6 +149,9 @@ impl Process {
     }
 
     fn take_output(&mut self) -> io::Result<Stdio> {
+        if let Some(reader) = self.merged_reader.take() {
+            return Ok(Stdio::from(reader));
+        }
         self.child()?.stdout.take().map(Stdio::from).ok_or_else(|| invalid("child has no available stdout pipe"))
     }
 
@@ -140,11 +166,15 @@ impl Process {
     }
 
     pub fn read(&mut self, stderr: bool, max: usize) -> io::Result<Vec<u8>> {
-        let child = self.child()?;
-        let reader: &mut dyn Read = if stderr {
-            child.stderr.as_mut().ok_or_else(|| invalid("child has no open stderr pipe"))?
+        let reader: &mut dyn Read = if !stderr && self.merged_reader.is_some() {
+            self.merged_reader.as_mut().unwrap()
         } else {
-            child.stdout.as_mut().ok_or_else(|| invalid("child has no open stdout pipe"))?
+            let child = self.child()?;
+            if stderr {
+                child.stderr.as_mut().ok_or_else(|| invalid("child has no open stderr pipe"))?
+            } else {
+                child.stdout.as_mut().ok_or_else(|| invalid("child has no open stdout pipe"))?
+            }
         };
         // One host read, with a bounded allocation even for untrusted scripts.
         let mut buffer = vec![0; max.min(1024 * 1024)];
@@ -215,7 +245,19 @@ impl Process {
 
     pub fn collect(&mut self) -> io::Result<Captured> {
         let child = self.child.take().ok_or_else(|| invalid("child output has already been collected"))?;
-        let Output { status, stdout, stderr } = child.wait_with_output()?;
+        let merged = self.merged_reader.take();
+        let (status, stdout, stderr) = if let Some(mut reader) = merged {
+            let drain = std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let Output { status, stderr, .. } = child.wait_with_output()?;
+            let stdout = drain.join().map_err(|_| io::Error::other("merged stdout reader panicked"))??;
+            (status, stdout, stderr)
+        } else {
+            let Output { status, stdout, stderr } = child.wait_with_output()?;
+            (status, stdout, stderr)
+        };
         self.status = Some(status);
         let (raw, code) = wait_status(status);
         Ok((raw, code, stdout, stderr))
