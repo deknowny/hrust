@@ -39,7 +39,8 @@ fn main() -> Result<(), std::io::Error> {
   streams concurrently, or explicitly read them before `wait`.
 - `stdin_file`, `stdout_file` and `stderr_file` connect a file descriptor
   directly. Paths are relative to the script's current directory and require
-  an independent `--allow-fs[=PATH]` grant.
+  an independent `--allow-fs[=PATH]` grant. stdout and stderr share one file
+  offset when both are redirected to the same path.
 - `try_wait` polls without closing stdin. `wait` and `wait_timeout` close
   it. The timeout uses real milliseconds and reports `None` if it expires.
 - On Unix, `new_process_group(true)` opens a private group before execution.

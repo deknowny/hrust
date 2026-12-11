@@ -65,8 +65,16 @@ impl Processes {
             }),
         };
         let [input_path, output_path, error_path] = launch.files;
-        command.stdout(stdio(launch.modes.1, output_path, false)?);
-        command.stderr(stdio(launch.modes.2, error_path, false)?);
+        match (output_path, error_path) {
+            (Some(output), Some(error)) if output == error => {
+                let log = File::create(output)?;
+                command.stdout(log.try_clone()?).stderr(log);
+            }
+            (output, error) => {
+                command.stdout(stdio(launch.modes.1, output, false)?);
+                command.stderr(stdio(launch.modes.2, error, false)?);
+            }
+        }
         command.stdin(if launch.input != 0 {
             self.get(launch.input)?.lock().unwrap_or_else(|e| e.into_inner()).take_output()?
         } else {

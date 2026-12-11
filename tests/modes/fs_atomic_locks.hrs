@@ -1,4 +1,4 @@
-// hrust-args: --allow-fs=io-test-lock --allow-run=cat
+// hrust-args: --allow-fs=io-test-lock --allow-run=cat,sh
 use std::fs::{FileLock, write_atomic};
 use std::process::Command;
 
@@ -27,6 +27,10 @@ fn main() {
     assert!(from_file.spawn().is_err());
     assert!(FileLock::open("Cargo.toml").is_err());
     assert!(write_atomic("Cargo.toml", "denied".as_bytes()).is_err());
+    let mut logged = Command::new("sh");
+    logged.args(["-c", "printf stdout; printf stderr >&2"]).stdout_file(out).stderr_file(out);
+    assert!(logged.status().unwrap().success());
+    assert_eq!(std::fs::read_to_string(out).unwrap(), "stdoutstderr");
     std::fs::remove_dir_all("io-test-lock").unwrap();
     println!("lock, publication and file-backed stdin ok");
 }
