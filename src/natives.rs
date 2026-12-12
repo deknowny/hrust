@@ -1225,6 +1225,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 group: boo(&vm.arg(a, 7)?)?,
                 input: int(&vm.arg(a, 8)?)? as u64,
                 files,
+                merge_stderr: boo(&vm.arg(a, 10)?)?,
             };
             vm.charge(10_000)?;
             vm.flush();

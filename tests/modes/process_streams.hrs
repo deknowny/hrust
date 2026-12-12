@@ -2,6 +2,26 @@
 use std::process::{Command, Signal, Stdio};
 
 fn main() {
+    let mut merged = Command::new("sh");
+    merged.args(["-c", "printf O; printf E >&2"]).stdout(Stdio::piped()).stderr_to_stdout();
+    let combined = merged.output().unwrap();
+    assert!(combined.status.success());
+    assert_eq!(combined.stdout.len(), 2);
+    assert!(combined.stdout.contains(&79_u8));
+    assert!(combined.stdout.contains(&69_u8));
+    assert!(combined.stderr.is_empty());
+
+    let mut merged_source = Command::new("sh");
+    merged_source.args(["-c", "printf O; printf E >&2"]).stdout(Stdio::piped()).stderr_to_stdout();
+    let mut merged_writer = merged_source.spawn().unwrap();
+    let mut merged_count = Command::new("wc");
+    merged_count.arg("-c").stdout(Stdio::piped());
+    merged_count.stdin_from_stdout(&merged_writer);
+    let merged_result = merged_count.output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&merged_result.stdout).trim(), "2");
+    assert!(merged_writer.wait().unwrap().success());
+    merged_writer.close().unwrap();
+
     let mut echo = Command::new("cat");
     echo.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut reader = echo.spawn().unwrap();
