@@ -25,7 +25,7 @@ struct BitSet {
 
 impl BitSet {
     fn new(n: usize) -> BitSet {
-        BitSet { w: vec![0; n.div_ceil(64).max(1)] }
+        BitSet { w: vec![0; n.div_ceil(64)] }
     }
     fn insert(&mut self, i: usize) {
         self.w[i / 64] |= 1 << (i % 64);
@@ -224,6 +224,28 @@ impl Checker<'_> {
         }
         let mut entry: Vec<Option<State>> = vec![None; nb];
         entry[0] = Some(init);
+        // A straight-line sequence of fallible calls has two new blocks per
+        // '?'. Keeping a full locals × loans and moves state at every entry
+        // would make even this simple case quadratic in memory. When block
+        // order is topological, all predecessors have already contributed
+        // by the time we reach a block. Check it once and release its state.
+        if b.blocks.iter().enumerate().all(|(i, block)| succs(&block.term).iter().all(|&t| t as usize > i)) {
+            for bi in 0..nb {
+                let Some(mut st) = entry[bi].take() else { continue };
+                self.check_block(bi, &mut st, &live_in);
+                for t in succs(&b.blocks[bi].term) {
+                    match &mut entry[t as usize] {
+                        Some(e) => {
+                            e.join(&st);
+                        }
+                        slot => *slot = Some(st.clone()),
+                    }
+                }
+            }
+            return;
+        }
+
+        // Back edges require the fixed point before diagnostics.
         let mut work: Vec<usize> = vec![0];
         while let Some(bi) = work.pop() {
             let mut st = entry[bi].clone().unwrap();
@@ -244,47 +266,49 @@ impl Checker<'_> {
                 }
             }
         }
-        // ---------------- checks
-        for (bi, e) in entry.iter().enumerate() {
-            let mut st = match e {
-                Some(s) => s.clone(),
-                None => continue,
-            };
-            // live sets after each statement
-            let mut afters = vec![BitSet::new(nl); b.blocks[bi].stmts.len()];
-            let mut live = self.live_out(bi, &live_in, nl);
-            for (si, s) in b.blocks[bi].stmts.iter().enumerate().rev() {
-                afters[si] = live.clone();
-                self.live_step(s, &mut live);
+        for (bi, e) in entry.into_iter().enumerate() {
+            if let Some(mut st) = e {
+                self.check_block(bi, &mut st, &live_in);
             }
-            for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
-                self.check_stmt(s, &st, &afters[si]);
-                self.transfer(bi as Bb, si, s, &mut st);
-                if let (Stmt::Assign { dst, pos, .. }, Some(allowed)) = (s, &b.ret_allowed) {
-                    if dst.local == RET {
-                        // the result borrows from a parameter the signature does not allow
-                        let bad = st.holds[RET as usize]
-                            .iter()
-                            .find_map(|l| self.loans[l].origin.filter(|k| !allowed.get(*k).cloned().unwrap_or(true)));
-                        if let Some(k) = bad {
-                            let pl = b.locals.iter().filter(|d| d.arg).nth(k).and_then(|d| d.name.clone()).unwrap_or_default();
-                            self.err("H023", format!("lifetime may not live long enough: the result borrows from `{}`, which the signature's return lifetime does not cover", pl), *pos);
-                        }
+        }
+    }
+
+    fn check_block(&mut self, bi: usize, st: &mut State, live_in: &[BitSet]) {
+        let b = self.b;
+        let nl = b.locals.len();
+        // live sets after each statement
+        let mut afters = vec![BitSet::new(nl); b.blocks[bi].stmts.len()];
+        let mut live = self.live_out(bi, live_in, nl);
+        for (si, s) in b.blocks[bi].stmts.iter().enumerate().rev() {
+            afters[si] = live.clone();
+            self.live_step(s, &mut live);
+        }
+        for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
+            self.check_stmt(s, st, &afters[si]);
+            self.transfer(bi as Bb, si, s, st);
+            if let (Stmt::Assign { dst, pos, .. }, Some(allowed)) = (s, &b.ret_allowed) {
+                if dst.local == RET {
+                    // the result borrows from a parameter the signature does not allow
+                    let bad = st.holds[RET as usize]
+                        .iter()
+                        .find_map(|l| self.loans[l].origin.filter(|k| !allowed.get(*k).cloned().unwrap_or(true)));
+                    if let Some(k) = bad {
+                        let pl = b.locals.iter().filter(|d| d.arg).nth(k).and_then(|d| d.name.clone()).unwrap_or_default();
+                        self.err("H023", format!("lifetime may not live long enough: the result borrows from `{}`, which the signature's return lifetime does not cover", pl), *pos);
                     }
                 }
             }
-            if let Term::Return { pos } = &b.blocks[bi].term {
-                for l in st.holds[RET as usize].iter() {
-                    let loan = &self.loans[l];
-                    let root = &b.locals[loan.place.local as usize];
-                    if loan.place.through_deref() || (self.closure && root.arg) || root.promoted {
-                        continue;
-                    }
-                    let what =
-                        if root.temp { "a temporary value".to_string() } else { format!("local variable `{}`", self.name(&loan.place)) };
-                    self.err("H023", format!("cannot return reference to {} (it is dropped when the function returns)", what), *pos);
-                    break;
+        }
+        if let Term::Return { pos } = &b.blocks[bi].term {
+            for l in st.holds[RET as usize].iter() {
+                let loan = &self.loans[l];
+                let root = &b.locals[loan.place.local as usize];
+                if loan.place.through_deref() || (self.closure && root.arg) || root.promoted {
+                    continue;
                 }
+                let what = if root.temp { "a temporary value".to_string() } else { format!("local variable `{}`", self.name(&loan.place)) };
+                self.err("H023", format!("cannot return reference to {} (it is dropped when the function returns)", what), *pos);
+                break;
             }
         }
     }
