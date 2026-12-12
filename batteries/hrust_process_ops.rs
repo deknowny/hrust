@@ -166,15 +166,13 @@ impl Process {
     }
 
     pub fn read(&mut self, stderr: bool, max: usize) -> io::Result<Vec<u8>> {
-        let reader: &mut dyn Read = if !stderr && self.merged_reader.is_some() {
-            self.merged_reader.as_mut().unwrap()
+        let reader: &mut dyn Read = if stderr {
+            self.child()?.stderr.as_mut().ok_or_else(|| invalid("child has no open stderr pipe"))?
+        } else if let Some(reader) = self.merged_reader.as_mut() {
+            reader
         } else {
-            let child = self.child()?;
-            if stderr {
-                child.stderr.as_mut().ok_or_else(|| invalid("child has no open stderr pipe"))?
-            } else {
-                child.stdout.as_mut().ok_or_else(|| invalid("child has no open stdout pipe"))?
-            }
+            self.child.as_mut().ok_or_else(|| invalid("child has already been waited on"))?
+                .stdout.as_mut().ok_or_else(|| invalid("child has no open stdout pipe"))?
         };
         // One host read, with a bounded allocation even for untrusted scripts.
         let mut buffer = vec![0; max.min(1024 * 1024)];
