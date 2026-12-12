@@ -19,6 +19,7 @@ usage:
 limits: --fuel N|unlimited (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
 permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-run[=PROG,...]
   --allow-env --allow-time --allow-threads --allow-all
+signals: --handle-signals (deliver HUP, INT and TERM via process::pending_signal)
 snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH appears),
   --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),
   --snapshot-out FILE (default: the script or snapshot path with .hsnap);
@@ -44,6 +45,7 @@ struct Extra {
     mem_set: bool,
     snap_out: Option<String>,
     snap_signal: bool,
+    handle_signals: bool,
 }
 
 /// Parse limits and permission flags (before the file); everything after
@@ -86,6 +88,10 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
                     x.mem_set = true;
                     l.mem = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--mem-limit needs a size")? };
                 }
+                i += 1;
+            }
+            "--handle-signals" => {
+                x.handle_signals = true;
                 i += 1;
             }
             "--snapshot-on-signal" => {
@@ -132,6 +138,19 @@ fn real_main(args: Vec<String>) -> i32 {
             return 2;
         }
     };
+    if extra.snap_signal && extra.handle_signals {
+        eprintln!("error: --handle-signals conflicts with --snapshot-on-signal");
+        return 2;
+    }
+    if extra.handle_signals {
+        match signals::install_cooperative() {
+            Ok(flag) => limits.host.signal_flag = Some(flag),
+            Err(error) => {
+                eprintln!("error: {}", error);
+                return 2;
+            }
+        }
+    }
     if extra.snap_signal {
         match signals::install() {
             Ok(flag) => limits.snapshot.flag = Some(flag),

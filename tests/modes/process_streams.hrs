@@ -1,0 +1,63 @@
+// hrust-args: --allow-run=sh,cat,wc,printf --allow-time
+use std::process::{Command, Signal, Stdio};
+
+fn main() {
+    let mut echo = Command::new("cat");
+    echo.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut reader = echo.spawn().unwrap();
+    assert!(reader.try_wait().unwrap().is_none());
+    assert_eq!(reader.write_stdin(vec![65_u8, 66, 67, 68]).unwrap(), 4);
+    reader.close_stdin().unwrap();
+    let first = reader.read_stdout(2).unwrap();
+    let second = reader.read_stdout(2).unwrap();
+    assert_eq!(first, vec![65_u8, 66]);
+    assert_eq!(second, vec![67_u8, 68]);
+    assert!(reader.read_stdout(2).unwrap().is_empty());
+    assert!(reader.wait().unwrap().success());
+    reader.close().unwrap();
+
+    let mut source = Command::new("sh");
+    source.args(["-c", "head -c 262144 /dev/zero"]).stdout(Stdio::piped());
+    let mut writer = source.spawn().unwrap();
+    let mut count = Command::new("wc");
+    count.arg("-c").stdout(Stdio::piped());
+    count.stdin_from_stdout(&writer);
+    let mut counter = count.spawn().unwrap();
+    let result = counter.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "262144");
+    assert!(result.status.success());
+    assert!(writer.wait().unwrap().success());
+    writer.close().unwrap();
+    counter.close().unwrap();
+
+    let mut shell = Command::new("sh");
+    shell.args(["-c", "trap 'exit 43' TERM; sleep 60 & printf R; wait"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).new_process_group(true);
+    let mut group = shell.spawn().unwrap();
+    assert_eq!(group.read_stdout(1).unwrap(), vec![82_u8]);
+    assert!(group.id().unwrap() > 0);
+    assert!(group.wait_timeout(5).unwrap().is_none());
+    group.signal_group(Signal::Terminate).unwrap();
+    assert_eq!(group.wait_timeout(3000).unwrap().unwrap().code(), Some(43));
+    assert!(group.signal_group(Signal::Kill).is_err());
+    group.close().unwrap();
+
+    let mut supervisor = Command::new("sh");
+    supervisor.args(["-c", r#"sh -c 'trap "printf S; exit" TERM; printf R; while :; do sleep 60; done' & exit 17"#])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).new_process_group(true);
+    let mut exited = supervisor.spawn().unwrap();
+    assert_eq!(exited.read_stdout(1).unwrap(), vec![82_u8]);
+    let start = std::time::Instant::now();
+    while !exited.peek_exit().unwrap() {
+        assert!(start.elapsed().as_secs() < 3);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    exited.signal_group(Signal::Terminate).unwrap();
+    assert_eq!(exited.read_stdout(1).unwrap(), vec![83_u8]);
+    assert_eq!(exited.wait().unwrap().code(), Some(17));
+    exited.close().unwrap();
+
+    let mut denied = Command::new("sleep");
+    assert!(denied.spawn().is_err());
+    println!("stream, pipeline, process group and scoped spawn ok");
+}

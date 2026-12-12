@@ -121,6 +121,8 @@ pub struct Vm<'p> {
     pub(crate) ord_cache: std::collections::HashMap<(u32, u8), crate::ord::Ord_>,
     /// open connections of `hrust_rt::tcp_*` / `tls_connect` (not part of snapshots)
     pub(crate) sockets: std::collections::HashMap<u64, Sock>,
+    pub(crate) processes: crate::process_ops::Processes,
+    pub(crate) locks: crate::fs_ops::Locks,
     /// capabilities the embedding host supplies (TLS)
     pub(crate) host: Host,
     pub(crate) next_socket: u64,
@@ -198,6 +200,13 @@ impl Default for Limits {
     }
 }
 
+/// Filesystem base and baseline child environment selected by an embedding.
+#[derive(Clone)]
+pub struct ProcessContext {
+    pub(crate) directory: std::path::PathBuf,
+    pub(crate) env: Vec<(String, String)>,
+}
+
 /// What the embedding host supplies to the VM beyond std. The core has no
 /// dependencies, so it has no TLS of its own: `hrust_rt::tls_connect` (the
 /// `https://` of the `ureq` battery) uses `tls`, and without it fails with an
@@ -207,6 +216,8 @@ impl Default for Limits {
 pub struct Host {
     pub tls: Option<std::sync::Arc<dyn TlsConnector>>,
     pub fns: Vec<crate::engine::HostFn>,
+    pub process_context: Option<ProcessContext>,
+    pub signal_flag: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -511,6 +522,8 @@ impl<'p> Vm<'p> {
             snap_polls: 0,
             ord_cache: std::collections::HashMap::new(),
             sockets: std::collections::HashMap::new(),
+            processes: crate::process_ops::Processes::default(),
+            locks: crate::fs_ops::Locks::default(),
             host: limits.host.clone(),
             next_socket: 1,
             local_refs: Vec::new(),

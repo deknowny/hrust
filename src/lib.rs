@@ -12,6 +12,8 @@ pub mod diag;
 pub mod engine;
 pub mod exhaust;
 pub mod format;
+#[path = "../batteries/hrust_fs_ops.rs"]
+mod fs_ops;
 pub mod iter;
 pub mod lexer;
 pub mod macros;
@@ -21,6 +23,8 @@ pub mod natives;
 pub mod ord;
 pub mod parser;
 pub mod perms;
+#[path = "../batteries/hrust_process_ops.rs"]
+mod process_ops;
 pub mod snapshot;
 pub mod specialize;
 pub mod types;

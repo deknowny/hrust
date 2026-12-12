@@ -236,6 +236,21 @@ impl Engine {
         self
     }
 
+    /// Resolve relative script filesystem paths and child working directories
+    /// from this directory. Child processes start with the supplied environment.
+    /// This does not grant filesystem or command access.
+    pub fn process_context(&mut self, directory: std::path::PathBuf, env: Vec<(String, String)>) -> &mut Engine {
+        self.limits.host.process_context = Some(crate::vm::ProcessContext { directory, env });
+        self
+    }
+
+    /// Expose a host-maintained POSIX signal number to the running script.
+    /// The script can poll it while supervising children and clean up before exit.
+    pub fn signal_flag(&mut self, signal: Arc<std::sync::atomic::AtomicUsize>) -> &mut Engine {
+        self.limits.host.signal_flag = Some(signal);
+        self
+    }
+
     /// Fuel: the number of steps a run may take (exit code [`crate::EXIT_FUEL`]).
     pub fn fuel(&mut self, steps: u64) -> &mut Engine {
         self.limits.fuel = steps;

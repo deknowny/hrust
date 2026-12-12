@@ -7196,6 +7196,36 @@ fn rt_sig(name: &str) -> Option<(Vec<Ty>, Ty)> {
             ],
             io(Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32), bytes(), bytes()])),
         ),
+        "process_spawn" => (
+            vec![
+                s(),
+                Ty::vec(s()),
+                Ty::vec(Ty::Tuple(vec![s(), s()])),
+                Ty::vec(s()),
+                Ty::Bool,
+                s(),
+                Ty::Tuple(vec![Ty::Int(IntTy::U8), Ty::Int(IntTy::U8), Ty::Int(IntTy::U8)]),
+                Ty::Bool,
+                u64t(),
+                Ty::Tuple(vec![s(), s(), s()]),
+            ],
+            io(u64t()),
+        ),
+        "process_peek_exit" => (vec![u64t()], io(Ty::Bool)),
+        "process_pending_signal" => (vec![], Ty::Int(IntTy::I32)),
+        "process_id" => (vec![u64t()], io(Ty::Int(IntTy::U32))),
+        "process_read" => (vec![u64t(), Ty::Bool, Ty::Int(IntTy::Usize)], io(bytes())),
+        "process_write" => (vec![u64t(), bytes()], io(Ty::Int(IntTy::Usize))),
+        "process_close_input" | "process_close" => (vec![u64t()], io(Ty::unit())),
+        "process_wait" => {
+            (vec![u64t(), Ty::Int(IntTy::U8), u64t()], io(Ty::option(Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32)]))))
+        }
+        "process_capture" => (vec![u64t()], io(Ty::Tuple(vec![Ty::Int(IntTy::I32), Ty::Int(IntTy::I32), bytes(), bytes()]))),
+        "process_signal" => (vec![u64t(), Ty::Int(IntTy::U8), Ty::Bool], io(Ty::unit())),
+        "lock_open" => (vec![s()], io(u64t())),
+        "lock_try" => (vec![u64t(), Ty::Bool], io(Ty::Bool)),
+        "lock_unlock" | "lock_close" => (vec![u64t()], io(Ty::unit())),
+        "write_atomic" => (vec![s(), bytes()], io(Ty::unit())),
         // (host, port, timeout ms or 0) -> socket handle
         "tcp_connect" => (vec![s(), Ty::Int(IntTy::U16), u64t()], io(u64t())),
         // (host, port, timeout ms or 0) -> a TLS connection's handle for the other `tcp_*` calls

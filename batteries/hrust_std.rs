@@ -21,12 +21,18 @@ pub use ::std::*;
 #[path = "std_process.hrs"]
 mod process_battery;
 
+#[path = "std_fs.hrs"]
+mod fs_battery;
+
 #[path = "std_net.hrs"]
 mod net_battery;
 
 pub mod process {
     pub use crate::process_battery::*;
-    pub use ::std::process::exit;
+    pub fn exit(code: i32) -> ! {
+        hrust_rt::close_processes();
+        ::std::process::exit(code)
+    }
 }
 
 pub mod net {
@@ -34,6 +40,7 @@ pub mod net {
 }
 
 pub mod fs {
+    pub use crate::fs_battery::*;
     pub use ::std::fs::*;
     use ::std::io;
     use ::std::path::{Path, PathBuf};
