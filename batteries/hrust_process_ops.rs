@@ -171,8 +171,12 @@ impl Process {
         } else if let Some(reader) = self.merged_reader.as_mut() {
             reader
         } else {
-            self.child.as_mut().ok_or_else(|| invalid("child has already been waited on"))?
-                .stdout.as_mut().ok_or_else(|| invalid("child has no open stdout pipe"))?
+            self.child
+                .as_mut()
+                .ok_or_else(|| invalid("child has already been waited on"))?
+                .stdout
+                .as_mut()
+                .ok_or_else(|| invalid("child has no open stdout pipe"))?
         };
         // One host read, with a bounded allocation even for untrusted scripts.
         let mut buffer = vec![0; max.min(1024 * 1024)];
