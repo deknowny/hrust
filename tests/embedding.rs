@@ -385,3 +385,23 @@ fn main() -> Result<(), std::io::Error> {
     assert_eq!(result.stdout, b"data:prepared:none\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn long_fallible_sequence_checks_both_exits_and_keeps_moves() {
+    let calls = "let _ = step()?;\n".repeat(300);
+    let source = format!(
+        r#"
+fn step() -> Result<i64, String> {{ Ok(1) }}
+fn main() -> Result<(), String> {{
+    let s = String::new();
+    let t = s;
+    {calls}
+    t.len();
+    Ok(())
+}}
+"#
+    );
+    hrust::check_source(&source).unwrap();
+    let bad = source.replace("t.len()", "s.len()");
+    assert_eq!(hrust::check_source(&bad).err().unwrap().code, "H020");
+}
