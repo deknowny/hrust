@@ -167,8 +167,7 @@ async fn real_sleeps_overlap_on_one_tokio_runtime() {
         &engine,
         "fn main() { host::entered().unwrap(); std::thread::sleep(std::time::Duration::from_millis(400)); }",
         "real-sleep.hrs",
-    )
-    .unwrap();
+    );
     let before = std::time::Instant::now();
     let (a, b) = tokio::time::timeout(WATCHDOG, async { tokio::join!(engine.run_async(&script, &[]), engine.run_async(&script, &[])) })
         .await
@@ -220,4 +219,10 @@ async fn timeout_counts_sleep_and_virtual_mode_remains_available() {
     assert_eq!(virtual_run.exit, Exit::Code(0), "{}", virtual_run.stderr);
     assert_eq!(virtual_run.stdout, b"10\n");
     assert_eq!(virtual_run.fuel_used, engine.run(&script, &[]).fuel_used);
+
+    let short = compile(&engine, "fn main() { std::thread::sleep(std::time::Duration::from_millis(5)); }", "sleep-fuel.hrs");
+    engine.virtual_async_sleep(false);
+    let normal = tokio::time::timeout(WATCHDOG, engine.run_async(&short, &[])).await.unwrap();
+    assert_eq!(normal.exit, Exit::Code(0), "{}", normal.stderr);
+    assert_eq!(normal.fuel_used, engine.run(&short, &[]).fuel_used);
 }

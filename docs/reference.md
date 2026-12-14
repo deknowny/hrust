@@ -18,15 +18,11 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
 
 ## 1. The contract
 
-**Every program accepted by `hrust check` is accepted by `rustc` (edition
-2021) and prints the same stdout and stderr and exits with the same status
-under `hrust run` as its debug build (`cargo run`: debug assertions and
-overflow checks on)** (panics: same message and `line:col`, exit code 101).
-Outside the contract, by design: `HashMap` / `HashSet` iteration order
-(insertion order in hrust, random in Rust), the interleaving of threads
-(deterministic fibers in hrust), `Debug` of `Instant` / `SystemTime`, and the
-limits (`--max-steps`, `--max-memory`) a program is run with. Programs that
-use the `hrust_os` battery compile with rustc against the `hrust-os` crate.
+hrust aims to match the output and exit status of Rust 2021 debug builds for
+its supported subset. The differential corpus compares `hrust run` with
+rustc, including panic messages and source locations. Deliberate differences
+include insertion order for `HashMap` and `HashSet`, deterministic thread
+scheduling, virtual clock formatting and execution limits. [Known differences](borrowck-gaps.md)
 
 - hrust is a *subset*: programs outside the subset are rejected by `check`
   with an error pointing at the construct (`H0xx`, see §7).
@@ -330,10 +326,9 @@ E0597/E0716 and the returned expression for E0515.
   Call depth (20 000 frames) and the value stack are limited too:
   `error: stack overflow (call depth limit 20000) at FILE.hrs:LINE:COL`, exit 101.
 - **Wall time** (embedding only, `Engine::timeout` / `Limits::timeout`):
-  checked at the same checkpoints as fuel, every 64th; exceeding it stops the
-  program: `error: time limit exceeded (N ms) at FILE.hrs:LINE:COL`, exit
-  code 105. A call that blocks (a host function, a process, a socket read) is
-  not interrupted.
+  checked at fuel checkpoints and while the async runner waits for a host
+  call or timer. The exit code is 105. Synchronous blocking calls must return
+  before a run can stop.
 - **Host functions** (embedding, `docs/embedding.md`): `module::name(..)` is
   a call of a function the host registered, checked against its declared
   signature; the result is `Result<T, String>`.
@@ -406,9 +401,9 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   (`src/main.rs`, modules beside it as `.rs` files), its dependency named `std`
   the package `hrust-std` (`std = { package = "hrust-std", ... }`), and each
   battery it uses the package `hrust-std-NAME` under the battery's name
-  (`serde_json = { package = "hrust-std-serde-json", ... }`); see the README
-  for the exact lines. The packages live in `hrust-std/` and are built from
-  the sources the VM runs: `hrust-std` is `batteries/hrust_std.rs`, std
+  (`serde_json = { package = "hrust-std-serde-json", ... }`). Use path
+  dependencies into a checkout of `hrust-std/`. The package sources are
+  synchronized from `batteries/`: `hrust-std` uses `batteries/hrust_std.rs`, std
   re-exported, with `fs` (paths checked), `env::args` (the script path first)
   and `env::vars` (sorted), `time::{Instant, SystemTime}` and `thread::sleep`
   (the virtual clock without `--allow-time`), `process` and `net` (the
@@ -482,6 +477,19 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   `OpenOptions`, `BufWriter`, `Path::components` / `iter`, `canonicalize`,
   `{:?}` of `File` / `Metadata` / `FileType` (platform-specific). Differences:
   [borrowck-gaps.md](borrowck-gaps.md#outside-the-borrow-checker-known-differences).
+
+### Async embedding
+
+The host registers async functions with `Engine::async_fn` and awaits
+`Engine::run_async`. The VM parks the calling fiber until that function's
+future resolves. Scripts use ordinary calls and receive `Result<T, String>`.
+The script language does not yet include `async` or `.await`.
+
+In this mode `std::thread::sleep` parks its fiber and uses a real timer. Tokio
+supplies the default timer. The host can replace it with `Engine::async_sleep`
+or select virtual sleep with `Engine::virtual_async_sleep(true)`. Timeouts count
+real time spent waiting. `Engine::set_interrupt` can stop either run mode at
+VM checkpoints. [Tokio example](../README.md#embedding-with-an-async-host) · [Embedding API](embedding.md#async-host-functions)
 
 ### 6.1 Batteries
 

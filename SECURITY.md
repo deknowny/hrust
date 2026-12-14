@@ -19,7 +19,7 @@ Report it privately through GitHub's [security advisories](https://github.com/de
 
 Without a permission, a program that names the capability is rejected before it runs (error H013); a path, host or program outside the grant is an ordinary `io::Error` of kind `PermissionDenied`.
 
-Resources are bounded on request (`--max-steps`, `--max-memory`; in an embedding `Engine::fuel`, `memory`, `timeout`). The compiler rejects programs nested deeper than 512 levels instead of overflowing the host's stack. A panic, a limit or an internal error ends the run with an exit code; it never crashes the host.
+Resources are bounded on request (`--max-steps`, `--max-memory`; in an embedding `Engine::fuel`, `memory`, `timeout`). The compiler rejects programs nested deeper than 512 levels instead of overflowing the host's stack. Script panics, execution limits and handled internal errors end the run with an exit code.
 
 ## What it does not protect
 
@@ -27,8 +27,8 @@ Resources are bounded on request (`--max-steps`, `--max-memory`; in an embedding
 - **Granted programs run outside the sandbox.** `--allow-run=git` lets the script run `git` with any arguments, and `git` can do anything you can. Grant `--allow-run` only to programs you would let the script's author run.
 - **`--allow-all` (`-A`) turns the sandbox off.**
 - **The path check and the file operation are separate system calls.** Another process that replaces a directory with a symlink between the two can redirect the operation. Do not grant write access to a directory an attacker can also write to.
-- **Compile time is not limited.** Checking a very long function body takes time growing faster than linearly; cap the size of untrusted sources (64 KiB compiles in well under a second).
-- **Blocking calls are not interrupted.** The wall-time limit is checked between steps; a program waiting on a socket, a child process or a host function is stopped when that call returns.
+- **The CLI has no compile-time limit.** An embedding `Engine` defaults to a 10-second compilation budget (`Engine::compile_timeout`). Limit the size of untrusted source inputs.
+- **Synchronous blocking calls run until they return.** The wall-time limit stops VM execution at checkpoints. In `run_async` the limit also stops waits on async functions and sleep timers.
 - **Snapshots are trusted input.** `hrust resume` restores a `.hsnap` written by hrust; it checks the format, version and program hash, but a crafted file is not a supported attack surface. Resume only snapshots you wrote.
 - **Native builds are not sandboxed.** A `.hrs` program compiled with cargo against `hrust-std` checks the same permissions, but that only guards against mistakes: anything compiled by rustc can call the real std.
 

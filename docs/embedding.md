@@ -1,7 +1,8 @@
 # Embedding hrust
 
-`hrust` (the core crate, no dependencies) runs `.hrs` programs inside a host
-application. Everything the host decides about the programs lives in one
+`hrust` runs `.hrs` programs inside a host application. The default `tokio-timer`
+feature provides timers for async runs. The core VM builds without dependencies
+with `default-features = false` and no optional features. Everything the host decides about the programs lives in one
 value, `hrust::engine::Engine`:
 
 - **permissions** — the CLI's `--allow-*` flags as `hrust::perms::Permissions`,
@@ -38,6 +39,7 @@ impl Engine {
     pub fn compile_file(&self, path: &str) -> Result<Script, Diag>;                // with `mod name;` files
     pub fn compile_with(&self, src: &str, name: &str, read: &SourceReader) -> Result<Script, Diag>;
     pub fn run(&self, script: &Script, args: &[&str]) -> Outcome;                  // output captured
+    pub fn run_async(&self, script: &Script, args: &[&str]) -> impl Future<Output = Outcome> + Send + 'static;
     pub fn eval(&self, src: &str, name: &str, args: &[&str]) -> Result<Outcome, Diag>;
 }
 
@@ -45,7 +47,7 @@ pub enum HostType { Unit, Bool, Int, Float, Str, Bytes, Strs }
 pub enum HostValue { Unit, Bool(bool), Int(i64), Float(f64), Str(String), Bytes(Vec<u8>), Strs(Vec<String>) }
 
 pub struct Outcome { pub stdout: Vec<u8>, pub stderr: String, pub exit: Exit, pub code: i32, pub snapshot: Option<Vec<u8>>, pub fuel_used: u64 }
-pub enum Exit { Code(i32), Panic, OutOfFuel, OutOfMemory, Snapshot, Timeout }   // #[non_exhaustive]
+pub enum Exit { Code(i32), Panic, OutOfFuel, OutOfMemory, Snapshot, Timeout, Interrupted }   // #[non_exhaustive]
 
 // permissions: everything denied, then what the scripts may do
 let perms = Permissions::new().allow_read("data").allow_write("out").allow_run("git").allow_env("HOME");
@@ -55,10 +57,9 @@ let perms = Permissions::from_flags(["--allow-read=data", "--allow-net=api.examp
 `Outcome::exit` says why the run ended; `Outcome::code` is its exit code: the program's own (`0`, `process::exit(n)`),
 `1` for `main` returning `Err`, `101` on panic, `102` fuel exhausted
 (`EXIT_FUEL`), `103` memory limit (`EXIT_MEMORY`), `105` wall-time limit
-(`EXIT_TIMEOUT`). The reason is also the last line of `stderr`
-(`error: time limit exceeded (200 ms) at main.hrs:3:5`). A program never
-crashes the host: every limit, every panic and an internal error of hrust
-(H900) end the run with an outcome.
+(`EXIT_TIMEOUT`), or `106` when the interrupt hook returns `Stop` (`EXIT_INTERRUPTED`).
+The reason is also the last line of `stderr`. Script panics and handled internal
+errors (H900) end the run with an outcome.
 
 ### Host functions
 
@@ -105,13 +106,48 @@ fn main() {
   `fs`, `process`, ...) or a battery (`serde_json`, `regex`, `humantime`,
   `ureq`); `register_fn` panics otherwise. Registering a path again replaces
   the function. Group functions by module (`ci::run`, `ci::read`, `kv::get`).
-- Closures are `Send + Sync` and may hold state (`Arc<Mutex<..>>`); calls
-  happen on the thread that called `Engine::run`, in program order.
+- Closures are `Send + Sync` and may hold state (`Arc<Mutex<..>>`). In `run`,
+  synchronous host functions run on the calling thread. In `run_async`, they
+  run on that script's VM worker.
+
+### Async host functions
+
+`Engine::async_fn(path, params, ret, |args| async move { … })` receives a
+`Vec<HostValue>` and returns a `Send` future with output `Result<HostValue, String>`.
+A script calls it as `module::name(args)` and handles `Result<T, String>` just as
+for `register_fn`. Calling an async host function with `run` returns an error to
+the script. [Tokio example](../README.md#embedding-with-an-async-host)
+
+`Engine::run_async` owns a worker thread per run so VM stacks and callbacks can
+stay parked. The executor polling the returned `Send` future also polls its async
+host functions. You can `.await` several runs together or pass them to
+`tokio::spawn`. Keep code inside these host futures nonblocking for the executor.
+
+`std::thread::sleep` in `run_async` parks the calling fiber and awaits a real
+`tokio::time::sleep` with the default Cargo feature and Tokio time enabled. For
+another runtime or feature configuration, set `Engine::async_sleep` to a closure
+from `Duration` to a `Send` future returning `()`. Use
+`Engine::virtual_async_sleep(true)` to advance the logical clock without a real
+wait. `run` keeps virtual sleep. Waiting itself uses no fuel. Reading the real
+clock from a script still requires `--allow-time`.
+
+`Engine::timeout` includes waits for sleep timers and async calls. Dropping the
+run future drops pending host futures and requests that the worker stop at its
+next checkpoint. `Engine::set_interrupt(|| Interrupt::Continue)` installs a
+checkpoint hook for either run mode. Return `Interrupt::Stop` to end the run with
+`Exit::Interrupted`. The hook also runs at startup.
+
+An empty script channel can park while another fiber awaits host input and sends
+the result. For host input, register an async function that receives from your
+own channel. `stdin`, sockets and synchronous host functions still perform
+blocking I/O on the VM worker. Such a call must return before the worker can
+stop. `.hsnap` snapshots are available through the synchronous runner. Async
+runs do not serialize live host futures or timer waits.
 
 ### Permissions
 
 `Permissions::default()` denies everything; `parse_flag` takes the CLI's
-flags (`--allow-fs=PATH`, `--allow-net=HOST`, `--allow-run=PROG`,
+flags (`--allow-read=PATH`, `--allow-write=PATH`, `--allow-net=HOST`, `--allow-run=PROG`,
 `--allow-env`, `--allow-time`, `--epoch=SECS`). A program that names a denied
 capability (`std::fs`, `std::net`, `std::process`, `env::var`, `ureq`) does
 not compile (H013); with a grant, every path, host and program is checked on
@@ -130,7 +166,7 @@ the source, the arguments and the host functions' answers.
 | wall time of one run | `timeout` | none | 105 |
 | call depth | — | 20 000 frames | 101 |
 
-Compile and run on a thread with a large stack: at least 64 MiB
+Compile and call `Engine::run` on a thread with a large stack: at least 64 MiB
 (`std::thread::Builder::new().stack_size(64 << 20)`). The VM itself does not recurse
 deeply, but natives that walk deep values (formatting, comparison) do, and
 the compiler recurses over the syntax tree. The tree is bounded: deeper than
@@ -138,9 +174,8 @@ the compiler recurses over the syntax tree. The tree is bounded: deeper than
 method chains, blocks, types or patterns, or delimiters, a program is
 rejected with H010 instead of overflowing the host's stack.
 
-Compilation has no fuel or time limit; its time grows faster than linearly
-with the length of one function body. Cap the size of untrusted sources
-before compiling (64 KiB compiles in well under a second).
+Compilation has its own wall-time budget, 10 seconds by default. Change it with
+`Engine::compile_timeout`. Limit the size of untrusted sources before compiling.
 
 ## Example: a CI runner host
 
@@ -242,7 +277,7 @@ Choices behind it:
 - Hard limits on every axis: fuel and memory are exact and cheap; the wall
   time catches host functions that are slow; output is in memory, so cap it
   by the memory limit or check `stdout.len()`.
-- The implementation is `#![forbid(unsafe_code)]` and has no dependencies; a
+- The VM is `#![forbid(unsafe_code)]` and builds without dependencies with default features disabled. A
   script can exhaust only its own limits. Run untrusted scripts on a worker
   thread (or process) per script with a large stack, and treat
   `Outcome::stderr` as untrusted text when you show it.

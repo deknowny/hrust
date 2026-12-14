@@ -1,5 +1,8 @@
 # Releasing
 
+Wait for the owner’s approval before tagging, publishing a GitHub release or
+publishing to crates.io or Homebrew.
+
 1. CHANGELOG.md: move "unreleased" to the version and date; versions in
    `Cargo.toml` and `hrust-cli/Cargo.toml` (and the `hrust` dependency of
    `hrust-cli`) match.
@@ -19,6 +22,6 @@
    the `package` CI job runs `cargo package --list` for every crate.
 6. Homebrew: the formula in the `deknowny/homebrew-tap` repository points at
    the release archives and their SHA-256 sums.
-
-Nothing of this is done without the owner's go-ahead: publishing a release,
-a crate or a formula is public and cannot be taken back.
+7. Verify `cargo install hrust-cli`, the packaged binary and `install.sh` on
+   clean machines. Add public installation commands to the README as each
+   channel is available. Link the Homebrew formula after it is live.
