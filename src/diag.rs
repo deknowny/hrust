@@ -90,11 +90,18 @@ impl Diag {
             let lead: String = text.chars().take(col).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
             let rest: Vec<char> = text.chars().skip(col).collect();
             let word = |c: &char| c.is_alphanumeric() || *c == '_';
-            let len = match rest.first() {
+            // a name, with the rest of its path (`std::fs::read`)
+            let mut len = match rest.first() {
                 Some(c) if word(c) => rest.iter().take_while(|c| word(c)).count(),
-                Some(_) => 1,
-                None => 1,
+                _ => 1,
             };
+            while rest.first().is_some_and(word)
+                && rest.get(len) == Some(&':')
+                && rest.get(len + 1) == Some(&':')
+                && rest.get(len + 2).is_some_and(word)
+            {
+                len += 2 + rest[len + 2..].iter().take_while(|c| word(c)).count();
+            }
             out.push_str(&format!("{} |\n{} | {}\n{} | {}{}\n", pad, line, text, pad, lead, "^".repeat(len)));
         }
         if let Some(help) = &self.help {

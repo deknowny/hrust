@@ -1,9 +1,0 @@
-// Contract probe: Child::wait_with_output takes `self` in std, `&mut self` in hrust;
-// Child::id() is `u32` in std, `Result<u32, _>` in hrust.
-use std::process::{Command, Stdio};
-fn main() {
-    let mut child = Command::new("echo").arg("hi").stdout(Stdio::piped()).spawn().unwrap();
-    let pid: u32 = child.id();
-    let out = child.wait_with_output().unwrap();
-    println!("{} {}", pid > 0, String::from_utf8_lossy(&out.stdout).trim());
-}

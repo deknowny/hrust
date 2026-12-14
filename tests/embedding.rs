@@ -405,3 +405,19 @@ fn main() -> Result<(), String> {{
     let bad = source.replace("t.len()", "s.len()");
     assert_eq!(hrust::check_source(&bad).err().unwrap().code, "H020");
 }
+
+/// What std does not have is not under `std::` (it is in `hrust_os`), so a
+/// program hrust accepts compiles with the real std.
+#[test]
+fn hrust_only_apis_are_not_in_std() {
+    let mut e = Engine::new();
+    e.permissions(Permissions::new().allow_run_anything().allow_write_anywhere());
+    for src in [
+        "fn main() { let _ = std::process::pending_signal(); }",
+        "fn main() { let _ = std::fs::write_atomic(\"x\", b\"y\"); }",
+        "use std::process::Command;\nfn main() { let _ = Command::new(\"x\").__hrust_process_group(true); }",
+    ] {
+        let r = compile_error(e.clone(), src);
+        assert!(r.contains("H002"), "{}\n{}", src, r);
+    }
+}

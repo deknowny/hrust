@@ -187,7 +187,13 @@ impl Resolver {
                     }
                 }
             }
-            let where_ = if cur.is_empty() { "the crate root".to_string() } else { format!("module `{}`", cur) };
+            // a std overlay battery is named as the std module it serves
+            let shown = crate::batteries::STD_OVERLAYS
+                .iter()
+                .find(|o| o.1 == cur)
+                .map(|o| format!("std::{}", o.0))
+                .unwrap_or_else(|| cur.to_string());
+            let where_ = if cur.is_empty() { "the crate root".to_string() } else { format!("module `{}`", shown) };
             return Err(Diag::new("H002", format!("cannot find `{}` in {}", name, where_), pos));
         }
         Ok(Some((i, Target::Module(cur))))

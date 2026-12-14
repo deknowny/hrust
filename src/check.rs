@@ -3849,6 +3849,9 @@ impl Checker {
     fn show_keep_ref(&self, t: &Ty) -> String {
         match self.resolve_keep_ref(t) {
             Ty::Ref(m, inner) => format!("&{}{}", if m { "mut " } else { "" }, self.show_keep_ref(&inner)),
+            // unresolved literals, as rustc names them
+            Ty::Var(v) if self.vars[v as usize].kind == VarKind::Int => "{integer}".to_string(),
+            Ty::Var(v) if self.vars[v as usize].kind == VarKind::Float => "{float}".to_string(),
             _ => self.show(t),
         }
     }

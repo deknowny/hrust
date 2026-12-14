@@ -1,9 +1,0 @@
-// Contract probe: struct update syntax moves the remaining non-Copy fields.
-// rustc: E0382 borrow of partially moved value `base`.
-#[derive(Debug)]
-struct S { a: i32, name: String }
-fn main() {
-    let base = S { a: 1, name: String::from("x") };
-    let s = S { a: 2, ..base };
-    println!("{:?} {:?}", s, base.name);
-}

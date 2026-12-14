@@ -1,9 +1,0 @@
-// Contract probe: hrust-only APIs under std::. rustc with the real std: E0425/E0599.
-use std::process::Command;
-fn main() {
-    let mut c = Command::new("echo");
-    c.arg("hi").stderr_to_stdout();
-    let sig = std::process::pending_signal();
-    println!("{}", sig);
-    std::fs::write_atomic("out.txt", b"x").unwrap();
-}

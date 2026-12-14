@@ -1,0 +1,5 @@
+#!/usr/bin/env hrust
+// rustc skips a first line starting with `#!` (not `#![`); so does hrust
+fn main() {
+    println!("ok");
+}
