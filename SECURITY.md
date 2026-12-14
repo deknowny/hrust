@@ -23,6 +23,7 @@ Resources are bounded on request (`--max-steps`, `--max-memory`; in an embedding
 
 ## What it does not protect
 
+- **`--allow-run=NAME` means the file `NAME` is in the host's `PATH`.** The script's program is resolved the same way (a path to its real file) and must be that file; hrust starts the resolved path, so `/tmp/git` or a `PATH` the script sets for the child cannot stand in for `git`.
 - **Granted programs run outside the sandbox.** `--allow-run=git` lets the script run `git` with any arguments, and `git` can do anything you can. Grant `--allow-run` only to programs you would let the script's author run.
 - **`--allow-all` (`-A`) turns the sandbox off.**
 - **The path check and the file operation are separate system calls.** Another process that replaces a directory with a symlink between the two can redirect the operation. Do not grant write access to a directory an attacker can also write to.

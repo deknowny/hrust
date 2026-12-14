@@ -1119,10 +1119,11 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "env::args" => n(|vm, _, _| Ok(seq(vm.perms.args.iter().map(|s| Value::str(s.clone())).collect()))),
         "identity_unit" => n(|_, _, _| Ok(Value::Unit)),
         "rt.process_run" => n(|vm, a, _| {
-            let program = sv(&vm.arg(a, 0)?)?.s.clone();
-            if let Err(m) = vm.perms.check_run(&program) {
-                return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
-            }
+            let named = sv(&vm.arg(a, 0)?)?.s.clone();
+            let program = match vm.perms.check_run(&named) {
+                Ok(p) => p,
+                Err(m) => return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)))),
+            };
             fn strs(v: &Value) -> VResult<Vec<String>> {
                 vv(v)?.v.iter().map(|x| sv(x).map(|s| s.s.clone())).collect()
             }
@@ -1193,10 +1194,11 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(Value::ok(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64), bytes(so), bytes(se)])))
         }),
         "rt.process_spawn" => n(|vm, a, _| {
-            let program = native_string(&vm.arg(a, 0)?)?;
-            if let Err(message) = vm.perms.check_run(&program) {
-                return Ok(denied_io(message));
-            }
+            let named = native_string(&vm.arg(a, 0)?)?;
+            let program = match vm.perms.check_run(&named) {
+                Ok(p) => p,
+                Err(message) => return Ok(denied_io(message)),
+            };
             let mut envs = Vec::new();
             for pair in vv(&vm.arg(a, 2)?)?.v.iter() {
                 let fields = pair.fields().ok_or_else(|| type_err("pair", pair))?;

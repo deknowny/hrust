@@ -47,6 +47,32 @@ pub fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// The real file a program name or path starts: a bare name is looked up in
+/// the host's `PATH`, as a shell would; `None` if there is no such file.
+pub fn resolve_program(program: &str) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
+        return normalize(Path::new(program)).canonicalize().ok().filter(|p| p.is_file());
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return candidate.canonicalize().ok();
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{}.exe", program));
+            if exe.is_file() {
+                return exe.canonicalize().ok();
+            }
+        }
+    }
+    None
+}
+
 /// Add an item to a grant list, unless it already grants everything.
 fn add<T>(slot: &mut Option<Vec<T>>, item: T) {
     match slot {
@@ -226,21 +252,26 @@ impl Permissions {
         }
     }
 
-    /// Check that `program` may be run (`--allow-run[=NAME,..]`): an allowed
-    /// name matches the program as given or its file name.
-    pub fn check_run(&self, program: &str) -> Result<(), String> {
+    /// Check that `program` may be run (`--allow-run[=PROGRAM,..]`) and return
+    /// what to start. With a list, the program is resolved first — a bare
+    /// name through the host's `PATH`, a path to the real file — and must be
+    /// the file an allowed entry resolves to; the resolved path is started,
+    /// so neither a look-alike (`/tmp/git` for `git`) nor a `PATH` the script
+    /// sets for the child can substitute another program.
+    pub fn check_run(&self, program: &str) -> Result<String, String> {
         let list = match &self.run {
             None => return Err(format!("hrust: running \"{}\" requires --allow-run", program)),
             Some(l) => l,
         };
         if list.is_empty() {
-            return Ok(());
+            return Ok(program.to_string());
         }
-        let base = Path::new(program).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-        if list.iter().any(|x| x == program || *x == base) {
-            return Ok(());
+        let denied = || format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(","));
+        let target = resolve_program(program).ok_or_else(denied)?;
+        if list.iter().any(|x| resolve_program(x).as_ref() == Some(&target)) {
+            return Ok(target.to_string_lossy().into_owned());
         }
-        Err(format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(",")))
+        Err(denied())
     }
 
     /// Check that `host:port` may be connected to (`--allow-net[=HOST[:PORT],..]`).

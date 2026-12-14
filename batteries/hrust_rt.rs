@@ -97,7 +97,7 @@ pub fn process_run(
     stdin: Vec<u8>,
     modes: (u8, u8, u8),
 ) -> Result<(i32, i32, Vec<u8>, Vec<u8>), std::io::Error> {
-    grant().check_run(&program).map_err(denied)?;
+    let program = grant().check_run(&program).map_err(denied)?;
     let mut cmd = Command::new(&program);
     cmd.args(&args);
     if clear {
@@ -149,7 +149,7 @@ pub fn process_spawn(
     paths: (String, String, String),
     merge_stderr: bool,
 ) -> std::io::Result<u64> {
-    grant().check_run(&program).map_err(denied)?;
+    let program = grant().check_run(&program).map_err(denied)?;
     let checked = |path: String, check: fn(&str) -> std::io::Result<std::path::PathBuf>| {
         if path.is_empty() { Ok(None) } else { check(&path).map(Some) }
     };
