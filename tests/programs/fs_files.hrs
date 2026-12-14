@@ -1,0 +1,106 @@
+// hrust-args: --allow-read=target/hrust-fs-files --allow-write=target/hrust-fs-files
+// std::fs::File, io::Read / Write / BufRead, read_dir, metadata, paths as arguments.
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+
+fn count_lines(path: &Path) -> io::Result<usize> {
+    let reader = BufReader::new(File::open(path)?);
+    let mut n = 0;
+    for line in reader.lines() {
+        let line = line?;
+        if !line.is_empty() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn main() -> io::Result<()> {
+    let dir = PathBuf::from("target/hrust-fs-files");
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    fs::create_dir_all(dir.join("sub"))?;
+
+    // write: write_all, write!, writeln!, flush
+    let notes = dir.join("notes.txt");
+    let mut f = File::create(&notes)?;
+    f.write_all(b"first line\n")?;
+    writeln!(f, "second {}", 2)?;
+    write!(f, "third\r\n\nlast")?;
+    let n = f.write("!".as_bytes())?;
+    f.flush()?;
+    println!("wrote {} more, len {}", n, f.metadata()?.len());
+
+    // read: read_to_string, read_to_end, read
+    let mut text = String::new();
+    File::open(&notes)?.read_to_string(&mut text)?;
+    println!("{:?}", text);
+    let mut bytes = Vec::new();
+    let got = File::open(&notes)?.read_to_end(&mut bytes)?;
+    println!("{} bytes, ends with {:?}", got, &bytes[got - 5..]);
+    let mut head = [0u8; 5];
+    let mut g = File::open(&notes)?;
+    let k = g.read(&mut head)?;
+    println!("read {} {:?}", k, String::from_utf8_lossy(&head[..k]));
+
+    // BufReader: read_line, lines
+    let mut r = BufReader::new(File::open(&notes)?);
+    let mut line = String::new();
+    let k = r.read_line(&mut line)?;
+    println!("read_line {} {:?}", k, line);
+    let rest: Vec<String> = r.lines().map(|l| l.unwrap()).collect();
+    println!("rest {:?}", rest);
+    println!("non-empty lines: {}", count_lines(&notes)?);
+
+    // path arguments: &str, String, &String, &Path, PathBuf, &PathBuf
+    let s = format!("{}/a.txt", dir.display());
+    fs::write(&s, "aaa")?;
+    fs::write(s.clone(), "aaaa")?;
+    fs::write(dir.join("b.txt"), vec![98u8; 3])?;
+    fs::write(Path::new("target/hrust-fs-files/sub/c.txt"), "c")?;
+    fs::copy(&s, dir.join("sub").join("d.txt"))?;
+    println!("{} {}", fs::read_to_string(&s)?, fs::read_to_string(dir.join("b.txt"))?);
+
+    // metadata
+    let m = fs::metadata(&dir)?;
+    println!("dir: is_dir {} is_file {}", m.is_dir(), m.is_file());
+    let m = fs::metadata(dir.join("b.txt"))?;
+    println!("b.txt: is_file {} len {} type file {}", m.is_file(), m.len(), m.file_type().is_file());
+    println!("missing: {:?}", fs::metadata(dir.join("missing")).is_err());
+    println!("{} {} {}", dir.join("sub").is_dir(), dir.join("a.txt").is_file(), dir.join("nope").exists());
+
+    // read_dir: the order is the OS's, so sort
+    let mut names: Vec<String> = fs::read_dir(&dir)?.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    println!("{:?}", names);
+    let mut entries = Vec::new();
+    for entry in fs::read_dir("target/hrust-fs-files/sub")? {
+        let entry = entry?;
+        let kind = if entry.file_type()?.is_dir() { "dir" } else { "file" };
+        entries.push(format!("{} {} {} {}", entry.path().display(), kind, entry.metadata()?.len(), entry.file_name() == "c.txt"));
+    }
+    entries.sort();
+    println!("{:#?}", entries);
+    let relative = dir.join("sub").join("..").join("sub");
+    let mut listed = Vec::new();
+    for entry in fs::read_dir(&relative)? {
+        let entry: fs::DirEntry = entry?;
+        listed.push(entry.path().parent().unwrap().as_os_str() == relative.as_os_str());
+    }
+    println!("entry parents: {:?}", listed);
+    let mut paths: Vec<PathBuf> = dir.read_dir()?.map(|e| e.unwrap().path()).collect();
+    paths.sort();
+    println!("{:?}", paths);
+
+    // errors are io::Error values
+    match File::open(dir.join("missing.txt")) {
+        Ok(_) => println!("unexpected"),
+        Err(e) => println!("open: {}", e),
+    }
+
+    fs::remove_dir_all(&dir)?;
+    println!("cleaned {}", !dir.exists());
+    Ok(())
+}

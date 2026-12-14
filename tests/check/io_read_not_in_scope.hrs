@@ -1,0 +1,13 @@
+// ERROR H012 6:10
+// rustc: E0599 6:10
+fn read_all(mut file: std::fs::File) -> String {
+    let mut s = String::new();
+    file
+        .read_to_string(&mut s)
+        .unwrap();
+    s
+}
+
+fn main() {
+    let _ = read_all;
+}

@@ -1,0 +1,7 @@
+// hrust-args: --allow-write
+// File::open needs --allow-read, even with --allow-write (H013 in both modes).
+use std::fs::File;
+
+fn main() {
+    println!("{}", File::open("Cargo.toml").is_ok());
+}

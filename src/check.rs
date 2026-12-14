@@ -329,6 +329,9 @@ enum Pending {
 }
 
 pub struct Checker {
+    /// fresh type variables of `AsPath` / `AsOsStr` parameters of built-in
+    /// signatures (checked as `AsRef<Path>` / `AsRef<OsStr>` by `check_args`)
+    path_params: Vec<(u32, &'static str)>,
     adts: Vec<AdtDef>,
     traits: Vec<TraitDef>,
     impls: Vec<ImplDef>,
@@ -543,6 +546,23 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("fs::rename", "fs::rename"),
     ("fs::copy", "fs::copy"),
     ("fs::exists", "fs::exists"),
+    ("fs::read_dir", "fs::read_dir"),
+    ("fs::metadata", "fs::metadata"),
+    ("fs::symlink_metadata", "fs::symlink_metadata"),
+    ("fs::File", "File"),
+    ("fs::ReadDir", "ReadDir"),
+    ("fs::DirEntry", "DirEntry"),
+    ("fs::Metadata", "Metadata"),
+    ("fs::FileType", "FileType"),
+    ("path", "mod:path"),
+    ("path::Path", "Path"),
+    ("path::PathBuf", "PathBuf"),
+    ("path::StripPrefixError", "StripPrefixError"),
+    ("ffi", "mod:ffi"),
+    ("ffi::OsStr", "OsStr"),
+    ("ffi::OsString", "OsString"),
+    ("borrow", "mod:borrow"),
+    ("borrow::Cow", "Cow"),
     ("env", "mod:env"),
     ("env::var", "env::var"),
     ("env::vars", "env::vars"),
@@ -556,6 +576,10 @@ const STD_ITEMS: &[(&str, &str)] = &[
     ("io::Write", "trait:io::Write"),
     ("io::BufRead", "trait:io::BufRead"),
     ("io::prelude", "mod:io::prelude"),
+    ("io::prelude::Read", "trait:io::Read"),
+    ("io::prelude::Write", "trait:io::Write"),
+    ("io::prelude::BufRead", "trait:io::BufRead"),
+    ("io::BufReader", "BufReader"),
     ("process", "mod:process"),
     ("process::exit", "process::exit"),
 ];
@@ -617,6 +641,7 @@ impl Default for Checker {
 impl Checker {
     pub fn new() -> Checker {
         let mut c = Checker {
+            path_params: vec![],
             adts: vec![],
             traits: vec![],
             impls: vec![],
@@ -732,6 +757,8 @@ impl Checker {
     fn require(&self, cap: &str, what: &str, pos: Pos) -> CResult<()> {
         let ok = match cap {
             "fs" => self.perms.any_fs(),
+            "read" => self.perms.read.is_some(),
+            "write" => self.perms.write.is_some(),
             "env" => self.perms.env.is_some(),
             "time" => self.perms.time,
             "net" => self.perms.net.is_some(),
@@ -742,9 +769,9 @@ impl Checker {
             Ok(())
         } else {
             let (needs, help) = match cap {
-                "fs" => {
-                    ("file access", "run with `--allow-read` to read files, `--allow-write` to write them (`=PATH` limits either to PATH)")
-                }
+                "fs" => ("file access", "run with `--allow-read` and/or `--allow-write`"),
+                "read" => ("read access", "run with `--allow-read` (`--allow-read=PATH` limits it to PATH)"),
+                "write" => ("write access", "run with `--allow-write` (`--allow-write=PATH` limits it to PATH)"),
                 "net" => ("network access", "run with `--allow-net` (`--allow-net=HOST` limits it to HOST)"),
                 "run" => ("permission to run programs", "run with `--allow-run` (`--allow-run=PROGRAM` limits it to PROGRAM)"),
                 "env" => ("environment access", "run with `--allow-env` (`--allow-env=NAME` limits it to NAME)"),
@@ -884,6 +911,9 @@ impl Checker {
             (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) => true,
             // String derefs to str: accepted in both directions (lenient, see spec §1)
             (Ty::Str, Ty::App(Con::String, _)) | (Ty::App(Con::String, _), Ty::Str) => true,
+            // likewise `PathBuf` / `Path`, `OsString` / `OsStr`, `Cow<str>` / `str`
+            (Ty::App(c1, _), Ty::App(c2, _)) if owned_borrowed(*c1, *c2) => true,
+            (Ty::Str, Ty::App(Con::CowStr, _)) | (Ty::App(Con::CowStr, _), Ty::Str) => true,
             (Ty::Tuple(x), Ty::Tuple(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.unify_inner(p, q)),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify_inner(x, y),
             (Ty::Array(x, _), Ty::App(Con::Slice, ys)) | (Ty::App(Con::Slice, ys), Ty::Array(x, _)) => self.unify_inner(x, &ys[0]),
@@ -924,6 +954,8 @@ impl Checker {
             (Ty::Float(x), Ty::Float(y)) => x == y,
             (Ty::Bool, Ty::Bool) | (Ty::Char, Ty::Char) | (Ty::Str, Ty::Str) => true,
             (Ty::Str, Ty::App(Con::String, _)) | (Ty::App(Con::String, _), Ty::Str) => true,
+            (Ty::App(c1, _), Ty::App(c2, _)) if owned_borrowed(*c1, *c2) => true,
+            (Ty::Str, Ty::App(Con::CowStr, _)) | (Ty::App(Con::CowStr, _), Ty::Str) => true,
             (Ty::Tuple(x), Ty::Tuple(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.can_unify(p, q)),
             (Ty::Array(x, _), Ty::Array(y, _)) => self.can_unify(x, y),
             (Ty::App(c1, xs), Ty::App(c2, ys)) => {
@@ -1398,7 +1430,9 @@ impl Checker {
                 let rest = path[1..].join("::");
                 // capabilities are required by mention, not by reachability
                 if rest == "fs" || rest.starts_with("fs::") {
-                    self.require("fs", &format!("std::{}", rest), pos)?;
+                    for cap in fs_caps(rest.trim_start_matches("fs").trim_start_matches("::")) {
+                        self.require(cap, &format!("std::{}", rest), pos)?;
+                    }
                 }
                 if rest == "env::var" || rest == "env::vars" {
                     self.require("env", &format!("std::{}", rest), pos)?;
@@ -1993,6 +2027,16 @@ impl Checker {
                 }
                 match n {
                     "Pattern" => return Ok(self.fresh()),
+                    "AsPath" | "AsOsStr" => {
+                        let v = self.fresh();
+                        if let Ty::Var(id) = v {
+                            self.path_params.push((id, if n == "AsPath" { "AsRef<Path>" } else { "AsRef<OsStr>" }));
+                        }
+                        return Ok(v);
+                    }
+                    "CowStr" => return Ok(Ty::App(Con::CowStr, vec![])),
+                    "PathDisplay" => return Ok(Ty::App(Con::PathDisplay, vec![])),
+                    "ReadDir" => return Ok(read_dir_ty()),
                     "Iter" => {
                         let a = self.generic_args(last, 1, Some(env))?;
                         return Ok(Ty::App(Con::Iter, a));
@@ -2170,6 +2214,30 @@ impl Checker {
             "SystemTime" | "time::SystemTime" => Ty::App(Con::SystemTime, vec![]),
             "io::Error" => Ty::App(Con::IoError, vec![]),
             "FromUtf8Error" => Ty::App(Con::Utf8Error, vec![]),
+            "Path" => Ty::App(Con::Path, vec![]),
+            "PathBuf" => Ty::App(Con::PathBuf, vec![]),
+            "OsStr" => Ty::App(Con::OsStr, vec![]),
+            "OsString" => Ty::App(Con::OsString, vec![]),
+            "StripPrefixError" => Ty::App(Con::StripPrefixError, vec![]),
+            "File" => Ty::App(Con::File, vec![]),
+            "DirEntry" => Ty::App(Con::DirEntry, vec![]),
+            "Metadata" => Ty::App(Con::Metadata, vec![]),
+            "FileType" => Ty::App(Con::FileType, vec![]),
+            "ReadDir" => read_dir_ty(),
+            "BufReader" => {
+                let a = self.generic_args(last, 1, env)?;
+                if !matches!(self.resolve(&a[0]), Ty::App(Con::File, _) | Ty::Var(_)) {
+                    return Err(Diag::new("H010", "`BufReader` is supported over `File` only", p.pos));
+                }
+                Ty::App(Con::BufReader, a)
+            }
+            "Cow" => {
+                let a = self.generic_args(last, 1, env)?;
+                if !matches!(self.resolve(&a[0]), Ty::Str | Ty::Var(_)) {
+                    return Err(Diag::new("H010", "`Cow` is supported as `Cow<str>` only", p.pos));
+                }
+                Ty::App(Con::CowStr, vec![])
+            }
             "io::Result" => {
                 let a = self.generic_args(last, 1, env)?;
                 Ty::result(a[0].clone(), Ty::App(Con::IoError, vec![]))
@@ -3700,6 +3768,12 @@ impl Checker {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let lt = self.check_expr(l, None)?;
                 let rt = self.check_expr(r, Some(&strip_top(&lt)))?;
+                // `OsStr: PartialEq<str>` (and the reverse, and `OsString`)
+                let os = |t: &Ty| matches!(t, Ty::App(Con::OsStr | Con::OsString, _));
+                let (lr, rr) = (self.resolve(&lt), self.resolve(&rt));
+                if (os(&lr) && rr == Ty::Str) || (lr == Ty::Str && os(&rr)) {
+                    return Ok(Ty::Bool);
+                }
                 self.unify(&lt, &rt, r.pos)?;
                 let tr = if matches!(op, BinOp::Eq | BinOp::Ne) { "PartialEq" } else { "PartialOrd" };
                 self.pending.push(Pending::Trait(lt, tr, e.pos));
@@ -4157,6 +4231,12 @@ impl Checker {
         }
         let strict = std::mem::replace(&mut self.strict_args, false);
         for (a, p) in args.iter().zip(params.iter()) {
+            if let Ty::Var(id) = p {
+                if let Some(i) = self.path_params.iter().position(|x| x.0 == *id) {
+                    let (_, tr) = self.path_params.swap_remove(i);
+                    self.pending.push(Pending::Trait(p.clone(), tr, a.pos));
+                }
+            }
             let t = self.check_expr(a, Some(p))?;
             if strict {
                 self.check_level(p, &t, a.pos)?;
@@ -4463,28 +4543,41 @@ impl Checker {
                 return Ok(Some(Ty::iter(el)));
             }
             f if f.starts_with("fs::") => {
-                self.require("fs", &format!("std::{}", f), callee.pos)?;
+                for cap in fs_caps(f.trim_start_matches("fs::")) {
+                    self.require(cap, &format!("std::{}", f), callee.pos)?;
+                }
                 let io = |t: Ty| Ty::result(t, Ty::App(Con::IoError, vec![]));
-                let path = || Ty::Str;
+                // `P: AsRef<Path>`: &str, String, &Path, PathBuf, OsStr, ...
+                let p1 = self.fresh();
+                let p2 = self.fresh();
                 let (params, ret) = match f {
-                    "fs::read_to_string" => (vec![path()], io(Ty::string())),
-                    "fs::read" => (vec![path()], io(Ty::vec(Ty::Int(IntTy::U8)))),
+                    "fs::read_to_string" => (vec![p1], io(Ty::string())),
+                    "fs::read" => (vec![p1], io(Ty::vec(Ty::Int(IntTy::U8)))),
                     "fs::write" => {
                         let c = self.fresh();
-                        (vec![path(), c], io(Ty::unit()))
+                        (vec![p1, c], io(Ty::unit()))
                     }
-                    "fs::rename" => (vec![path(), path()], io(Ty::unit())),
-                    "fs::copy" => (vec![path(), path()], io(Ty::Int(IntTy::U64))),
-                    "fs::exists" => (vec![path()], io(Ty::Bool)),
+                    "fs::rename" => (vec![p1, p2], io(Ty::unit())),
+                    "fs::copy" => (vec![p1, p2], io(Ty::Int(IntTy::U64))),
+                    "fs::exists" => (vec![p1], io(Ty::Bool)),
                     "fs::create_dir" | "fs::create_dir_all" | "fs::remove_file" | "fs::remove_dir" | "fs::remove_dir_all" => {
-                        (vec![path()], io(Ty::unit()))
+                        (vec![p1], io(Ty::unit()))
                     }
+                    "fs::read_dir" => (vec![p1], io(read_dir_ty())),
+                    "fs::metadata" | "fs::symlink_metadata" => (vec![p1], io(Ty::App(Con::Metadata, vec![]))),
                     _ => {
                         let name = f.trim_start_matches("fs::");
                         return Err(Diag::new("H002", format!("cannot find function `{}` in module `std::fs`", name), callee.pos));
                     }
                 };
                 self.check_args(args, &params, pos, &format!("`{}`", f))?;
+                let n_paths = if matches!(f, "fs::rename" | "fs::copy") { 2 } else { 1 };
+                for (a, p) in args.iter().zip(params.iter()).take(n_paths) {
+                    self.pending.push(Pending::Trait(p.clone(), "AsRef<Path>", a.pos));
+                }
+                if f == "fs::write" {
+                    self.pending.push(Pending::Trait(params[1].clone(), "AsRef<[u8]>", args[1].pos));
+                }
                 self.native_call(callee, f, Aux::None);
                 return Ok(Some(ret));
             }
@@ -4622,6 +4715,16 @@ impl Checker {
                 }
                 return Ok(Some(Ty::string()));
             }
+            "PathBuf::from" | "OsString::from" => {
+                // `From<&T> where T: AsRef<OsStr>`, `From<String>`, `From<OsString>`, ...
+                if args.len() != 1 {
+                    return Err(Diag::new("H004", "function takes 1 argument", pos));
+                }
+                let t = self.check_expr(&args[0], None)?;
+                self.pending.push(Pending::Trait(t, "AsRef<OsStr>", args[0].pos));
+                self.native_call(callee, "identity", Aux::None);
+                return Ok(Some(Ty::App(if full == "PathBuf::from" { Con::PathBuf } else { Con::OsString }, vec![])));
+            }
             "String::from_utf8" => {
                 let t = self.check_expr(&args[0], Some(&Ty::vec(Ty::Int(IntTy::U8))))?;
                 self.unify(&Ty::vec(Ty::Int(IntTy::U8)), &t, args[0].pos)?;
@@ -4746,6 +4849,11 @@ impl Checker {
             // builtin assoc table
             let o_simple = o.rsplit("::").next().unwrap_or(o).to_string();
             if let Some(si) = self.assoc_sigs.iter().position(|s| s.kind == o_simple && s.name == name) {
+                match (o_simple.as_str(), name) {
+                    ("File", "open") => self.require("read", "std::fs::File::open", callee.pos)?,
+                    ("File", "create") => self.require("write", "std::fs::File::create", callee.pos)?,
+                    _ => {}
+                }
                 let (params, ret) = self.instantiate_sig(si, true, &HashMap::new(), None)?;
                 if let Some(ex) = expected {
                     if self.can_unify(ex, &ret) {
@@ -4885,6 +4993,17 @@ impl Checker {
             Ty::App(Con::SystemTime, _) => vec![("systemtime", m.clone()), ("any", m)],
             Ty::App(Con::Stdin, _) => vec![("stdin", m)],
             Ty::App(Con::Stdout, _) => vec![("stdout", m)],
+            Ty::App(Con::Path, _) => vec![("path", m.clone()), ("any", m)],
+            Ty::App(Con::PathBuf, _) => vec![("pathbuf", m.clone()), ("path", m.clone()), ("any", m)],
+            Ty::App(Con::OsStr, _) => vec![("osstr", m.clone()), ("any", m)],
+            Ty::App(Con::OsString, _) => vec![("osstring", m.clone()), ("osstr", m.clone()), ("any", m)],
+            Ty::App(Con::CowStr, _) => vec![("cow", m.clone()), ("str", m.clone()), ("any", m)],
+            Ty::App(Con::PathDisplay | Con::StripPrefixError, _) => vec![("any", m)],
+            Ty::App(Con::File, _) => vec![("file", m)],
+            Ty::App(Con::BufReader, _) => vec![("bufreader", m)],
+            Ty::App(Con::DirEntry, _) => vec![("direntry", m)],
+            Ty::App(Con::Metadata, _) => vec![("metadata", m.clone()), ("any", m)],
+            Ty::App(Con::FileType, _) => vec![("filetype", m.clone()), ("any", m)],
             Ty::App(Con::RefCell, a) => vec![("refcell", one(&a[0])), ("any", m)],
             Ty::App(Con::Cell, a) => vec![("cell", one(&a[0])), ("any", m)],
             _ => {
@@ -4927,6 +5046,38 @@ impl Checker {
         r
     }
 
+    /// Methods that touch the file system need its permission (H013), and the
+    /// methods of `io::Read` / `Write` / `BufRead` need the trait in scope (as
+    /// rustc's E0599).
+    fn builtin_method_gate(&self, key: &str, pos: Pos) -> CResult<()> {
+        let (kind, name) = key.split_once('.').unwrap_or((key, ""));
+        if matches!(kind, "path" | "pathbuf")
+            && matches!(name, "exists" | "is_file" | "is_dir" | "is_symlink" | "metadata" | "read_dir" | "canonicalize")
+        {
+            self.require("read", &format!("Path::{}", name), pos)?;
+        }
+        let tr = match (kind, name) {
+            ("file" | "bufreader", "read" | "read_to_string" | "read_to_end") => "Read",
+            ("file", "write" | "write_all" | "flush") => "Write",
+            ("bufreader", "read_line" | "lines") => "BufRead",
+            _ => return Ok(()),
+        };
+        let canon = format!("trait:io::{}", tr);
+        if !self.imports.values().any(|i| matches!(i, Import::Std(s) if *s == canon)) {
+            return Err(Diag::new(
+                "H012",
+                format!(
+                    "no method named `{}` found for struct `{}` in the current scope (add `use std::io::{};`)",
+                    name,
+                    if kind == "file" { "File" } else { "BufReader" },
+                    tr
+                ),
+                pos,
+            ));
+        }
+        Ok(())
+    }
+
     /// Find a builtin method: (native key, self kind, param types, return type, kind).
     fn lookup_builtin_method(&mut self, recv: &Ty, name: &str, pos: Pos) -> CResult<Option<BuiltinMethod>> {
         let kinds = self.kinds_for(recv);
@@ -4934,9 +5085,10 @@ impl Checker {
             if let Some(si) = self.sigs.iter().position(|s| s.kind == kind && s.name == name) {
                 let sk = self.sigs[si].self_kind;
                 let st = strip_top(&self.resolve(recv));
+                let key = format!("{}.{}", kind, name);
+                self.builtin_method_gate(&key, pos)?;
                 let (params, ret) = self.instantiate_sig(si, false, &binds, Some(&st))?;
-                let _ = pos;
-                return Ok(Some((format!("{}.{}", kind, name), sk, params, ret, kind)));
+                return Ok(Some((key, sk, params, ret, kind)));
             }
         }
         Ok(None)
@@ -6236,6 +6388,8 @@ impl Checker {
             Ty::App(Con::Option, a) => self.is_copy_ty(&a[0]),
             Ty::App(Con::Ordering, _) => true,
             Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
+            // unsized (only behind `&`, like `str`) or `Copy` in std
+            Ty::App(Con::Path | Con::OsStr | Con::FileType, _) => true,
             Ty::Param(p) => self.bounds_imply(&self.params[*p as usize].bounds, "Copy"),
             _ => false,
         }
@@ -6346,10 +6500,22 @@ impl Checker {
                         }
                         self.check_place_mut(target)?;
                     }
+                    Ty::App(Con::File, _) => {
+                        if !self.imports.values().any(|i| matches!(i, Import::Std(s) if s == "trait:io::Write")) {
+                            return Err(Diag::new("H012", "cannot write into `File`: add `use std::io::Write;`", target.pos));
+                        }
+                        if !matches!(self.resolve_keep_ref(&t), Ty::Ref(true, _)) {
+                            self.check_place_mut(target)?;
+                        }
+                        if let Some(f) = fmt {
+                            self.check_fmt_args(f)?;
+                        }
+                        return Ok(Ty::result(Ty::unit(), Ty::App(Con::IoError, vec![])));
+                    }
                     _ => {
                         return Err(Diag::new(
                             "H006",
-                            format!("cannot write into `{}` (only `fmt::Formatter` and `String`)", self.show(&t)),
+                            format!("cannot write into `{}` (only `fmt::Formatter`, `String` and `File`)", self.show(&t)),
                             target.pos,
                         ))
                     }
@@ -6694,6 +6860,10 @@ impl Checker {
                     (Ty::Char, Ty::Int(IntTy::U32)) | (Ty::Char, Ty::Int(IntTy::U64)) => "cast.char_int".into(),
                     (Ty::Int(IntTy::U8), Ty::Char) => "cast.u8_char".into(),
                     (Ty::Bool, Ty::Int(_)) => "cast.bool_int".into(),
+                    (a, Ty::App(Con::PathBuf, _)) if path_like(a) => "identity".into(),
+                    (Ty::Str | Ty::App(Con::String | Con::OsStr | Con::OsString | Con::PathBuf, _), Ty::App(Con::OsString, _)) => {
+                        "identity".into()
+                    }
                     (Ty::Var(_), Ty::Int(_)) | (Ty::Var(_), Ty::Float(_)) => {
                         self.unify(&s, &d, *pos)?;
                         "identity".into()
@@ -6783,11 +6953,20 @@ impl Checker {
                     Ty::App(Con::Rc, a) => return self.has_trait(&a[0], tr),
                     Ty::App(Con::RecvError | Con::TryRecvError | Con::SendError | Con::PoisonError, _) => true,
                     Ty::App(Con::IoError | Con::Utf8Error | Con::VarError | Con::SystemTimeError, _) => true,
+                    Ty::App(Con::CowStr | Con::PathDisplay | Con::StripPrefixError, _) => true,
                     Ty::Inst(..) => self.satisfies(t, &TraitRef::Std("DisplayImpl".into())),
                     Ty::Var(_) => true,
                     _ => false,
                 },
                 "Debug" => self.derives_all(t, "Debug"),
+                "AsRef<Path>" | "AsRef<OsStr>" => path_like(t) || matches!(t, Ty::Var(_)),
+                "AsRef<[u8]>" => match t {
+                    Ty::Str | Ty::Var(_) | Ty::App(Con::String, _) => true,
+                    Ty::App(Con::Vec | Con::Slice, a) => matches!(self.resolve(&a[0]), Ty::Int(IntTy::U8) | Ty::Var(_)),
+                    Ty::Array(e, _) => matches!(self.resolve(e), Ty::Int(IntTy::U8) | Ty::Var(_)),
+                    _ => false,
+                },
+                "Clone" => !matches!(t, Ty::App(Con::File | Con::BufReader | Con::DirEntry, _)),
                 "Hex" => matches!(t, Ty::Int(_) | Ty::Var(_)),
                 "Exp" => matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Var(_)),
                 "PartialEq" => self.derives_all(t, "PartialEq"),
@@ -6840,12 +7019,46 @@ impl Checker {
             Ty::Tuple(ts) => ts.iter().all(|x| self.derives_all(x, d)),
             Ty::Array(x, _) => self.derives_all(x, d),
             Ty::App(Con::Iter, _) | Ty::App(Con::Entry, _) | Ty::App(Con::Formatter, _) => false,
+            // std's impls (`Debug` of `File` / `Metadata` / `FileType` is platform-specific: not supported)
+            Ty::App(Con::File | Con::BufReader, _) => false,
+            Ty::App(Con::Metadata, _) => d == "Clone",
+            Ty::App(Con::FileType, _) => matches!(d, "Clone" | "Copy" | "PartialEq" | "Eq" | "Hash"),
+            Ty::App(Con::DirEntry | Con::PathDisplay, _) => d == "Debug",
+            Ty::App(Con::StripPrefixError, _) => matches!(d, "Debug" | "Clone" | "PartialEq" | "Eq"),
             Ty::App(_, args) => args.iter().all(|x| self.derives_all(x, d)),
             Ty::Fn(..) => false,
             Ty::Ref(_, x) => self.derives_all(x, d),
             _ => true,
         }
     }
+}
+
+/// Capabilities naming `std::fs::<name>` needs: reads need `--allow-read`,
+/// writes `--allow-write` (`copy` both), anything else (`use std::fs`, the
+/// types) one of them.
+fn fs_caps(name: &str) -> &'static [&'static str] {
+    match name {
+        "read_to_string" | "read" | "exists" | "metadata" | "symlink_metadata" | "read_dir" => &["read"],
+        "write" | "create_dir" | "create_dir_all" | "remove_file" | "remove_dir" | "remove_dir_all" | "rename" => &["write"],
+        "copy" => &["read", "write"],
+        _ => &["fs"],
+    }
+}
+
+/// An owned type and the unsized type it derefs to (unified like `String` / `str`).
+fn owned_borrowed(a: Con, b: Con) -> bool {
+    matches!((a, b), (Con::PathBuf, Con::Path) | (Con::Path, Con::PathBuf) | (Con::OsString, Con::OsStr) | (Con::OsStr, Con::OsString))
+}
+
+/// `std::fs::ReadDir`: an iterator of `io::Result<DirEntry>`.
+fn read_dir_ty() -> Ty {
+    Ty::iter(Ty::result(Ty::App(Con::DirEntry, vec![]), Ty::App(Con::IoError, vec![])))
+}
+
+/// Path-like types (`AsRef<Path>`, `AsRef<OsStr>`): `str`, `String`, `Path`,
+/// `PathBuf`, `OsStr`, `OsString`.
+fn path_like(t: &Ty) -> bool {
+    matches!(t, Ty::Str | Ty::App(Con::String | Con::Path | Con::PathBuf | Con::OsStr | Con::OsString, _))
 }
 
 fn a_first(t: &Ty) -> Option<Ty> {

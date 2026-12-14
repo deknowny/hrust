@@ -511,6 +511,70 @@ stdin fn lock(&self) -> Stdin
 stdin fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError>
 stdout fn flush(&mut self) -> Result<(), IoError>
 stdout fn lock(&self) -> Stdout
+path fn join(&self, p: AsPath) -> PathBuf
+path fn exists(&self) -> bool
+path fn is_file(&self) -> bool
+path fn is_dir(&self) -> bool
+path fn is_symlink(&self) -> bool
+path fn metadata(&self) -> Result<Metadata, IoError>
+path fn read_dir(&self) -> Result<ReadDir, IoError>
+path fn is_absolute(&self) -> bool
+path fn is_relative(&self) -> bool
+path fn has_root(&self) -> bool
+path fn file_name(&self) -> Option<&OsStr>
+path fn extension(&self) -> Option<&OsStr>
+path fn file_stem(&self) -> Option<&OsStr>
+path fn parent(&self) -> Option<&Path>
+path fn display(&self) -> PathDisplay
+path fn to_str(&self) -> Option<&str>
+path fn to_string_lossy(&self) -> CowStr
+path fn to_path_buf(&self) -> PathBuf
+path fn as_os_str(&self) -> &OsStr
+path fn starts_with(&self, p: AsPath) -> bool
+path fn ends_with(&self, p: AsPath) -> bool
+path fn strip_prefix(&self, p: AsPath) -> Result<&Path, StripPrefixError>
+path fn with_extension(&self, e: AsOsStr) -> PathBuf
+path fn with_file_name(&self, n: AsOsStr) -> PathBuf
+pathbuf fn push(&mut self, p: AsPath)
+pathbuf fn pop(&mut self) -> bool
+pathbuf fn set_extension(&mut self, e: AsOsStr) -> bool
+pathbuf fn set_file_name(&mut self, n: AsOsStr)
+pathbuf fn as_path(&self) -> &Path
+pathbuf fn into_os_string(self) -> OsString
+osstr fn to_str(&self) -> Option<&str>
+osstr fn to_string_lossy(&self) -> CowStr
+osstr fn to_os_string(&self) -> OsString
+osstr fn len(&self) -> usize
+osstr fn is_empty(&self) -> bool
+osstring fn into_string(self) -> Result<String, OsString>
+osstring fn push(&mut self, s: AsOsStr)
+osstring fn as_os_str(&self) -> &OsStr
+cow fn into_owned(self) -> String
+file fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError>
+file fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError>
+file fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize, IoError>
+file fn write(&mut self, buf: &[u8]) -> Result<usize, IoError>
+file fn write_all(&mut self, buf: &[u8]) -> Result<(), IoError>
+file fn flush(&mut self) -> Result<(), IoError>
+file fn metadata(&self) -> Result<Metadata, IoError>
+file fn sync_all(&self) -> Result<(), IoError>
+bufreader fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoError>
+bufreader fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError>
+bufreader fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize, IoError>
+bufreader fn read_line(&mut self, buf: &mut String) -> Result<usize, IoError>
+bufreader fn lines(self) -> Iter<Result<String, IoError>>
+direntry fn path(&self) -> PathBuf
+direntry fn file_name(&self) -> OsString
+direntry fn metadata(&self) -> Result<Metadata, IoError>
+direntry fn file_type(&self) -> Result<FileType, IoError>
+metadata fn is_dir(&self) -> bool
+metadata fn is_file(&self) -> bool
+metadata fn is_symlink(&self) -> bool
+metadata fn len(&self) -> u64
+metadata fn file_type(&self) -> FileType
+filetype fn is_dir(&self) -> bool
+filetype fn is_file(&self) -> bool
+filetype fn is_symlink(&self) -> bool
 duration fn as_secs(&self) -> u64
 duration fn as_millis(&self) -> u64
 duration fn as_micros(&self) -> u64
@@ -573,4 +637,11 @@ Duration fn from_nanos(s: u64) -> Duration
 Duration fn from_secs_f64(s: f64) -> Duration
 Duration fn new(s: u64, n: u32) -> Duration
 Cell fn new(x: T) -> Cell<T>
+Path fn new(s: AsOsStr) -> &Path
+PathBuf fn new() -> PathBuf
+OsStr fn new(s: AsOsStr) -> &OsStr
+OsString fn new() -> OsString
+File fn open(p: AsPath) -> Result<File, IoError>
+File fn create(p: AsPath) -> Result<File, IoError>
+BufReader fn new(f: File) -> BufReader<File>
 "#;

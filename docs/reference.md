@@ -435,7 +435,9 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   `--allow-time`) are off by default and the
   same for `run` and a cargo build with hrust-std (`HRUST_GRANT`). `check`
   rejects programs that use a capability they were not granted (error H013, by
-  mention: `use std::fs` alone needs `--allow-read` or `--allow-write`),
+  mention: `use std::fs` alone needs `--allow-read` or `--allow-write`; a
+  read such as `fs::read_to_string` or `File::open` needs `--allow-read`, a
+  write `--allow-write`),
   before running. Paths and
   hosts are checked at run time on every call: by the VM in `run`, by the
   hrust-std wrappers in a cargo build. A path outside
@@ -452,6 +454,34 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   `env::vars` lists only the granted ones. An empty value (`--allow-read=`)
   is an error, never "everything". In a cargo build this guards against
   mistakes, not against a malicious author; isolation is what `run` is for.
+- Files and paths, with std's names and signatures. `std::path`: `Path`
+  (`new`, `join`, `file_name`, `extension`, `file_stem`, `parent`,
+  `display`, `to_str`, `to_string_lossy`, `to_path_buf`, `as_os_str`,
+  `starts_with`, `ends_with`, `strip_prefix`, `with_extension`,
+  `with_file_name`, `is_absolute`, `is_relative`, `has_root`; `exists`,
+  `is_file`, `is_dir`, `is_symlink`, `metadata`, `read_dir`, which need
+  `--allow-read` and see nothing outside it), `PathBuf` (`new`, `from`,
+  `.into()`, `push`, `pop`, `set_extension`, `set_file_name`, `as_path`,
+  `into_os_string`, and `Path`'s methods), `StripPrefixError`; `std::ffi`:
+  `OsStr` (`new`, `to_str`, `to_string_lossy`, `to_os_string`, `len`,
+  `is_empty`, `== "str"`), `OsString` (`new`, `from`, `push`, `into_string`,
+  `as_os_str`); `to_string_lossy` is a `Cow<str>` (`into_owned`, `str`'s
+  methods). `{:?}` prints them as std does; `{}` on a `Path` is rejected as in
+  rustc (`.display()`). Paths order by components (`a/b` < `a-b`).
+  `std::fs::File` (`open`: `--allow-read`, `create`: `--allow-write`,
+  `metadata`, `sync_all`), `io::Read` (`read`, `read_to_string`,
+  `read_to_end`), `io::Write` (`write`, `write_all`, `flush`, `write!` /
+  `writeln!`), `io::BufReader<File>` (`new`, `io::BufRead`'s `read_line` and
+  `lines`, `Read`); the traits must be in scope (`use std::io::{Read,
+  Write}`, `use std::io::prelude::*`), as in rustc. `fs::read_dir` (an
+  iterator of `io::Result<DirEntry>`: `path`, `file_name`, `metadata`,
+  `file_type`; the order is the OS's, sort it), `fs::metadata`,
+  `fs::symlink_metadata`, `Metadata` / `FileType` (`is_dir`, `is_file`,
+  `is_symlink`, `len`, `file_type`). Every `std::fs` function takes any
+  `AsRef<Path>` (`&str`, `String`, `&Path`, `PathBuf`, ...). Not supported:
+  `OpenOptions`, `BufWriter`, `Path::components` / `iter`, `canonicalize`,
+  `{:?}` of `File` / `Metadata` / `FileType` (platform-specific). Differences:
+  [borrowck-gaps.md](borrowck-gaps.md#outside-the-borrow-checker-known-differences).
 
 ### 6.1 Batteries
 

@@ -235,6 +235,7 @@ impl<'a> Builder<'a> {
             Ty::App(Con::Option, a) => self.is_copy(&a[0]),
             Ty::App(Con::Ordering, _) => true,
             Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
+            Ty::App(Con::Path | Con::OsStr | Con::FileType, _) => true,
             Ty::Adt(a) => self.ck.adts[*a as usize].derives.contains("Copy"),
             Ty::Inst(a, args) => self.ck.adts[*a as usize].derives.contains("Copy") && args.iter().all(|x| self.is_copy(x)),
             Ty::Param(p) => self.ck.params[*p as usize].bounds.iter().any(|b| matches!(b, TraitRef::Std(n) if n == "Copy")),
@@ -245,6 +246,7 @@ impl<'a> Builder<'a> {
     pub fn may_ref(&self, t: &Ty) -> bool {
         match t {
             Ty::Ref(..) | Ty::Fn(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Var(_) | Ty::Str => true,
+            Ty::App(Con::Path | Con::OsStr | Con::CowStr | Con::PathDisplay, _) => true,
             Ty::App(Con::Iter, _) | Ty::App(Con::Entry, _) => true,
             Ty::App(_, ts) | Ty::Tuple(ts) => ts.iter().any(|x| self.may_ref(x)),
             Ty::Array(e, _) => self.may_ref(e),

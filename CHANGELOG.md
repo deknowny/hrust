@@ -19,6 +19,8 @@ The first stable release. It breaks compatibility with the 0.1 development versi
 
 ### Added
 
+- `std::path` (`Path`, `PathBuf`, `StripPrefixError`), `std::ffi` (`OsStr`, `OsString`), `std::fs::File` with `io::Read` / `io::Write` (and `write!` / `writeln!`), `io::BufReader<File>` with `read_line` / `lines`, `fs::read_dir` (`DirEntry`), `fs::metadata` / `symlink_metadata` (`Metadata`, `FileType`); every `std::fs` function takes any `AsRef<Path>`. `File::open`, `read_dir`, `metadata` and `Path::exists` & co. need `--allow-read`, `File::create` `--allow-write`; in a cargo build `hrust-std` checks `File`, `read_dir` and `metadata` too.
+- H013 names the access a `std::fs` call needs: a read needs `--allow-read`, a write `--allow-write` (it used to accept either flag for both).
 - `hrust FILE.hrs` runs a file; a `#!/usr/bin/env -S hrust run --allow-read` first line makes a script executable.
 - Compile errors show the source line with the construct underlined and a `= help:` line, as rustc does; a missing permission says what is missing and which flag grants it.
 - Unknown flags suggest the closest one (and the replacement of a removed flag).

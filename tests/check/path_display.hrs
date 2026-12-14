@@ -1,0 +1,6 @@
+// ERROR H006 5:20
+// rustc: E0277 5:20
+fn main() {
+    let p = std::path::PathBuf::from("a/b");
+    println!("{}", p);
+}

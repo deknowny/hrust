@@ -87,4 +87,19 @@ program of `tests/programs`. This file lists where it is known to differ.
   child's output to the end before `wait` / `wait_with_output` blocks where
   Rust would not ([process-io.md](process-io.md)). `wait` and
   `wait_with_output` close stdin, as std does.
-
+- **Files are closed at the end of the run.** Without `Drop`, a `File` stays
+  open until the program ends (a `BufReader`'s `lines()` closes it when it
+  has read the file); a program that opens many files without ending can
+  reach the OS's limit of open files where Rust would not.
+- **`BufReader::lines` reads the rest of the file at once** (as
+  `io::stdin().lines()` does), then yields the lines.
+- **Paths are UTF-8.** A file name that is not valid UTF-8 (from `read_dir`)
+  is converted lossily (`U+FFFD`); std keeps the bytes.
+- **`==` and `Hash` of `Path` / `PathBuf` compare the text**, std compares
+  components: `a//b` and `a/./b` equal `a/b` in std, not in hrust. Ordering
+  (`<`, `sort`, `BTreeMap`) is by components, as std.
+- **Directory iteration is eager in the VM.** `read_dir` collects entries and
+  per-entry errors before it returns. Use a sort when you need stable order.
+- **Methods on `Path` in a native build** use std directly. The `hrust-std`
+  wrappers check `fs::read_dir`, `fs::metadata` and `File::open` against
+  `--allow-read`. Native builds run with the host's permissions.

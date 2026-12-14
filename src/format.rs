@@ -340,6 +340,7 @@ impl<'p> Vm<'p> {
                 pad(if *k == 0 { "environment variable not found" } else { "environment variable was not valid unicode" }, spec, false)
             }
             (_, Ty::App(Con::SystemTimeError, _)) => pad("second time provided was later than self", spec, false),
+            (_, Ty::App(Con::StripPrefixError, _)) => pad("prefix not found", spec, false),
             (Value::Iter(rc), _) => {
                 let b = rc.borrow();
                 let mut s = String::new();
@@ -410,6 +411,22 @@ impl<'p> Vm<'p> {
                 }
             }
             Ty::App(Con::VarError, _) => return Ok(if v == Value::Variant(0) { "NotPresent" } else { "NotUnicode(..)" }.to_string()),
+            // `OsStr`'s Debug: quoted and escaped as a `str`
+            Ty::App(Con::Path | Con::PathBuf | Con::OsStr | Con::OsString | Con::PathDisplay, _) => {
+                if let Value::Str(s) = &v {
+                    return Ok(os_debug(&s.s));
+                }
+            }
+            Ty::App(Con::CowStr, _) => return self.debug(&v, &Ty::Str, spec),
+            Ty::App(Con::DirEntry, _) => {
+                if let Some(Value::Str(s)) = v.fields().and_then(|f| f.first().cloned()) {
+                    let p = os_debug(&s.s);
+                    return Ok(if pretty { format!("DirEntry(\n{},\n)", indent(&p)) } else { format!("DirEntry({})", p) });
+                }
+            }
+            Ty::App(Con::StripPrefixError, _) => {
+                return Ok(if pretty { "StripPrefixError(\n    (),\n)".to_string() } else { "StripPrefixError(())".to_string() })
+            }
             Ty::App(Con::Instant, _) | Ty::App(Con::SystemTime, _) => {
                 return Ok(format!(
                     "{}({:?})",
@@ -620,4 +637,10 @@ fn wrap_tuple(name: &str, parts: Vec<String>, pretty: bool) -> String {
     } else {
         format!("{}({})", name, parts.join(", "))
     }
+}
+
+/// `Debug` of an `OsStr` / `Path` holding UTF-8: as `str`'s (std's
+/// `Utf8Chunks` debug form escapes the same characters).
+fn os_debug(s: &str) -> String {
+    format!("{:?}", s)
 }

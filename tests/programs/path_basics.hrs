@@ -1,0 +1,83 @@
+// std::path and std::ffi without the file system: no permission needed.
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+fn describe(p: &Path) {
+    println!(
+        "{:?}: name {:?}, ext {:?}, stem {:?}, parent {:?}, abs {}",
+        p,
+        p.file_name(),
+        p.extension(),
+        p.file_stem(),
+        p.parent(),
+        p.is_absolute()
+    );
+}
+
+fn total_len(paths: &[PathBuf]) -> usize {
+    paths.iter().map(|p| p.to_str().unwrap().len()).sum()
+}
+
+fn main() {
+    for s in ["src/main.rs", "/usr/lib/libc.so.6", "archive.tar.gz", ".hidden", "dir/", "/", "", "a/b/..", "it's \"q\"\t.txt"] {
+        describe(Path::new(s));
+    }
+
+    let mut p = PathBuf::from("target");
+    p.push("hrust");
+    p.push("out.txt");
+    println!("{}", p.display());
+    println!("{:?} {:?}", p.with_extension("md"), p.with_file_name("other.rs"));
+    let changed = p.set_extension("json");
+    println!("set_extension {} -> {:?}", changed, p);
+    let popped = p.pop();
+    println!("pop {} -> {}", popped, p.display());
+    let mut root = PathBuf::from("/");
+    let popped = root.pop();
+    println!("pop at root {} -> {:?}", popped, root);
+    p.set_file_name("renamed");
+    println!("{}", p.display());
+    p.push("/abs");
+    println!("absolute push replaces: {}", p.display());
+
+    let base = Path::new("/home/user");
+    let full = base.join("docs").join("notes.md");
+    println!("{}", full.display());
+    println!("{:?}", full.strip_prefix(base));
+    println!("{:?}", full.strip_prefix("/etc").is_err());
+    match full.strip_prefix("/nope") {
+        Ok(r) => println!("unexpected {:?}", r),
+        Err(e) => println!("error: {} / {:?}", e, e),
+    }
+    println!("starts {} {} ends {} {}", full.starts_with("/home"), full.starts_with("/ho"), full.ends_with("notes.md"), full.ends_with("es.md"));
+
+    // conversions
+    let owned: PathBuf = "x/y".into();
+    let back: &Path = owned.as_path();
+    let lossy = back.to_string_lossy();
+    println!("{} {}", lossy, lossy.len());
+    println!("{}", lossy.into_owned() + "!");
+    let s: String = owned.clone().into_os_string().into_string().unwrap();
+    println!("{}", s);
+    let as_buf = Path::new("q").to_path_buf();
+    println!("{}", as_buf == PathBuf::from("q"));
+    println!("{}", format!("[{}]", owned.display()));
+    println!("{:?}", owned.display());
+
+    // OsStr / OsString
+    let name = Path::new("report.csv").extension().unwrap();
+    println!("{} {} {:?}", name == "csv", name.len(), name.to_str());
+    println!("{}", Path::new("a.rs").extension() == Some(OsStr::new("rs")));
+    let mut os = OsString::from("abc");
+    os.push("def");
+    println!("{:?} {} {}", os, os.to_string_lossy(), os.as_os_str().is_empty());
+
+    // order by components, as std
+    let set: BTreeSet<PathBuf> = ["a-b", "a/b", "a", "a/b/c", "b"].iter().map(|s| PathBuf::from(s)).collect();
+    println!("{:?}", set);
+    let mut v = vec![PathBuf::from("z"), PathBuf::from("a/b"), PathBuf::from("a-b")];
+    v.sort();
+    println!("{:?} {}", v, total_len(&v));
+    println!("{}", Path::new("a/b") < Path::new("a-b"));
+}
