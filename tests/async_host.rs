@@ -3,10 +3,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hrust::engine::{Engine, Exit, HostType, HostValue, Interrupt};
+use hrust::engine::{Engine, Exit, HostType, HostValue, Interrupt, Script};
 use tokio::sync::{Barrier, Notify};
 
 const WATCHDOG: Duration = Duration::from_secs(10);
+
+fn compile(engine: &Engine, source: &'static str, name: &'static str) -> Script {
+    let engine = engine.clone();
+    hrust::with_big_stack(move || engine.compile(source, name).unwrap_or_else(|diag| panic!("{}", diag.render(name))))
+}
 
 #[tokio::test]
 async fn many_scripts_share_one_executor() {
@@ -21,15 +26,14 @@ async fn many_scripts_share_one_executor() {
         }
     });
     engine.register_fn("host::offset", &[], HostType::Int, |_| Ok(HostValue::Int(5)));
-    let script = engine
-        .compile(
-            r#"fn main() {
+    let script = compile(
+        &engine,
+        r#"fn main() {
                 let value = std::env::args().nth(1).unwrap();
                 println!("{} {}", host::value(&value).unwrap(), host::offset().unwrap());
             }"#,
-            "parallel.hrs",
-        )
-        .unwrap();
+        "parallel.hrs",
+    );
     let tasks = (0..RUNS).map(|i| tokio::spawn(engine.run_async(&script, &[&i.to_string()]))).collect::<Vec<_>>();
     tokio::time::timeout(WATCHDOG, async {
         for (i, task) in tasks.into_iter().enumerate() {
@@ -56,16 +60,15 @@ async fn parked_fibers_and_native_callbacks_resume_once() {
             Ok(args.remove(0))
         }
     });
-    let script = engine
-        .compile(
-            r#"fn main() {
+    let script = compile(
+        &engine,
+        r#"fn main() {
                 let child = std::thread::spawn(|| host::value(7).unwrap());
                 let values: Vec<i64> = vec![3i64].into_iter().map(|n| host::value(n).unwrap()).collect();
                 println!("{} {}", values[0], child.join().unwrap());
             }"#,
-            "fibers.hrs",
-        )
-        .unwrap();
+        "fibers.hrs",
+    );
     let out = tokio::time::timeout(WATCHDOG, engine.run_async(&script, &[])).await.unwrap();
     assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
     assert_eq!(out.stdout, b"3 7\n");
@@ -99,7 +102,7 @@ async fn cancelling_drops_the_host_future() {
     let started = Arc::new(Notify::new());
     let dropped = Arc::new(Notify::new());
     let engine = pending_engine(started.clone(), dropped.clone());
-    let script = engine.compile("fn main() { host::wait().unwrap(); }", "cancel.hrs").unwrap();
+    let script = compile(&engine, "fn main() { host::wait().unwrap(); }", "cancel.hrs");
     let task = tokio::spawn(engine.run_async(&script, &[]));
     tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
     task.abort();
@@ -113,7 +116,7 @@ async fn engine_timeout_stops_a_pending_host_call() {
     let dropped = Arc::new(Notify::new());
     let mut engine = pending_engine(started.clone(), dropped.clone());
     engine.timeout(Duration::from_millis(500));
-    let script = engine.compile("fn main() { host::wait().unwrap(); }", "timeout.hrs").unwrap();
+    let script = compile(&engine, "fn main() { host::wait().unwrap(); }", "timeout.hrs");
     let task = tokio::spawn(engine.run_async(&script, &[]));
     tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
     let out = tokio::time::timeout(WATCHDOG, task).await.unwrap().unwrap();
@@ -125,11 +128,11 @@ async fn engine_timeout_stops_a_pending_host_call() {
 async fn host_errors_are_script_results() {
     let mut engine = Engine::new();
     engine.async_fn("host::fail", &[], HostType::Unit, |_| async { Err("service unavailable".into()) });
-    let handled = engine.compile(r#"fn main() { println!("{}", host::fail().unwrap_err()); }"#, "handled.hrs").unwrap();
+    let handled = compile(&engine, r#"fn main() { println!("{}", host::fail().unwrap_err()); }"#, "handled.hrs");
     let out = engine.run_async(&handled, &[]).await;
     assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
     assert_eq!(out.stdout, b"service unavailable\n");
-    let script = engine.compile("fn main() { host::fail().unwrap(); }", "panic.hrs").unwrap();
+    let script = compile(&engine, "fn main() { host::fail().unwrap(); }", "panic.hrs");
     let out = engine.run_async(&script, &[]).await;
     assert_eq!(out.exit, Exit::Panic);
     assert!(out.stderr.contains("called `Result::unwrap()` on an `Err` value: \"service unavailable\""), "{}", out.stderr);
@@ -139,7 +142,7 @@ async fn host_errors_are_script_results() {
 #[tokio::test]
 async fn checkpoints_still_enforce_fuel_and_host_interrupts() {
     let mut engine = Engine::new();
-    let spin = engine.compile("fn main() { loop {} }", "spin.hrs").unwrap();
+    let spin = compile(&engine, "fn main() { loop {} }", "spin.hrs");
     engine.fuel(10_000);
     assert_eq!(engine.run_async(&spin, &[]).await.exit, Exit::OutOfFuel);
     let checks = AtomicUsize::new(0);
@@ -160,9 +163,12 @@ async fn real_sleeps_overlap_on_one_tokio_runtime() {
             Ok(HostValue::Unit)
         }
     });
-    let script = engine
-        .compile("fn main() { host::entered().unwrap(); std::thread::sleep(std::time::Duration::from_millis(400)); }", "real-sleep.hrs")
-        .unwrap();
+    let script = compile(
+        &engine,
+        "fn main() { host::entered().unwrap(); std::thread::sleep(std::time::Duration::from_millis(400)); }",
+        "real-sleep.hrs",
+    )
+    .unwrap();
     let before = std::time::Instant::now();
     let (a, b) = tokio::time::timeout(WATCHDOG, async { tokio::join!(engine.run_async(&script, &[]), engine.run_async(&script, &[])) })
         .await
@@ -188,7 +194,7 @@ async fn a_parked_sleep_is_cancelled() {
             pending().await
         }
     });
-    let script = engine.compile("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }", "cancel-sleep.hrs").unwrap();
+    let script = compile(&engine, "fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }", "cancel-sleep.hrs");
     let task = tokio::spawn(engine.run_async(&script, &[]));
     tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
     task.abort();
@@ -201,10 +207,11 @@ async fn a_parked_sleep_is_cancelled() {
 async fn timeout_counts_sleep_and_virtual_mode_remains_available() {
     let mut engine = Engine::new();
     engine.timeout(Duration::from_millis(200));
-    let script = engine.compile(
+    let script = compile(
+        &engine,
         "fn main() { let t = std::time::Instant::now(); std::thread::sleep(std::time::Duration::from_secs(10)); println!(\"{}\", t.elapsed().as_secs()); }",
         "sleep-timeout.hrs",
-    ).unwrap();
+    );
     let out = tokio::time::timeout(WATCHDOG, engine.run_async(&script, &[])).await.unwrap();
     assert_eq!(out.exit, Exit::Timeout, "{}", out.stderr);
     assert!(out.stdout.is_empty());

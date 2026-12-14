@@ -3906,7 +3906,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             None => {
-                let k = self.konst(Constant::Str(default));
+                let k = self.konst(Constant::Str(default.to_owned()));
                 self.emit(Op::Const(dst, k));
             }
         }
