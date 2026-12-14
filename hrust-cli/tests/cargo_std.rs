@@ -251,13 +251,14 @@ fn generate(file: &str, flags: &[String]) -> Result<(PathBuf, String), String> {
     for (from, to) in &remaps {
         rustflags.push(toml_str(&format!("--remap-path-prefix={}={}", from, to)));
     }
-    // batteries/ as cargo may name it from each hrust-std package (`<pkg>/../batteries`)
-    let mut dirs = vec![root().join("batteries"), std_dir.join("..").join("batteries")];
-    for p in ["rt", "serde_json", "regex", "humantime", "ureq", "hrust_os"] {
-        dirs.push(std_dir.join(p).join("..").join("..").join("batteries"));
-    }
-    for b in dirs {
-        rustflags.push(toml_str(&format!("--remap-path-prefix={}=<batteries>", b.display())));
+    // the packages compile copies of batteries/ (scripts/sync-std.py): name
+    // their files as the VM does, `<batteries>/NAME.hrs` (later flags win, so
+    // the whole-file remaps of the `lib.rs` copies come after the directory)
+    rustflags.push(toml_str(&format!("--remap-path-prefix={}=<batteries>", root().join("batteries").display())));
+    rustflags.push(toml_str(&format!("--remap-path-prefix={}=<batteries>", std_dir.join("src").display())));
+    for p in ["serde_json", "regex", "humantime", "ureq", "hrust_os"] {
+        let lib = std_dir.join(p).join("src").join("lib.rs");
+        rustflags.push(toml_str(&format!("--remap-path-prefix={}=<batteries>/{}.hrs", lib.display(), p)));
     }
     let config = format!(
         "[env]\nHRUST_GRANT = {}\nHRUST_SCRIPT = {}\n\n[build]\nrustflags = [{}]\n",
