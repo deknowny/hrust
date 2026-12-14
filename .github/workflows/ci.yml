@@ -87,6 +87,11 @@ jobs:
         with:
           name: bench-${{ matrix.os }}
           path: bench-${{ matrix.os }}.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hrust-${{ matrix.os }}
+          path: target/release/hrust
+          retention-days: 3
 
   profile:
     runs-on: ubuntu-latest
