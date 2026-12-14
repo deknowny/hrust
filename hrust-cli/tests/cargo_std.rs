@@ -109,7 +109,11 @@ fn header(file: &str) -> (Vec<String>, Vec<String>) {
     let text = std::fs::read_to_string(root().join(file)).unwrap();
     let mut flags = Vec::new();
     let mut args = Vec::new();
-    for line in text.lines().take_while(|l| l.starts_with("//")) {
+    // a `#!/usr/bin/env -S hrust run --allow-...` line grants its flags too
+    if let Some(shebang) = text.lines().next().filter(|l| l.starts_with("#!")) {
+        flags.extend(shebang.split_whitespace().filter(|w| w.starts_with("--allow")).map(|s| s.to_string()));
+    }
+    for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(f) = line.strip_prefix("// hrust-args:") {
             flags.extend(f.split_whitespace().map(|s| s.to_string()));
         }

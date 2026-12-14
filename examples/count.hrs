@@ -1,0 +1,16 @@
+#!/usr/bin/env -S hrust run --allow-read
+use std::collections::HashMap;
+
+fn main() {
+    let path = std::env::args().nth(1).expect("usage: count.hrs FILE");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for word in text.split_whitespace() {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    let mut top: Vec<_> = counts.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    for (word, n) in top.iter().take(3) {
+        println!("{n:>4} {word}");
+    }
+}

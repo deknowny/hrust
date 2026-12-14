@@ -88,7 +88,13 @@ fn run_hrust(src: &Path) -> Result<Run, String> {
     let file = src.to_string_lossy().to_string();
     // `// hrust-args: --allow-read=...` lines grant permissions to the hrust run
     let mut perms = hrust::perms::Permissions::default();
-    for line in text.lines().take_while(|l| l.starts_with("//")) {
+    // a `#!/usr/bin/env -S hrust run --allow-...` line grants its flags too
+    if let Some(shebang) = text.lines().next().filter(|l| l.starts_with("#!")) {
+        for f in shebang.split_whitespace().filter(|w| w.starts_with("--allow")) {
+            perms.parse_flag(f).map_err(|e| e.to_string())?;
+        }
+    }
+    for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(flags) = line.strip_prefix("// hrust-args:") {
             for f in flags.split_whitespace() {
                 perms.parse_flag(f).map_err(|e| e.to_string())?;

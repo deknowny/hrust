@@ -31,7 +31,7 @@ struct Run {
 
 /// The program's extra arguments: the test server URL with `// hrust-server`.
 fn program_args(text: &str) -> Vec<String> {
-    if text.lines().take_while(|l| l.starts_with("//")).any(|l| l.trim() == "// hrust-server") {
+    if text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")).any(|l| l.trim() == "// hrust-server") {
         vec![server()]
     } else {
         vec![]
@@ -103,7 +103,7 @@ fn run_hrust(src: &Path) -> Result<Run, String> {
     let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     let file = src.to_string_lossy().to_string();
     let mut perms = hrust::perms::Permissions::default();
-    for line in text.lines().take_while(|l| l.starts_with("//")) {
+    for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(flags) = line.strip_prefix("// hrust-args:") {
             for f in flags.split_whitespace() {
                 perms.parse_flag(f).map_err(|e| e.to_string())?;
