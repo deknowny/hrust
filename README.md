@@ -5,13 +5,13 @@
 [![docs.rs](https://img.shields.io/docsrs/hrust)](https://docs.rs/hrust)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Rust scripts that start in milliseconds, in a sandbox.** hrust runs a subset of Rust in a bytecode VM: no compile step, no files, network or processes unless you allow them. A program hrust accepts is a Rust program: `cargo run` prints the same.
+**Rust scripts that start in milliseconds, in a sandbox.** hrust runs a subset of Rust in a bytecode VM: no compile step, and no files, network or processes unless you allow them. A program hrust accepts is a Rust program — `cargo run` prints the same.
 
-[Examples](examples) · [Language reference](docs/reference.md) · [Processes and files](docs/process-io.md) · [Embedding](docs/embedding.md) · [Changelog](CHANGELOG.md)
+[Examples](examples) · [Language reference](docs/reference.md) · [Processes and files](docs/process-io.md) · [Embedding](docs/embedding.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ```console
 $ cargo install hrust-cli
-$ cat count.hrs
+$ cat examples/count.hrs
 #!/usr/bin/env -S hrust run --allow-read
 use std::collections::HashMap;
 
@@ -28,67 +28,121 @@ fn main() {
         println!("{n:>4} {word}");
     }
 }
-$ ./count.hrs README.md
-  41 the
-  23 a
-  19 hrust
+$ ./examples/count.hrs examples/fox.txt
+   4 the
+   3 dog
+   3 fox
 ```
 
-Without the permission the script does not start:
+The script asks for exactly one permission. Without it, it does not start:
 
 ```console
-$ hrust run count.hrs README.md
-error[H013]: `std::fs` needs file access
- --> count.hrs:6:16
+$ hrust examples/count.hrs examples/fox.txt
+error[H013]: `std::fs::read_to_string` needs file access
+ --> examples/count.hrs:6:16
   |
 6 |     let text = std::fs::read_to_string(&path).unwrap();
-  |                ^^^^^^^ reading files
+  |                ^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: run again with `--allow-read` (or `--allow-read=README.md` for this file only)
+  = help: run with `--allow-read` to read files, `--allow-write` to write them (`=PATH` limits either to PATH)
+
+error: aborting due to 1 previous error
 ```
 
-## Why
+## Why hrust
 
-- **Instant.** `hrust run` starts in ~4 ms and runs straight from source. `cargo run` on a fresh script takes seconds, `rust-script` compiles on first run. ([numbers](#speed))
-- **Sandboxed.** Files, network, processes, environment and the real clock are off until granted, Deno-style: `--allow-read[=PATH]`, `--allow-write[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env[=VAR]`, `--allow-time`. Limits on steps and memory on request.
-- **Real Rust.** Same syntax, same std names, same output, the borrow checker included. When a script outgrows the interpreter, it is already a Rust crate.
-- **Embeddable.** One dependency-free crate runs scripts inside your application with host functions, permissions and limits ([docs/embedding.md](docs/embedding.md)).
+- **Instant.** `hrust run` checks and starts a script in a few milliseconds, straight from source; `cargo run` compiles first, `rust-script` on the first run. [Numbers below](#speed).
+- **Sandboxed.** Files, network, processes, environment and the real clock are off until granted, with Deno's flags: `--allow-read[=PATH]`, `--allow-write[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROGRAM]`, `--allow-env[=NAME]`, `--allow-time`. Step and memory limits on request.
+- **Real Rust.** Rust's syntax, std's names and signatures, rustc's borrow checker verdicts, the same output. When a script outgrows the interpreter, it already is a Rust crate.
+- **Embeddable.** One crate without dependencies runs scripts inside your application, with host functions, permissions and limits per engine ([embedding](docs/embedding.md)).
 
 ## Install
 
 ```sh
-cargo install hrust-cli                                   # from source, any platform
-curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh
-brew install deknowny/tap/hrust                           # macOS, Linux
+cargo install hrust-cli                                                                    # any platform with Rust
+curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh     # Linux, macOS
 ```
 
-Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are on the [releases page](https://github.com/deknowny/hrust/releases).
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are on the [releases page](https://github.com/deknowny/hrust/releases). hrust needs no Rust toolchain at run time.
 
 ## Usage
 
 ```sh
-hrust run [FLAGS] FILE.hrs [ARGS...]   # check and run (also: `hrust FILE.hrs`, or a shebang)
-hrust check [FLAGS] FILE.hrs           # every error, as rustc reports it
-hrust repl                             # interactive session
+hrust run [FLAGS] FILE.hrs [ARGS...]   # check and run; also `hrust FILE.hrs`, or a `#!` line
+hrust check [FLAGS] FILE.hrs           # every error, as rustc reports them
+hrust repl                             # an interactive session
 ```
+
+| flag | grants |
+|---|---|
+| `--allow-read[=PATH,...]` | reading files (under PATH) |
+| `--allow-write[=PATH,...]` | writing, creating, removing files (under PATH) |
+| `--allow-net[=HOST[:PORT],...]` | `std::net` and the `ureq` HTTP client |
+| `--allow-run[=PROGRAM,...]` | `std::process::Command` (programs run outside the sandbox) |
+| `--allow-env[=NAME,...]` | `std::env::var` / `vars` |
+| `--allow-time` | the real clock (otherwise a deterministic virtual one) |
+| `-A`, `--allow-all` | everything: no sandbox |
+| `--max-steps N`, `--max-memory SIZE` | stop a run past N steps or SIZE bytes |
+
+A program that names a capability it was not granted is rejected before it runs; a path, host or program outside the grant is an ordinary `io::Error` of kind `PermissionDenied`. The rules and their limits: [SECURITY.md](SECURITY.md).
 
 ## The contract
 
-Every program `hrust check` accepts compiles with `rustc` (edition 2021) and prints the same stdout, stderr and exit code as its debug build (`cargo run`), panics included. CI checks this on every program in the test corpus. Where hrust differs, it says so:
+Every program `hrust check` accepts compiles with rustc (edition 2021) and prints the same stdout and stderr and exits with the same code as its debug build (`cargo run`), panics included. CI checks this on every program of the test corpus, against rustc and against a cargo build. Where hrust differs, by design:
 
-- `HashMap` iterates in insertion order (Rust's order is random; don't depend on either).
-- Threads are deterministic fibers.
-- hrust is a subset: programs outside it are rejected with an error pointing at the construct, never run differently.
+- `HashMap` and `HashSet` iterate in insertion order (Rust's order is random; don't depend on either).
+- Threads run as deterministic fibers.
+- hrust is a subset: a program outside it is rejected with an error at the construct, never run differently.
 
-What the subset covers is in the [language reference](docs/reference.md).
+What std lacks for scripts — process groups, signals, a wait with a timeout, lock files, atomic writes — is in the `hrust_os` crate, as extension traits ([processes and files](docs/process-io.md)).
+
+### The subset
+
+- items: `fn` (generic, `where`), `struct`, `enum`, `impl`, `trait` (default methods, supertraits, blanket impls, `dyn Trait`), `const`, `type`, `mod` (inline and files), `use`, `pub`, `macro_rules!`
+- `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`; `impl Display`, `Debug`, `Default`, `From`, `Iterator`, operator traits
+- patterns everywhere (`match` with guards, or-patterns, ranges, `@`, slices; `if let`, `while let`, `let … else`), closures (`move`, `Fn`/`FnMut`, `impl Fn`, `Box<dyn Fn>`), labels, `?`
+- the borrow checker (NLL), with rustc's verdict, error count and lines on the corpus ([known differences](docs/borrowck-gaps.md))
+- std: `Option`, `Result`, `String`, `Vec`, `VecDeque`, `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, iterators and their adapters, `Rc`, `Weak`, `RefCell`, `Cell`, threads (`spawn`, `scope`, `Arc`, `Mutex`, `RwLock`, atomics, `mpsc`), `Duration`, `Instant`, `SystemTime`, `std::fs` (`read`, `read_to_string`, `write`, `create_dir*`, `remove*`, `rename`, `copy`, `exists`), `std::process` (`Command`, `Child`, pipes), `std::net::TcpStream`, `std::env`, `std::io::stdin`; formatting macros with full format specs
+- crates, written in the subset under the real crates' names and with their output: `serde_json`, `regex`, `humantime`, `ureq`
+
+Not yet: `std::path`, `std::fs::File`, `read_dir`, `Drop` impls, async, `i128`. The full list, and what `check` rejects, is in the [language reference](docs/reference.md).
 
 ## Speed
 
-TODO-measure: table hello / a 200-line ops script / fib, columns hrust · cargo run (cold) · cargo run (warm) · rust-script (first, cached) · python3, with hardware and a link to `benches/run.py`.
+<!-- startup table: from the `bench` job of CI (benches/startup.py), filled in before the release -->
 
-## Security
+Median wall time of a 25-line config-report script ([benches/startup_script.hrs](benches/startup_script.hrs)), from the command to its output; CI runner, `benches/startup.py`:
 
-The sandbox model, what it does not protect, and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+| way to run the script | ms |
+|---|---:|
+| `hrust run` | — |
+| `cargo run`, first time | — |
+| `cargo run`, again | — |
+| `rust-script`, first time | — |
+| `rust-script`, again | — |
+| `python3`, the same program | — |
+
+hrust is an interpreter: on long computations a compiled binary is much faster. Steady-state numbers against CPython and Lua are in [docs/perf.md](docs/perf.md). When a script needs native speed, compile the same file with cargo against [`hrust-std`](hrust-std), which keeps its permissions ([how](docs/reference.md#6-modes-and-permissions)).
+
+## Embedding
+
+```rust
+use hrust::engine::{Engine, HostType, HostValue};
+use hrust::perms::Permissions;
+
+let mut engine = Engine::new(); // everything denied; 10⁹ steps, 256 MiB, 10 s to compile
+engine
+    .permissions(Permissions::new().allow_read("data"))
+    .register_fn("app::user", &[HostType::Int], HostType::Str, |args| match args[0] {
+        HostValue::Int(id) => Ok(HostValue::Str(format!("user {id}"))),
+        _ => unreachable!("the checker guarantees the types"),
+    });
+let script = engine.compile(r#"fn main() { println!("{}", app::user(7).unwrap()); }"#, "main.hrs")?;
+let out = engine.run(&script, &[]);
+assert_eq!(out.stdout, b"user 7\n");
+```
+
+A script never crashes the host: limits, panics and internal errors end the run with an outcome. More in [docs/embedding.md](docs/embedding.md).
 
 ## License
 
