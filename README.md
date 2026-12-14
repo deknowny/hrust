@@ -63,7 +63,7 @@ cargo install hrust-cli                                                         
 curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh     # Linux, macOS
 ```
 
-Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are on the [releases page](https://github.com/deknowny/hrust/releases). hrust needs no Rust toolchain at run time.
+Prebuilt binaries for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are on the [releases page](https://github.com/deknowny/hrust/releases). hrust needs no Rust toolchain at run time; building it needs Rust 1.89 or newer.
 
 ## Usage
 

@@ -29,6 +29,7 @@ Resources are bounded on request (`--max-steps`, `--max-memory`; in an embedding
 - **The path check and the file operation are separate system calls.** Another process that replaces a directory with a symlink between the two can redirect the operation. Do not grant write access to a directory an attacker can also write to.
 - **Compile time is not limited.** Checking a very long function body takes time growing faster than linearly; cap the size of untrusted sources (64 KiB compiles in well under a second).
 - **Blocking calls are not interrupted.** The wall-time limit is checked between steps; a program waiting on a socket, a child process or a host function is stopped when that call returns.
+- **Snapshots are trusted input.** `hrust resume` restores a `.hsnap` written by hrust; it checks the format, version and program hash, but a crafted file is not a supported attack surface. Resume only snapshots you wrote.
 - **Native builds are not sandboxed.** A `.hrs` program compiled with cargo against `hrust-std` checks the same permissions, but that only guards against mistakes: anything compiled by rustc can call the real std.
 
 For hostile code, run hrust in its own process with OS limits (a container, `ulimit`, seccomp) in addition to its own checks.
