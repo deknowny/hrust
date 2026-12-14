@@ -1,0 +1,30 @@
+//! A log-scan script with a crate: hrust ships `regex`; cargo and
+//! rust-script fetch and build it (the manifest below is for rust-script).
+//!
+//! ```cargo
+//! [dependencies]
+//! regex = "1"
+//! ```
+use regex::Regex;
+
+const LOG: &str = "
+2026-12-14 12:00:01 GET /api/users 200 12ms
+2026-12-14 12:00:02 POST /api/login 401 3ms
+2026-12-14 12:00:03 GET /api/users 500 230ms
+2026-12-14 12:00:04 GET /health 200 1ms
+";
+
+fn main() {
+    let re = Regex::new(r"(GET|POST) (\S+) (\d{3}) (\d+)ms").unwrap();
+    let mut slow = 0;
+    for c in re.captures_iter(LOG) {
+        let ms: u32 = c[4].parse().unwrap();
+        if &c[3] != "200" || ms > 100 {
+            println!("{} {} -> {} in {} ms", &c[1], &c[2], &c[3], ms);
+        }
+        if ms > 100 {
+            slow += 1;
+        }
+    }
+    println!("{} slow", slow);
+}
