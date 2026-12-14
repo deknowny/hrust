@@ -75,3 +75,16 @@ program of `tests/programs`. This file lists where it is known to differ.
   releases the destructured temporary. The cross-check
   (`compile::drop_order_tests`) compares the compiler's scope-end drops with
   MIR `StorageDead` for simple `let x = ...` bindings.
+
+## Outside the borrow checker: known differences
+
+- **Trait methods without the trait in scope.** A method of a trait the
+  program implements (or of `hrust_os`'s extension traits) is found even when
+  the trait is not imported where it is called; rustc requires the `use`
+  (E0599). More lenient: a bug to close.
+- **No `Drop`.** Dropping a value runs no code, so a `ChildStdin` dropped
+  before the child is waited for does not close the pipe: reading the
+  child's output to the end before `wait` / `wait_with_output` blocks where
+  Rust would not ([process-io.md](process-io.md)). `wait` and
+  `wait_with_output` close stdin, as std does.
+
