@@ -50,6 +50,15 @@ jobs:
       - name: hrust run == cargo build with hrust-std, on every program
         run: cargo test -p hrust-cli --release --test cargo_std -- --nocapture
 
+  msrv:
+    name: MSRV (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p hrust -p hrust-cli --all-targets
+
   bench:
     name: bench (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

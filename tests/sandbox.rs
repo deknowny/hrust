@@ -94,6 +94,29 @@ fn nesting_below_the_limit_compiles() {
     assert_eq!(compile_errors(format!("fn main() {{\n    let n = 3;\n    if n == 0 {{}}{}\n}}\n", arms)), Vec::<String>::new());
 }
 
+/// A long function body compiles in about linear time, and a compilation
+/// past `Engine::compile_timeout` is stopped with H030.
+#[test]
+fn long_bodies_compile_fast_and_the_compile_budget_holds() {
+    let body = |n: usize| {
+        format!("fn main() {{\n    let mut x: u64 = 0;\n{}    println!(\"{{}}\", x);\n}}\n", "    x = x.wrapping_add(1);\n".repeat(n))
+    };
+    let src = body(20_000);
+    let started = std::time::Instant::now();
+    assert_eq!(compile_errors(src), Vec::<String>::new());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "20 000 statements took {:?}", started.elapsed());
+    let src = body(200_000);
+    let codes = on_host_stack(move || {
+        let mut engine = Engine::new();
+        engine.compile_timeout(Some(std::time::Duration::from_millis(50)));
+        match engine.compile(&src, "long.hrs") {
+            Ok(_) => vec![],
+            Err(d) => d.all().iter().map(|e| e.code.to_string()).collect::<Vec<_>>(),
+        }
+    });
+    assert_eq!(codes, ["H030"]);
+}
+
 // --- --allow-read / --allow-write and symlinks ----------------------------------------------
 
 #[cfg(unix)]
