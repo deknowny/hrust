@@ -48,8 +48,30 @@ impl BitSet {
     fn clear(&mut self) {
         self.w.iter_mut().for_each(|x| *x = 0);
     }
+    /// The members, in order; zero words cost one test each.
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.w.iter().enumerate().flat_map(|(k, &x)| (0..64).filter(move |b| x & (1 << b) != 0).map(move |b| k * 64 + b))
+        self.w.iter().enumerate().filter(|(_, &x)| x != 0).flat_map(|(k, &x)| Bits { w: x, base: k * 64 })
+    }
+    fn is_empty(&self) -> bool {
+        self.w.iter().all(|&x| x == 0)
+    }
+}
+
+/// The set bits of one word.
+struct Bits {
+    w: u64,
+    base: usize,
+}
+
+impl Iterator for Bits {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        if self.w == 0 {
+            return None;
+        }
+        let b = self.w.trailing_zeros() as usize;
+        self.w &= self.w - 1;
+        Some(self.base + b)
     }
 }
 
@@ -507,6 +529,9 @@ impl Checker<'_> {
 
     /// Loans held by locals that are live after the statement (`skip`: overwritten by it).
     fn active(&self, st: &State, after: &BitSet, skip: Option<Local>) -> Vec<usize> {
+        if st.valid.is_empty() {
+            return vec![];
+        }
         let mut acc = BitSet::new(self.loans.len());
         for v in after.iter() {
             if Some(v as Local) != skip {
