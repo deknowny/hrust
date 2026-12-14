@@ -21,8 +21,10 @@ fuel, a fresh heap and a fresh virtual clock.
 use hrust::engine::{Engine, HostFn, HostType, HostValue, Script};
 
 impl Engine {
-    pub fn new() -> Engine;                                        // all denied, 10^9 fuel, 256 MiB, no wall-time limit
+    pub fn new() -> Engine;                                        // all denied, 10^9 fuel, 256 MiB, no run time limit, 10 s to compile
     pub fn permissions(&mut self, perms: Permissions) -> &mut Engine;
+    pub fn compile_timeout(&mut self, limit: Option<Duration>) -> &mut Engine; // H030 past it
+    pub fn process_context(&mut self, dir: PathBuf, env: Vec<(String, String)>) -> &mut Engine;
     pub fn fuel(&mut self, steps: u64) -> &mut Engine;               // u64::MAX = unlimited
     pub fn memory(&mut self, bytes: u64) -> &mut Engine;
     pub fn timeout(&mut self, limit: Duration) -> &mut Engine;
@@ -31,7 +33,6 @@ impl Engine {
     where
         F: Fn(&[HostValue]) -> Result<HostValue, String> + Send + Sync + 'static;
     pub fn host_fns(&self) -> &[HostFn];
-    pub fn limits(&self) -> &Limits;
 
     pub fn compile(&self, src: &str, name: &str) -> Result<Script, Diag>;          // one file, nothing read from disk
     pub fn compile_file(&self, path: &str) -> Result<Script, Diag>;                // with `mod name;` files
@@ -43,15 +44,21 @@ impl Engine {
 pub enum HostType { Unit, Bool, Int, Float, Str, Bytes, Strs }
 pub enum HostValue { Unit, Bool(bool), Int(i64), Float(f64), Str(String), Bytes(Vec<u8>), Strs(Vec<String>) }
 
-pub struct Outcome { pub stdout: Vec<u8>, pub stderr: String, pub code: i32, pub snapshot: Option<Vec<u8>>, pub fuel_used: u64 }
+pub struct Outcome { pub stdout: Vec<u8>, pub stderr: String, pub exit: Exit, pub code: i32, pub snapshot: Option<Vec<u8>>, pub fuel_used: u64 }
+pub enum Exit { Code(i32), Panic, OutOfFuel, OutOfMemory, Snapshot, Timeout }   // #[non_exhaustive]
+
+// permissions: everything denied, then what the scripts may do
+let perms = Permissions::new().allow_read("data").allow_write("out").allow_run("git").allow_env("HOME");
+let perms = Permissions::from_flags(["--allow-read=data", "--allow-net=api.example.com"])?;
 ```
 
-Exit codes in `Outcome::code`: the program's own (`0`, `process::exit(n)`),
+`Outcome::exit` says why the run ended; `Outcome::code` is its exit code: the program's own (`0`, `process::exit(n)`),
 `1` for `main` returning `Err`, `101` on panic, `102` fuel exhausted
 (`EXIT_FUEL`), `103` memory limit (`EXIT_MEMORY`), `105` wall-time limit
 (`EXIT_TIMEOUT`). The reason is also the last line of `stderr`
 (`error: time limit exceeded (200 ms) at main.hrs:3:5`). A program never
-crashes the host: every limit and every panic ends the run with an outcome.
+crashes the host: every limit, every panic and an internal error of hrust
+(H900) end the run with an outcome.
 
 ### Host functions
 
@@ -124,7 +131,7 @@ the source, the arguments and the host functions' answers.
 | call depth | — | 20 000 frames | 101 |
 
 Compile and run on a thread with a large stack: at least 64 MiB
-(`hrust::with_big_stack` reserves 512 MiB). The VM itself does not recurse
+(`std::thread::Builder::new().stack_size(64 << 20)`). The VM itself does not recurse
 deeply, but natives that walk deep values (formatting, comparison) do, and
 the compiler recurses over the syntax tree. The tree is bounded: deeper than
 `hrust::parser::MAX_NESTING` (512) levels of nested expressions, operator or
