@@ -97,6 +97,7 @@ impl W {
                 self.u8(5);
                 self.ord(e);
             }
+            Some(OrdDesc::Path) => self.u8(6),
         }
     }
     fn bytes(&mut self, b: &[u8]) {
@@ -562,6 +563,7 @@ impl<'a> R<'a> {
                 OrdDesc::Variants(vs)
             }
             5 => OrdDesc::Cell(self.ord(d)?),
+            6 => OrdDesc::Path,
             _ => return Err("corrupt key order".into()),
         })))
     }
@@ -965,6 +967,7 @@ impl<'p> Vm<'p> {
         self.current == 0
             && !self.processes.live()
             && self.locks.is_empty()
+            && self.files.is_empty()
             && self.native_depth == 0
             && self.fibers.iter().enumerate().all(|(i, f)| i == 0 || (!f.active && f.native_depth == 0))
     }

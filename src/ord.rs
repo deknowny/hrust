@@ -24,6 +24,8 @@ pub enum OrdDesc {
     Variants(Vec<Vec<Ord_>>),
     /// `Rc`, `RefCell`, `Cell`: the inner value
     Cell(Ord_),
+    /// `Path`, `PathBuf`: component by component (`a/b` < `a-b`, as std)
+    Path,
 }
 
 /// `None` = the plain value order.
@@ -46,6 +48,7 @@ fn desc(prog: &Program, t: &Ty, depth: u32) -> Ord_ {
     let d = depth + 1;
     match t {
         Ty::Int(IntTy::U64 | IntTy::Usize) => Some(Rc::new(OrdDesc::Unsigned)),
+        Ty::App(Con::Path | Con::PathBuf, _) => Some(Rc::new(OrdDesc::Path)),
         Ty::Ref(_, i) => desc(prog, i, d),
         Ty::Tuple(ts) => {
             let f: Vec<Ord_> = ts.iter().map(|x| desc(prog, x, d)).collect();
@@ -109,6 +112,7 @@ pub fn cmp_d(d: Option<&OrdDesc>, a: &Value, b: &Value) -> Option<Ordering> {
     };
     match (d, a, b) {
         (OrdDesc::Unsigned, Value::Int(x), Value::Int(y)) => Some((*x as u64).cmp(&(*y as u64))),
+        (OrdDesc::Path, Value::Str(x), Value::Str(y)) => Some(std::path::Path::new(&x.s).cmp(std::path::Path::new(&y.s))),
         (OrdDesc::Seq(e), Value::Vec(x), Value::Vec(y)) => seq(e.as_deref(), &x.v, &y.v),
         (OrdDesc::Fields(fs), Value::Tuple(x), Value::Tuple(y)) => fields(fs, &x.v, &y.v),
         (OrdDesc::Variants(vs), _, _) => match (a.tag(), b.tag()) {

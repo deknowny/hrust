@@ -1,0 +1,33 @@
+// hrust-args: --allow-read=target/hrust-modes-file --allow-write=target/hrust-modes-file
+// File::open / create, read_dir and metadata outside the grant are io::Error PermissionDenied in both modes.
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+fn main() -> io::Result<()> {
+    let dir = Path::new("target/hrust-modes-file");
+    fs::create_dir_all(dir)?;
+    let mut f = File::create(dir.join("in.txt"))?;
+    f.write_all(b"inside")?;
+    let mut s = String::new();
+    File::open(dir.join("in.txt"))?.read_to_string(&mut s)?;
+    println!("{}", s);
+    match File::open("Cargo.toml") {
+        Ok(_) => println!("open: allowed"),
+        Err(e) => println!("open: {:?}", e),
+    }
+    match File::create("target/hrust-modes-out.txt") {
+        Ok(_) => println!("create: allowed"),
+        Err(e) => println!("create: {:?}", e),
+    }
+    match fs::read_dir("src") {
+        Ok(_) => println!("read_dir: allowed"),
+        Err(e) => println!("read_dir: {:?}", e),
+    }
+    match fs::metadata("Cargo.toml") {
+        Ok(_) => println!("metadata: allowed"),
+        Err(e) => println!("metadata: {:?}", e),
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

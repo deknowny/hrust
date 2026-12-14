@@ -6,7 +6,8 @@
 //! `hrust_rt` with the same permission checks as `hrust run`:
 //!
 //! - `fs`: every function the VM provides checks its paths (`--allow-read`,
-//!   `--allow-write`);
+//!   `--allow-write`), and so do `File::open` / `create`, `read_dir`,
+//!   `metadata` (`std::path` is std's: `Path::exists` & co. are not checked);
 //! - `env`: `var` and `vars` see only the variables `--allow-env` grants;
 //! - `env`: `args()` starts with the script path, `vars()` is sorted (as in the VM);
 //! - `time`: `Instant` / `SystemTime` on the virtual clock without `--allow-time`;
@@ -41,6 +42,7 @@ pub mod net {
 pub mod fs {
     pub use ::std::fs::*;
     use ::std::io;
+    use ::std::io::{Read as _, Write as _};
     use ::std::path::{Path, PathBuf};
 
     fn readable<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
@@ -95,6 +97,65 @@ pub mod fs {
 
     pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool> {
         readable(path)?.try_exists()
+    }
+
+    /// The entries of a directory (`--allow-read`); their paths start with `path`, as std's.
+    pub fn read_dir<P: AsRef<Path>>(path: P) -> io::Result<ReadDir> {
+        readable(&path)?;
+        ::std::fs::read_dir(path)
+    }
+
+    pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
+        ::std::fs::metadata(readable(path)?)
+    }
+
+    pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
+        ::std::fs::symlink_metadata(readable(path)?)
+    }
+
+    /// std's `File`, opened through the permission checks (`open`:
+    /// `--allow-read`, `create`: `--allow-write`).
+    pub struct File {
+        inner: ::std::fs::File,
+    }
+
+    impl File {
+        pub fn open<P: AsRef<Path>>(path: P) -> io::Result<File> {
+            ::std::fs::File::open(readable(path)?).map(|inner| File { inner })
+        }
+
+        pub fn create<P: AsRef<Path>>(path: P) -> io::Result<File> {
+            ::std::fs::File::create(writable(path)?).map(|inner| File { inner })
+        }
+
+        pub fn metadata(&self) -> io::Result<Metadata> {
+            self.inner.metadata()
+        }
+
+        pub fn sync_all(&self) -> io::Result<()> {
+            self.inner.sync_all()
+        }
+    }
+
+    impl io::Read for File {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inner.read(buf)
+        }
+        fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+            self.inner.read_to_end(buf)
+        }
+        fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize> {
+            self.inner.read_to_string(buf)
+        }
+    }
+
+    impl io::Write for File {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.inner.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
     }
 }
 

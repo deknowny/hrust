@@ -38,13 +38,13 @@ The script asks for exactly one permission. Without it, it does not start:
 
 ```console
 $ hrust examples/count.hrs examples/fox.txt
-error[H013]: `std::fs::read_to_string` needs file access
+error[H013]: `std::fs::read_to_string` needs read access
  --> examples/count.hrs:6:16
   |
 6 |     let text = std::fs::read_to_string(&path).unwrap();
   |                ^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: run with `--allow-read` to read files, `--allow-write` to write them (`=PATH` limits either to PATH)
+  = help: run with `--allow-read` (`--allow-read=PATH` limits it to PATH)
 
 error: aborting due to 1 previous error
 ```
@@ -102,10 +102,10 @@ What std lacks for scripts — process groups, signals, a wait with a timeout, l
 - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]`; `impl Display`, `Debug`, `Default`, `From`, `Iterator`, operator traits
 - patterns everywhere (`match` with guards, or-patterns, ranges, `@`, slices; `if let`, `while let`, `let … else`), closures (`move`, `Fn`/`FnMut`, `impl Fn`, `Box<dyn Fn>`), labels, `?`
 - the borrow checker (NLL), with rustc's verdict, error count and lines on the corpus ([known differences](docs/borrowck-gaps.md))
-- std: `Option`, `Result`, `String`, `Vec`, `VecDeque`, `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, iterators and their adapters, `Rc`, `Weak`, `RefCell`, `Cell`, threads (`spawn`, `scope`, `Arc`, `Mutex`, `RwLock`, atomics, `mpsc`), `Duration`, `Instant`, `SystemTime`, `std::fs` (`read`, `read_to_string`, `write`, `create_dir*`, `remove*`, `rename`, `copy`, `exists`), `std::process` (`Command`, `Child`, pipes), `std::net::TcpStream`, `std::env`, `std::io::stdin`; formatting macros with full format specs
+- std: `Option`, `Result`, `String`, `Vec`, `VecDeque`, `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, iterators and their adapters, `Rc`, `Weak`, `RefCell`, `Cell`, threads (`spawn`, `scope`, `Arc`, `Mutex`, `RwLock`, atomics, `mpsc`), `Duration`, `Instant`, `SystemTime`, `std::fs` (`read`, `read_to_string`, `write`, `create_dir*`, `remove*`, `rename`, `copy`, `exists`, `read_dir`, `metadata`, `File`), `std::io::{Read, Write, BufRead, BufReader}`, `std::path` (`Path`, `PathBuf`), `std::ffi` (`OsStr`, `OsString`), `std::process` (`Command`, `Child`, pipes), `std::net::TcpStream`, `std::env`, `std::io::stdin`; formatting macros with full format specs
 - crates, written in the subset under the real crates' names and with their output: `serde_json`, `regex`, `humantime`, `ureq`
 
-Not yet: `std::path`, `std::fs::File`, `read_dir`, `Drop` impls, async, `i128`. The full list, and what `check` rejects, is in the [language reference](docs/reference.md).
+Not yet: `OpenOptions`, `BufWriter`, `Drop` impls, async, `i128`. The full list, and what `check` rejects, is in the [language reference](docs/reference.md).
 
 ## Speed
 

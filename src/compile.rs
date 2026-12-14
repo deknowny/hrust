@@ -906,6 +906,7 @@ impl<'a> Compiler<'a> {
             Ty::App(Con::Option, a) => self.is_copy(&a[0]),
             Ty::App(Con::Ordering, _) => true,
             Ty::App(Con::Duration | Con::Instant | Con::SystemTime, _) => true,
+            Ty::App(Con::Path | Con::OsStr | Con::FileType, _) => true,
             Ty::Fn(..) => true,
             _ => false,
         }
@@ -2208,6 +2209,8 @@ impl<'a> Compiler<'a> {
         let d = depth + 1;
         match t {
             Ty::Int(IntTy::U64 | IntTy::Usize) => true,
+            // paths compare by components (`crate::ord::OrdDesc::Path`)
+            Ty::App(Con::Path | Con::PathBuf, _) => true,
             Ty::Ref(_, i) | Ty::Array(i, _) => self.has_unsigned(i, d),
             Ty::Tuple(ts) | Ty::App(_, ts) => ts.iter().any(|x| self.has_unsigned(x, d)),
             Ty::Adt(id) => match self.adts.get(*id as usize) {
@@ -3968,6 +3971,14 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 let base = self.alloc_n(2);
+                if let Ty::App(Con::File, _) = strip_all(&self.ty(target.id)) {
+                    // `io::Write::write_fmt` on a file: the text, written at once
+                    self.expr(target, base)?;
+                    self.emit(Op::Move(base + 1, t));
+                    let id = self.nat("file.write_all", pos)?;
+                    self.emit(Op::Native(id, base, 2, dst, 0));
+                    return Ok(());
+                }
                 let r = self.place_ref(target)?;
                 self.emit(Op::Move(base, r));
                 self.emit(Op::Move(base + 1, t));

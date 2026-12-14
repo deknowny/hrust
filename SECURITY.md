@@ -10,8 +10,8 @@ Report it privately through GitHub's [security advisories](https://github.com/de
 
 | the program uses | needs | checked |
 |---|---|---|
-| `std::fs` reads (`read`, `read_to_string`, `exists`, `copy` source) | `--allow-read[=PATH,...]` | every call, the path resolved through symlinks |
-| `std::fs` writes (`write`, `create_dir*`, `remove*`, `rename`, `copy` target) | `--allow-write[=PATH,...]` | every call, the path resolved through symlinks |
+| `std::fs` reads (`read`, `read_to_string`, `exists`, `metadata`, `read_dir`, `File::open`, `copy` source; `Path::exists` & co.) | `--allow-read[=PATH,...]` | every call, the path resolved through symlinks |
+| `std::fs` writes (`write`, `create_dir*`, `remove*`, `rename`, `File::create`, `copy` target) | `--allow-write[=PATH,...]` | every call, the path resolved through symlinks |
 | `std::net`, `ureq` | `--allow-net[=HOST[:PORT],...]` | every connection |
 | `std::process::Command` | `--allow-run[=PROGRAM,...]` | every spawn |
 | `std::env::var`, `vars` | `--allow-env[=NAME,...]` | every read |

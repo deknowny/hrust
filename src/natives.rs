@@ -19,6 +19,9 @@ use crate::vm::{
     VResult, Vm,
 };
 
+#[path = "fsio.rs"]
+pub(crate) mod fsio;
+
 fn int(v: &Value) -> VResult<i64> {
     match v {
         Value::Int(i) => Ok(*i),
@@ -2227,6 +2230,8 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             }
         }),
 
+        // ---------------------------------------------------------- paths, files
+        k if fsio::native(k).is_some() => fsio::native(k),
         // ---------------------------------------------------------- str / String
         k if k.starts_with("str.") => str_native(&k[4..]),
         k if k.starts_with("string.") => string_native(&k[7..]),

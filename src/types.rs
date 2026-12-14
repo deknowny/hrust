@@ -150,6 +150,23 @@ pub enum Con {
     VarError,
     Stdin,
     Stdout,
+    /// `std::path::Path` (unsized, behind references), `PathBuf`, `OsStr`, `OsString`,
+    /// `Cow<str>`, `path::Display`: a string in the VM
+    Path,
+    PathBuf,
+    OsStr,
+    OsString,
+    CowStr,
+    PathDisplay,
+    StripPrefixError,
+    /// `std::fs::File` (a handle in the VM), `BufReader<File>` (the same handle)
+    File,
+    BufReader,
+    /// `std::fs::DirEntry`: (path, path for the OS)
+    DirEntry,
+    /// `std::fs::Metadata` / `FileType`: (is_dir, is_file, is_symlink, len)
+    Metadata,
+    FileType,
 }
 
 impl Con {
@@ -200,6 +217,18 @@ impl Con {
             Con::VarError => "VarError",
             Con::Stdin => "Stdin",
             Con::Stdout => "Stdout",
+            Con::Path => "Path",
+            Con::PathBuf => "PathBuf",
+            Con::OsStr => "OsStr",
+            Con::OsString => "OsString",
+            Con::CowStr => "Cow<'_, str>",
+            Con::PathDisplay => "std::path::Display<'_>",
+            Con::StripPrefixError => "StripPrefixError",
+            Con::File => "File",
+            Con::BufReader => "BufReader",
+            Con::DirEntry => "DirEntry",
+            Con::Metadata => "Metadata",
+            Con::FileType => "FileType",
         }
     }
 }

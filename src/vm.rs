@@ -123,6 +123,9 @@ pub struct Vm<'p> {
     pub(crate) sockets: std::collections::HashMap<u64, Sock>,
     pub(crate) processes: crate::process_ops::Processes,
     pub(crate) locks: crate::fs_ops::Locks,
+    /// open files of `std::fs::File` (not part of snapshots)
+    pub(crate) files: std::collections::HashMap<u64, crate::natives::fsio::OpenFile>,
+    pub(crate) next_file: u64,
     /// capabilities the embedding host supplies (TLS)
     pub(crate) host: Host,
     pub(crate) next_socket: u64,
@@ -524,6 +527,8 @@ impl<'p> Vm<'p> {
             sockets: std::collections::HashMap::new(),
             processes: crate::process_ops::Processes::default(),
             locks: crate::fs_ops::Locks::default(),
+            files: std::collections::HashMap::new(),
+            next_file: 1,
             host: limits.host.clone(),
             next_socket: 1,
             local_refs: Vec::new(),
