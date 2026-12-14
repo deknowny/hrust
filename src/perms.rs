@@ -293,6 +293,7 @@ impl Permissions {
     }
 
     /// Parse one command-line flag; returns false if it is not a permission flag.
+    #[allow(clippy::redundant_closure)] // `PathBuf::from` is not general over the lifetime
     pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
         let (name, value) = match flag.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -316,11 +317,11 @@ impl Permissions {
             Ok(())
         }
         match name {
-            "--allow-read" => grant(&mut self.read, value, PathBuf::from).map_err(|e| format!("--allow-read: {}", e))?,
-            "--allow-write" => grant(&mut self.write, value, PathBuf::from).map_err(|e| format!("--allow-write: {}", e))?,
-            "--allow-net" => grant(&mut self.net, value, str::to_string).map_err(|e| format!("--allow-net: {}", e))?,
-            "--allow-run" => grant(&mut self.run, value, str::to_string).map_err(|e| format!("--allow-run: {}", e))?,
-            "--allow-env" => grant(&mut self.env, value, str::to_string).map_err(|e| format!("--allow-env: {}", e))?,
+            "--allow-read" => grant(&mut self.read, value, |s| PathBuf::from(s)).map_err(|e| format!("--allow-read: {}", e))?,
+            "--allow-write" => grant(&mut self.write, value, |s| PathBuf::from(s)).map_err(|e| format!("--allow-write: {}", e))?,
+            "--allow-net" => grant(&mut self.net, value, |s| s.to_string()).map_err(|e| format!("--allow-net: {}", e))?,
+            "--allow-run" => grant(&mut self.run, value, |s| s.to_string()).map_err(|e| format!("--allow-run: {}", e))?,
+            "--allow-env" => grant(&mut self.env, value, |s| s.to_string()).map_err(|e| format!("--allow-env: {}", e))?,
             "--allow-time" => self.time = true,
             "--epoch" => {
                 self.epoch = value.and_then(|v| v.parse().ok()).ok_or("--epoch needs seconds since 1970")?;
