@@ -393,6 +393,7 @@ pub fn io_error(kind: String, msg: String) -> std::io::Error {
         "InvalidData" => K::InvalidData,
         "TimedOut" => K::TimedOut,
         "UnexpectedEof" => K::UnexpectedEof,
+        "WriteZero" => K::WriteZero,
         "Unsupported" => K::Unsupported,
         _ => K::Other,
     };

@@ -222,6 +222,7 @@ pub fn io_kind(name: &str) -> std::io::ErrorKind {
         "InvalidData" => K::InvalidData,
         "TimedOut" => K::TimedOut,
         "UnexpectedEof" => K::UnexpectedEof,
+        "WriteZero" => K::WriteZero,
         "Unsupported" => K::Unsupported,
         _ => K::Other,
     }
