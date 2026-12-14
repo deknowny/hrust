@@ -411,7 +411,7 @@ impl<'p> Vm<'p> {
                 }
             }
             Ty::App(Con::VarError, _) => return Ok(if v == Value::Variant(0) { "NotPresent" } else { "NotUnicode(..)" }.to_string()),
-            // `OsStr`'s Debug: every char through `char::escape_debug` (so `'` is `\'`)
+            // `OsStr`'s Debug: quoted and escaped as a `str`
             Ty::App(Con::Path | Con::PathBuf | Con::OsStr | Con::OsString | Con::PathDisplay, _) => {
                 if let Value::Str(s) = &v {
                     return Ok(os_debug(&s.s));
@@ -639,14 +639,8 @@ fn wrap_tuple(name: &str, parts: Vec<String>, pretty: bool) -> String {
     }
 }
 
-/// `Debug` of an `OsStr` / `Path` holding UTF-8: quoted, each char escaped
-/// with `char::escape_debug` (std's `Utf8Chunks` debug form).
+/// `Debug` of an `OsStr` / `Path` holding UTF-8: as `str`'s (std's
+/// `Utf8Chunks` debug form escapes the same characters).
 fn os_debug(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        out.extend(c.escape_debug());
-    }
-    out.push('"');
-    out
+    format!("{:?}", s)
 }
