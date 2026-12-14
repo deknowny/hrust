@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::bytecode::Program;
 use crate::engine::{panic_message, vm_panic, HostValue};
@@ -20,10 +20,24 @@ pub(crate) type HostFuture = Pin<Box<dyn Future<Output = ResultValue> + Send>>;
 pub(crate) type AsyncBody = dyn Fn(Vec<HostValue>) -> HostFuture + Send + Sync;
 type Reply = Result<ResultValue, String>;
 
+pub(crate) type SleepFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(crate) type SleepBody = dyn Fn(Duration) -> SleepFuture + Send + Sync;
+
+#[derive(Clone, Default)]
+pub(crate) struct Settings {
+    pub(crate) timer: Option<Arc<SleepBody>>,
+    pub(crate) virtual_sleep: bool,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("AsyncSettings").field("custom_timer", &self.timer.is_some()).field("virtual_sleep", &self.virtual_sleep).finish()
+    }
+}
+
 struct Request {
     fiber: u32,
-    body: Arc<AsyncBody>,
-    args: Vec<HostValue>,
+    start: Box<dyn FnOnce() -> HostFuture + Send>,
 }
 
 #[derive(Default)]
@@ -40,9 +54,14 @@ pub(crate) struct Bridge {
     state: Mutex<State>,
     changed: Condvar,
     cancelled: AtomicBool,
+    settings: Settings,
 }
 
 impl Bridge {
+    pub(crate) fn uses_timer(&self) -> bool {
+        !self.settings.virtual_sleep
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
@@ -123,16 +142,54 @@ pub(crate) fn reply(vm: &Vm) -> Option<VResult<ResultValue>> {
     })
 }
 
-pub(crate) fn invoke(vm: &mut Vm, body: Arc<AsyncBody>, args: Vec<HostValue>) -> VResult<ResultValue> {
+pub(crate) fn invoke(vm: &mut Vm, start: impl FnOnce() -> HostFuture + Send + 'static) -> VResult<ResultValue> {
     let Some(bridge) = vm.async_calls.clone() else {
         return Ok(Err("async host functions require Engine::run_async".into()));
     };
     let fiber = vm.current;
-    bridge.send(Request { fiber, body, args });
+    bridge.send(Request { fiber, start: Box::new(start) });
     // Top-level bytecode parks at this instruction; native callbacks keep
     // their stack on the worker, giving other fibers a turn while waiting.
     vm.block_on(&|_| !bridge.waiting(fiber))?;
     reply(vm).ok_or_else(|| Trap::internal("async host call has no reply"))?
+}
+
+/// Advance the logical clock when the real timer finishes. Sleeping itself
+/// spends no fuel, even when the caller resumes after several executor polls.
+pub(crate) fn sleep(vm: &mut Vm, duration: Duration) -> VResult<()> {
+    let fiber = vm.current as usize;
+    let result = if let Some(reply) = reply(vm) {
+        reply?
+    } else {
+        let timer = vm.async_calls.as_ref().and_then(|bridge| bridge.settings.timer.clone());
+        vm.fibers[fiber].wake_at = vm.clock.saturating_add(duration.as_nanos() as u64);
+        invoke(vm, move || {
+            Box::pin(async move {
+                match timer {
+                    Some(timer) => timer(duration).await,
+                    None => default_timer(duration).await?,
+                }
+                Ok(HostValue::Unit)
+            })
+        })?
+    };
+    result.map_err(Trap::panic)?;
+    vm.clock = vm.clock.max(vm.fibers[fiber].wake_at);
+    Ok(())
+}
+
+#[cfg(feature = "tokio-timer")]
+async fn default_timer(duration: Duration) -> Result<(), String> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Err("async sleep needs a Tokio runtime with time enabled or an Engine::async_sleep timer".into());
+    }
+    tokio::time::sleep(duration).await;
+    Ok(())
+}
+
+#[cfg(not(feature = "tokio-timer"))]
+async fn default_timer(_duration: Duration) -> Result<(), String> {
+    Err("async sleep needs the tokio-timer feature or an Engine::async_sleep timer".into())
 }
 
 struct CancelOnDrop(Arc<Bridge>);
@@ -145,8 +202,8 @@ impl Drop for CancelOnDrop {
     }
 }
 
-pub(crate) async fn run(program: Arc<Program>, limits: Limits) -> Outcome {
-    let bridge = Arc::new(Bridge::default());
+pub(crate) async fn run(program: Arc<Program>, limits: Limits, settings: Settings) -> Outcome {
+    let bridge = Arc::new(Bridge { settings, ..Bridge::default() });
     let _cancel = CancelOnDrop(bridge.clone());
     let worker = bridge.clone();
     // A worker keeps native continuations such as iterator callbacks intact
@@ -175,8 +232,8 @@ pub(crate) async fn run(program: Arc<Program>, limits: Limits) -> Outcome {
             state.waker = Some(cx.waker().clone());
             std::mem::take(&mut state.requests)
         };
-        pending.extend(requests.into_iter().map(|Request { fiber, body, args }| {
-            let future: HostFuture = Box::pin(async move { body(args).await });
+        pending.extend(requests.into_iter().map(|Request { fiber, start }| {
+            let future: HostFuture = Box::pin(async move { start().await });
             (fiber, future)
         }));
         pending.retain_mut(|(fiber, future)| {

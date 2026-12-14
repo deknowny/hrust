@@ -147,3 +147,70 @@ async fn checkpoints_still_enforce_fuel_and_host_interrupts() {
     assert_eq!(engine.run_async(&spin, &[]).await.exit, Exit::Interrupted);
     assert_eq!(engine.run(&spin, &[]).exit, Exit::Interrupted);
 }
+
+#[cfg(feature = "tokio-timer")]
+#[tokio::test]
+async fn real_sleeps_overlap_on_one_tokio_runtime() {
+    let mut engine = Engine::new();
+    let entered = Arc::new(Barrier::new(2));
+    engine.async_fn("host::entered", &[], HostType::Unit, move |_| {
+        let entered = entered.clone();
+        async move {
+            entered.wait().await;
+            Ok(HostValue::Unit)
+        }
+    });
+    let script = engine
+        .compile("fn main() { host::entered().unwrap(); std::thread::sleep(std::time::Duration::from_millis(400)); }", "real-sleep.hrs")
+        .unwrap();
+    let before = std::time::Instant::now();
+    let (a, b) = tokio::time::timeout(WATCHDOG, async { tokio::join!(engine.run_async(&script, &[]), engine.run_async(&script, &[])) })
+        .await
+        .unwrap();
+    assert_eq!(a.exit, Exit::Code(0), "{}", a.stderr);
+    assert_eq!(b.exit, Exit::Code(0), "{}", b.stderr);
+    let elapsed = before.elapsed();
+    assert!(elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(750), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn a_parked_sleep_is_cancelled() {
+    let started = Arc::new(Notify::new());
+    let dropped = Arc::new(Notify::new());
+    let mut engine = Engine::new();
+    let (timer_started, timer_dropped) = (started.clone(), dropped.clone());
+    engine.async_sleep(move |_| {
+        let started = timer_started.clone();
+        let guard = NotifyOnDrop(timer_dropped.clone());
+        async move {
+            let _guard = guard;
+            started.notify_one();
+            pending().await
+        }
+    });
+    let script = engine.compile("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }", "cancel-sleep.hrs").unwrap();
+    let task = tokio::spawn(engine.run_async(&script, &[]));
+    tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(WATCHDOG, dropped.notified()).await.unwrap();
+}
+
+#[cfg(feature = "tokio-timer")]
+#[tokio::test]
+async fn timeout_counts_sleep_and_virtual_mode_remains_available() {
+    let mut engine = Engine::new();
+    engine.timeout(Duration::from_millis(200));
+    let script = engine.compile(
+        "fn main() { let t = std::time::Instant::now(); std::thread::sleep(std::time::Duration::from_secs(10)); println!(\"{}\", t.elapsed().as_secs()); }",
+        "sleep-timeout.hrs",
+    ).unwrap();
+    let out = tokio::time::timeout(WATCHDOG, engine.run_async(&script, &[])).await.unwrap();
+    assert_eq!(out.exit, Exit::Timeout, "{}", out.stderr);
+    assert!(out.stdout.is_empty());
+    engine.virtual_async_sleep(true);
+    let virtual_run = engine.run_async(&script, &[]).await;
+    assert_eq!(virtual_run.exit, Exit::Code(0), "{}", virtual_run.stderr);
+    assert_eq!(virtual_run.stdout, b"10\n");
+    assert_eq!(virtual_run.fuel_used, engine.run(&script, &[]).fuel_used);
+}

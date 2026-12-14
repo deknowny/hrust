@@ -1567,6 +1567,9 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
         "thread::sleep" => n(|vm, a, _| {
             let d = int(&vm.arg(a, 0)?)? as u64;
+            if vm.async_calls.as_ref().is_some_and(|calls| calls.uses_timer()) {
+                return crate::async_host::sleep(vm, std::time::Duration::from_nanos(d)).map(|()| Value::Unit);
+            }
             let cur = vm.current as usize;
             if !vm.fibers[cur].sleeping {
                 vm.fibers[cur].sleeping = true;

@@ -25,7 +25,7 @@ signals = ["dep:signal-hook"]
 tls = ["dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
-hrust = { version = "1.0.0", path = "..", features = ["unix-process"] }
+hrust = { version = "1.0.0", path = "..", default-features = false, features = ["unix-process"] }
 signal-hook = { version = "0.3", optional = true, default-features = false }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }

@@ -14,7 +14,12 @@ exclude = ["benches/", "tests/", ".github/"]
 publish = false
 
 [features]
+default = ["tokio-timer"]
+tokio-timer = ["dep:tokio"]
 unix-process = ["dep:rustix"]
+
+[dependencies]
+tokio = { version = "1", optional = true, features = ["rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", optional = true, features = ["process"] }

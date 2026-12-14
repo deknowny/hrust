@@ -165,7 +165,10 @@ pub(crate) fn host_call(vm: &mut Vm, a: Args, x: u32) -> VResult<Value> {
         vm.charge(100)?;
         match &f.body {
             FunctionBody::Sync(body) => body(&args),
-            FunctionBody::Async(body) => async_host::invoke(vm, body.clone(), args)?,
+            FunctionBody::Async(body) => {
+                let body = body.clone();
+                async_host::invoke(vm, move || body(args))?
+            }
         }
     };
     match result {
@@ -239,6 +242,7 @@ pub enum Interrupt {
 pub struct Engine {
     limits: Limits,
     compile_timeout: Option<Duration>,
+    async_settings: async_host::Settings,
 }
 
 /// Default limit of one compilation ([`Engine::compile_timeout`]).
@@ -254,7 +258,11 @@ impl Engine {
     /// Everything denied, 10⁹ fuel steps, 256 MiB, no wall-time limit for
     /// runs, 10 s for a compilation, no host functions.
     pub fn new() -> Engine {
-        Engine { limits: Limits::default(), compile_timeout: Some(DEFAULT_COMPILE_TIMEOUT) }
+        Engine {
+            limits: Limits::default(),
+            compile_timeout: Some(DEFAULT_COMPILE_TIMEOUT),
+            async_settings: async_host::Settings::default(),
+        }
     }
 
     /// The permissions of the programs: [`Permissions::default`] denies
@@ -318,6 +326,24 @@ impl Engine {
     /// Remove the interrupt hook installed by [`Engine::set_interrupt`].
     pub fn clear_interrupt(&mut self) -> &mut Engine {
         self.limits.host.interrupt = None;
+        self
+    }
+
+    /// Use a host-supplied timer for `std::thread::sleep` in async runs.
+    /// It is created and polled on the executor that drives [`Engine::run_async`].
+    /// The default `tokio-timer` feature uses `tokio::time::sleep`.
+    pub fn async_sleep<F, Fut>(&mut self, timer: F) -> &mut Engine
+    where
+        F: Fn(Duration) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.async_settings.timer = Some(Arc::new(move |duration| Box::pin(timer(duration))));
+        self
+    }
+
+    /// Advance the virtual clock immediately in async runs, as in [`Engine::run`].
+    pub fn virtual_async_sleep(&mut self, enabled: bool) -> &mut Engine {
+        self.async_settings.virtual_sleep = enabled;
         self
     }
 
@@ -427,7 +453,7 @@ impl Engine {
     /// tells the worker to stop at the next checkpoint. Blocking synchronous
     /// calls must return before the worker can stop.
     pub fn run_async(&self, script: &Script, args: &[&str]) -> impl Future<Output = Outcome> + Send + 'static {
-        async_host::run(script.prog.clone(), self.run_limits(script, args))
+        async_host::run(script.prog.clone(), self.run_limits(script, args), self.async_settings.clone())
     }
 
     fn run_limits(&self, script: &Script, args: &[&str]) -> Limits {
