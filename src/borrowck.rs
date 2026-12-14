@@ -71,7 +71,10 @@ struct MovePath {
 #[derive(Clone, PartialEq, Debug)]
 struct State {
     holds: Vec<BitSet>,
-    moved: Vec<MovePath>,
+    /// maybe-moved / uninitialized places, by their local (a place overlaps
+    /// only places of its own local; one list per local keeps long bodies
+    /// linear)
+    moved: Vec<Vec<MovePath>>,
     /// loans in scope: created and not killed since (assigning a whole local
     /// kills the loans of places based on it, as rustc's `kill_borrows_on_place`:
     /// `row = next()` ends the loans of `*row` taken through its old value)
@@ -85,10 +88,12 @@ impl State {
             changed |= a.union(b);
         }
         changed |= self.valid.union(&o.valid);
-        for m in &o.moved {
-            if !self.moved.contains(m) {
-                self.moved.push(m.clone());
-                changed = true;
+        for (mine, theirs) in self.moved.iter_mut().zip(o.moved.iter()) {
+            for m in theirs {
+                if !mine.contains(m) {
+                    mine.push(m.clone());
+                    changed = true;
+                }
             }
         }
         changed
@@ -145,6 +150,8 @@ struct Checker<'a> {
     loans: Vec<Loan>,
     /// loan id of the `Ref` assignment at (block, statement)
     loan_at: std::collections::HashMap<(Bb, usize), usize>,
+    /// loans by the local of their place
+    loans_of: Vec<Vec<usize>>,
     errors: Vec<Diag>,
     closure: bool,
 }
@@ -158,7 +165,14 @@ pub fn check(bodies: &[Body]) -> Result<(), Diag> {
         if crate::budget::exceeded() {
             break;
         }
-        let mut c = Checker { b, loans: vec![], loan_at: Default::default(), errors: vec![], closure: b.name.starts_with("<closure") };
+        let mut c = Checker {
+            b,
+            loans: vec![],
+            loan_at: Default::default(),
+            loans_of: vec![],
+            errors: vec![],
+            closure: b.name.starts_with("<closure"),
+        };
         c.run();
         let mut errs = c.errors;
         errs.sort_by_key(|d| (d.pos.file, d.pos.line, d.pos.col));
@@ -217,6 +231,10 @@ impl Checker<'_> {
             }
         }
         let nloans = self.loans.len();
+        self.loans_of = vec![vec![]; nl];
+        for (i, lo) in self.loans.iter().enumerate() {
+            self.loans_of[lo.place.local as usize].push(i);
+        }
         // ---------------- liveness (backward)
         let mut live_in = vec![BitSet::new(nl); nb];
         loop {
@@ -239,13 +257,13 @@ impl Checker<'_> {
             }
         }
         // ---------------- forward: holds and moves
-        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![], valid: BitSet::new(nloans) };
+        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![vec![]; nl], valid: BitSet::new(nloans) };
         for (l, id) in &origins {
             init.holds[*l].insert(*id);
         }
         for (l, d) in b.locals.iter().enumerate() {
             if !d.arg {
-                init.moved.push(MovePath { place: Place::local(l as Local), uninit: true });
+                init.moved[l].push(MovePath { place: Place::local(l as Local), uninit: true });
             }
         }
         let mut entry: Vec<Option<State>> = vec![None; nb];
@@ -436,9 +454,10 @@ impl Checker<'_> {
                 };
                 for p in moves {
                     if !p.through_deref() {
+                        let l = p.local as usize;
                         let mp = MovePath { place: p, uninit: false };
-                        if !st.moved.contains(&mp) {
-                            st.moved.push(mp);
+                        if !st.moved[l].contains(&mp) {
+                            st.moved[l].push(mp);
                         }
                     }
                 }
@@ -446,10 +465,8 @@ impl Checker<'_> {
                     val.clear();
                 }
                 if dst.proj.is_empty() {
-                    for (i, lo) in self.loans.iter().enumerate() {
-                        if lo.place.local == dst.local {
-                            st.valid.remove(i);
-                        }
+                    for &i in &self.loans_of[dst.local as usize] {
+                        st.valid.remove(i);
                     }
                 }
                 if let Some(&l) = self.loan_at.get(&(bi, si)) {
@@ -457,10 +474,10 @@ impl Checker<'_> {
                 }
                 if dst.proj.is_empty() {
                     st.holds[dst.local as usize] = val;
-                    st.moved.retain(|m| m.place.local != dst.local);
+                    st.moved[dst.local as usize].clear();
                 } else {
                     st.holds[dst.local as usize].union(&val);
-                    st.moved.retain(|m| !is_prefix(dst, &m.place));
+                    st.moved[dst.local as usize].retain(|m| !is_prefix(dst, &m.place));
                 }
             }
             Stmt::Flow { via, from } => {
@@ -482,8 +499,7 @@ impl Checker<'_> {
             }
             Stmt::Dead { local, .. } => {
                 st.holds[*local as usize].clear();
-                st.moved.retain(|m| m.place.local != *local);
-                st.moved.push(MovePath { place: Place::local(*local), uninit: true });
+                st.moved[*local as usize] = vec![MovePath { place: Place::local(*local), uninit: true }];
             }
             Stmt::Read { .. } => {}
         }
@@ -501,7 +517,7 @@ impl Checker<'_> {
     }
 
     fn check_moved(&mut self, st: &State, p: &Place, pos: Pos) {
-        for m in &st.moved {
+        for m in &st.moved[p.local as usize] {
             if overlap(&m.place, p) {
                 let n = self.name(&m.place);
                 if m.uninit {
@@ -574,7 +590,7 @@ impl Checker<'_> {
                 // the write
                 if !dst.proj.is_empty() {
                     // writing into a moved-out value
-                    for m in &st.moved {
+                    for m in &st.moved[dst.local as usize] {
                         if m.place.local == dst.local && is_prefix(&m.place, dst) && m.place.proj.len() < dst.proj.len() && !m.uninit {
                             let n = self.name(&m.place);
                             self.err("H020", format!("assign to part of moved value: `{}`", n), *pos);
