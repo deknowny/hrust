@@ -42,6 +42,8 @@ pub struct Diag {
     pub more: Vec<Diag>,
     /// the source line at `pos`, when the source is known
     pub line_text: Option<String>,
+    /// a suggestion, shown as rustc's `= help:` line
+    pub help: Option<String>,
 }
 
 impl Diag {
@@ -50,7 +52,13 @@ impl Diag {
         if msg.contains(crate::macros::HYGIENE_MARK) {
             msg = crate::macros::strip_marks(&msg);
         }
-        Diag { code, msg, pos, file: None, more: vec![], line_text: None }
+        Diag { code, msg, pos, file: None, more: vec![], line_text: None, help: None }
+    }
+
+    /// The same diagnostic with a suggestion.
+    pub fn with_help(mut self, help: impl Into<String>) -> Diag {
+        self.help = Some(help.into());
+        self
     }
 
     /// One diagnostic carrying several errors (the first is the primary one).
@@ -88,6 +96,12 @@ impl Diag {
                 None => 1,
             };
             out.push_str(&format!("{} |\n{} | {}\n{} | {}{}\n", pad, line, text, pad, lead, "^".repeat(len)));
+        }
+        if let Some(help) = &self.help {
+            if self.line_text.is_some() {
+                out.push_str(&format!("{} |\n", pad));
+            }
+            out.push_str(&format!("{} = help: {}\n", pad, help));
         }
         out
     }

@@ -167,7 +167,7 @@ fn process_needs_allow_run() {
         Err(d) => d,
     };
     assert_eq!(err.code, "H013");
-    assert_eq!(err.msg, "`std::process` requires --allow-run");
+    assert_eq!(err.msg, "`std::process` needs permission to run programs");
     assert_eq!((err.pos.line, err.pos.col), (1, 5));
 }
 
@@ -190,7 +190,7 @@ fn net_needs_allow_net() {
         Err(d) => d,
     };
     assert_eq!(err.code, "H013");
-    assert_eq!(err.msg, "`std::net` requires --allow-net");
+    assert_eq!(err.msg, "`std::net` needs network access");
     assert_eq!((err.pos.line, err.pos.col), (1, 5));
 }
 

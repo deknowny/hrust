@@ -741,8 +741,17 @@ impl Checker {
         if ok {
             Ok(())
         } else {
-            let flag = if cap == "fs" { "--allow-read or --allow-write".to_string() } else { format!("--allow-{}", cap) };
-            Err(Diag::new("H013", format!("`{}` requires {}", what, flag), pos))
+            let (needs, help) = match cap {
+                "fs" => {
+                    ("file access", "run with `--allow-read` to read files, `--allow-write` to write them (`=PATH` limits either to PATH)")
+                }
+                "net" => ("network access", "run with `--allow-net` (`--allow-net=HOST` limits it to HOST)"),
+                "run" => ("permission to run programs", "run with `--allow-run` (`--allow-run=PROGRAM` limits it to PROGRAM)"),
+                "env" => ("environment access", "run with `--allow-env` (`--allow-env=NAME` limits it to NAME)"),
+                "time" => ("the real clock", "run with `--allow-time`"),
+                _ => ("a permission", "see `hrust help`"),
+            };
+            Err(Diag::new("H013", format!("`{}` needs {}", what, needs), pos).with_help(help))
         }
     }
 
