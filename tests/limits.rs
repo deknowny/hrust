@@ -99,6 +99,14 @@ fn path_outside_allow_fs_is_an_io_error() {
 }
 
 #[test]
+fn empty_grant_values_are_errors() {
+    let mut perms = hrust::perms::Permissions::default();
+    assert!(perms.parse_flag("--allow-fs=").is_err());
+    assert!(perms.parse_flag("--allow-run=,").is_err());
+    assert!(perms.fs.is_none() && perms.run.is_none());
+}
+
+#[test]
 fn allow_threads_is_rejected_in_v0() {
     let mut perms = hrust::perms::Permissions::default();
     assert!(perms.parse_flag("--allow-threads").is_err());

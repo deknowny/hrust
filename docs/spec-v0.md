@@ -432,7 +432,12 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   hrust-std wrappers in a cargo build. A path outside
   the allowed roots is an ordinary `io::Error` of kind `PermissionDenied`
   (`hrust: path "x" is outside --allow-fs="y"`), seen by the program like any
-  other I/O error. Without `--allow-time`, `Instant` and `SystemTime` run on
+  other I/O error. The check follows symlinks: a path is inside a root when
+  the file the OS would reach is (symlinks of every existing prefix resolved,
+  the root resolved the same way, so `/tmp` and `/private/tmp` on macOS are
+  one root); a dangling symlink is denied, since writing through it would
+  create its target. The check and the operation are separate system calls:
+  another process that swaps a symlink in between is not stopped. Without `--allow-time`, `Instant` and `SystemTime` run on
   the virtual clock (`SystemTime` starts at `--epoch`, default 0). In v0
   `--allow-threads` is an error. In a cargo build this guards against
   mistakes, not against a malicious author; isolation is what `run` is for.
@@ -586,7 +591,7 @@ errors' number, positions and messages with rustc (`// rustc:` headers).
 | H007 | assignment to immutable variable / mutable borrow of immutable |
 | H008 | invalid `break`/`continue`/`?`/`return` context |
 | H009 | non-exhaustive or invalid pattern |
-| H010 | outside the v0 subset (generics, traits, i128, unsafe, ...) |
+| H010 | outside the v0 subset (generics, traits, i128, unsafe, ...); a program nesting deeper than 512 levels |
 | H011 | duplicate definition |
 | H012 | missing `use` for a std item |
 | H013 | capability used without permission (`--allow-*`) |
