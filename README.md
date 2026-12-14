@@ -3,7 +3,7 @@
 [![CI](https://github.com/deknowny/hrust/actions/workflows/ci.yml/badge.svg)](https://github.com/deknowny/hrust/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Run Rust scripts in milliseconds, with permissions you set.** hrust checks and runs a subset of Rust in a bytecode VM, straight from source. Use familiar `std` APIs and grant file, network, process and environment access as needed.
+**Run Rust scripts in milliseconds, with permissions you set.** hrust checks and runs a subset of Rust in a bytecode VM, straight from source. Use familiar `std` APIs and grant file, network, process and environment access as needed. **Zero dependencies by default. HTTPS is an opt-in feature.**
 
 ## Try it
 
@@ -50,6 +50,8 @@ error: aborting due to 1 previous error
 
 The source build above works on Linux, macOS and Windows. The 1.0 release workflow targets Linux x86_64 and aarch64, macOS Apple silicon and Intel, and Windows x86_64. The release page is where the prebuilt archives and `install.sh` will appear. A prebuilt `hrust` runs without a Rust toolchain. [Releases](https://github.com/deknowny/hrust/releases)
 
+For HTTPS in `ureq`, build the CLI with `cargo install --locked --path hrust-cli --features tls`. The `tls` feature adds 15 external crates on Linux and macOS and 14 on Windows x86_64, including build dependencies. For a native script build, enable `tls` on `hrust-std-ureq`.
+
 ## Usage
 
 ```sh
@@ -77,16 +79,16 @@ The subset covers generics, traits, closures, modules, `macro_rules!`, common co
 
 ## Speed
 
-Time from command to output, in milliseconds. Each result is the median of five runs on a Linux x86_64 GitHub Actions runner. First runs start from a fresh build with dependencies downloaded. [Benchmark script](benches/startup.py) · [CI results](https://github.com/deknowny/hrust/actions/runs/49314472337)
+Time from command to output, in milliseconds. Each result is the median of five runs on a Linux x86_64 GitHub Actions runner. First runs start from a fresh build with dependencies downloaded. [Benchmark script](benches/startup.py) · [CI results](https://github.com/deknowny/hrust/actions/runs/49320696038)
 
 | | std only ([script](benches/startup_script.hrs)) | with `regex` ([script](benches/startup_regex.hrs)) |
 |---|---:|---:|
-| `hrust run` | **5 ms** | **45 ms** |
-| `cargo run`, first time | 163 ms | 3 022 ms |
-| `cargo run`, again | 13 ms | 18 ms |
-| `rust-script`, first time | 239 ms | 7 155 ms |
+| `hrust run` | **4 ms** | **40 ms** |
+| `cargo run`, first time | 151 ms | 2 741 ms |
+| `cargo run`, again | 12 ms | 16 ms |
+| `rust-script`, first time | 220 ms | 6 380 ms |
 | `rust-script`, again (cached binary) | 2 ms | 3 ms |
-| `python3`, the same program | 10 ms | — |
+| `python3`, the same program | 9 ms | — |
 
 A cached `rust-script` binary starts faster in this benchmark. Native builds also run long computations faster. Compile a script with cargo against `hrust-std` to keep its permission checks in a native build. [Native build instructions](docs/reference.md#6-modes-and-permissions) · [Steady-state benchmarks](docs/perf.md)
 
@@ -114,7 +116,7 @@ The `Engine` returns outcomes for script panics and execution limits. [Embedding
 
 ### Embedding with an async host
 
-Register async Rust functions with `async_fn` and call them from ordinary script code. `run_async` returns a `Send` future. In this example the host function and the script's `thread::sleep` both await Tokio timers. Use Tokio with `macros`, `rt` and `time` enabled.
+Register async Rust functions with `async_fn` and call them from ordinary script code. `run_async` returns a `Send` future. In this example the host function awaits Tokio and the script's `thread::sleep` uses the VM timer. Enable `macros`, `rt` and `time` on the host's Tokio dependency. The optional `tokio-timer` feature adds two external crates to `hrust` and uses Tokio for script sleeps when a Tokio runtime is active.
 
 ```rust
 use hrust::engine::{Engine, HostType, HostValue};

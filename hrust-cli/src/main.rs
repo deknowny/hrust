@@ -19,6 +19,7 @@ usage:
 limits (none by default): --max-steps N (K/M/G suffixes), --max-memory SIZE (K/M/G)
 permissions (off by default): --allow-read[=PATH,...] --allow-write[=PATH,...]
   --allow-net[=HOST,...] --allow-run[=PROG,...] --allow-env[=VAR,...] --allow-time --allow-all (-A)
+HTTPS: build with the opt-in Cargo feature `tls`
 signals: --handle-signals (deliver HUP, INT and TERM via hrust_os::process::pending_signal)
 snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH appears),
   --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),

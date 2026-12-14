@@ -8,6 +8,7 @@ The first stable release aligns the supported APIs and execution behavior with R
 
 ### Breaking
 
+- **Zero external dependencies by default.** HTTPS requires the `tls` feature on `hrust-cli` or `hrust-std-ureq`. On Linux and macOS that feature adds 15 external crates including build dependencies. On Windows x86_64 it adds 14. The optional `hrust/tokio-timer` feature adds two crates.
 - **std is std.** `std::process` has std's API and signatures: `Child` with `stdin` / `stdout` / `stderr` fields, `ChildStdin: write_all`, `ChildStdout: read / read_to_end / read_to_string`, pipelines through `Stdio::from(child.stdout.take().unwrap())`, `id() -> u32`, `wait_with_output(self)`. What std does not have moved to the new `hrust_os` crate, as extension traits: `CommandExt` (`stderr_to_stdout`, `process_group` — was `new_process_group(true)`, `stdin_file`, `stdout_file`, `stderr_file`), `ChildExt` (`wait_timeout(Duration)` — was milliseconds, `signal`, `signal_group`, `peek_exit`, `close`), `ExitStatusExt::signal`, `Signal`, `pending_signal()`, `hrust_os::fs::{FileLock, write_atomic}`. Removed: `Command::stdin_from_stdout`, `Child::read_stdout` / `read_stderr` / `write_stdin` / `close_stdin`.
 - **`check` is as strict as rustc where it was not:** a `&mut` used by value twice (`let a = r; let b = r;`), struct update syntax (`S { a, ..base }` moves the rest of `base`), a closure consuming a captured variable, and arithmetic on `&&T` are errors, as in rustc.
 - **Unknown `std::fs` functions are errors** (they used to type-check and fail at run time).
@@ -21,7 +22,7 @@ The first stable release aligns the supported APIs and execution behavior with R
 ### Added
 
 - `std::path::{Path, PathBuf}`, `std::fs::File`, `read_dir` and metadata, plus the supported `std::io` traits. File operations check `--allow-read` or `--allow-write`. [Filesystem API](docs/reference.md#6-modes-and-permissions)
-- `Engine::run_async` and `Engine::async_fn` for host futures, async `std::thread::sleep`, and `Engine::set_interrupt` for both run modes. Tokio supplies the default async timer. Embeddings can supply their own timer or opt into virtual sleep. [Async embedding](docs/embedding.md#async-host-functions)
+- `Engine::run_async` and `Engine::async_fn` for host futures, async `std::thread::sleep`, and `Engine::set_interrupt` for both run modes. The VM supplies a real timer by default. Embeddings can supply their own timer, enable `tokio-timer`, or opt into virtual sleep. [Async embedding](docs/embedding.md#async-host-functions)
 
 - `std::path` (`Path`, `PathBuf`, `StripPrefixError`), `std::ffi` (`OsStr`, `OsString`), `std::fs::File` with `io::Read` / `io::Write` (and `write!` / `writeln!`), `io::BufReader<File>` with `read_line` / `lines`, `fs::read_dir` (`DirEntry`), `fs::metadata` / `symlink_metadata` (`Metadata`, `FileType`); every `std::fs` function takes any `AsRef<Path>`. `File::open`, `read_dir`, `metadata` and `Path::exists` & co. need `--allow-read`, `File::create` `--allow-write`; in a cargo build `hrust-std` checks `File`, `read_dir` and `metadata` too.
 - H013 names the access a `std::fs` call needs: a read needs `--allow-read`, a write `--allow-write` (it used to accept either flag for both).
@@ -33,5 +34,6 @@ The first stable release aligns the supported APIs and execution behavior with R
 
 ### Fixed
 
+- On Unix, process polling, process signals and CLI signal handling use the system ABI. `rustix` and `signal-hook` are no longer Cargo dependencies.
 - Long function bodies and long `else if` chains compiled in quadratic time (20 000 statements: minutes); the borrow checker is now linear in the length of a body.
 - Released earlier as 0.1 sandbox fixes (#54): `--allow-fs` could be left through symlinks; a grant through a symlinked prefix (`/tmp` on macOS) did not match; deeply nested programs aborted the host with a stack overflow (now H010 past 512 levels).

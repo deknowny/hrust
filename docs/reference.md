@@ -334,8 +334,8 @@ E0597/E0716 and the returned expression for E0515.
   signature; the result is `Result<T, String>`.
 - **Determinism.** No clocks, randomness, environment, files or network. Same
   program + same limits ⇒ same output, same fuel consumption.
-- **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
-  are Rust `Result`s.
+- **Safe interpreter.** VM errors are Rust `Result`s. The only `unsafe` in
+  the core is in the Unix process bindings.
 
 ### 4.1 Snapshots
 
@@ -485,8 +485,9 @@ The host registers async functions with `Engine::async_fn` and awaits
 future resolves. Scripts use ordinary calls and receive `Result<T, String>`.
 The script language does not yet include `async` or `.await`.
 
-In this mode `std::thread::sleep` parks its fiber and uses a real timer. Tokio
-supplies the default timer. The host can replace it with `Engine::async_sleep`
+In this mode `std::thread::sleep` parks its fiber and uses a real timer. The
+worker supplies the default timer. Enable `tokio-timer` to use Tokio's timer
+inside a Tokio runtime. The host can replace the timer with `Engine::async_sleep`
 or select virtual sleep with `Engine::virtual_async_sleep(true)`. Timeouts count
 real time spent waiting. `Engine::set_interrupt` can stop either run mode at
 VM checkpoints. [Tokio example](../README.md#embedding-with-an-async-host) · [Embedding API](embedding.md#async-host-functions)
@@ -576,10 +577,10 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   `Content-Length`, chunked or until close. `https://` goes through the leaf
   primitive `hrust_rt::tls_connect` (same `--allow-net` check): hrust has no
   TLS of its own, the host supplies it — the core's `vm::Host::tls`
-  (`TlsConnector`), which hrust-cli fills with rustls (ring, Mozilla's roots
-  from webpki-roots; feature `tls`, on by default), and `hrust-std-rt`
-  compiles the same client (`batteries/hrust_tls.rs`) under its feature `tls`,
-  which `hrust-std-ureq` enables. Without a connector `https://` fails
+  (`TlsConnector`), which `hrust-cli` fills with rustls under its opt-in `tls`
+  feature. For native builds, the opt-in `hrust-std-ureq/tls` feature forwards
+  to `hrust-std-rt/tls`. Both use ring and Mozilla's roots from webpki-roots.
+  Without a connector `https://` fails
   with an `io::Error` of kind `Unsupported`. `HRUST_TLS_TEST_ROOT` (a PEM file
   of extra trusted roots) exists for tests with a self-signed server.
 - `humantime` (time formatting on std time): `format_rfc3339`,

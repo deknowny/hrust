@@ -1,8 +1,8 @@
 # Embedding hrust
 
-`hrust` runs `.hrs` programs inside a host application. The default `tokio-timer`
-feature provides timers for async runs. The core VM builds without dependencies
-with `default-features = false` and no optional features. Everything the host decides about the programs lives in one
+`hrust` runs `.hrs` programs inside a host application. Its default build has no
+external dependencies and provides a real timer for async sleeps. The optional
+`tokio-timer` feature uses Tokio timers when the executor is Tokio. Everything the host decides about the programs lives in one
 value, `hrust::engine::Engine`:
 
 - **permissions** — the CLI's `--allow-*` flags as `hrust::perms::Permissions`,
@@ -123,10 +123,11 @@ stay parked. The executor polling the returned `Send` future also polls its asyn
 host functions. You can `.await` several runs together or pass them to
 `tokio::spawn`. Keep code inside these host futures nonblocking for the executor.
 
-`std::thread::sleep` in `run_async` parks the calling fiber and awaits a real
-`tokio::time::sleep` with the default Cargo feature and Tokio time enabled. For
-another runtime or feature configuration, set `Engine::async_sleep` to a closure
-from `Duration` to a `Send` future returning `()`. Use
+`std::thread::sleep` in `run_async` parks the calling fiber until a real timer
+expires. The VM worker uses a timed wait by default. With `tokio-timer` and a
+Tokio runtime with time enabled, the executor polls `tokio::time::sleep`.
+`Engine::async_sleep` overrides the built-in timer with a closure from `Duration`
+to a `Send` future returning `()`. Use
 `Engine::virtual_async_sleep(true)` to advance the logical clock without a real
 wait. `run` keeps virtual sleep. Waiting itself uses no fuel. Reading the real
 clock from a script still requires `--allow-time`.
@@ -277,8 +278,8 @@ Choices behind it:
 - Fuel and VM heap limits apply during execution. The wall-time limit also
   covers async host calls. The VM captures output separately from the heap
   budget. Treat `Outcome::stderr` as untrusted text when you display it.
-- The VM is `#![forbid(unsafe_code)]`. Run untrusted scripts with OS process
-  limits and a large stack.
+- The interpreter uses safe Rust. The Unix process module isolates the OS FFI
+  calls. Run untrusted scripts with OS process limits and a large stack.
 - Compile once per script version and reuse the `Script` for every run.
 
 ## Not yet

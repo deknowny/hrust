@@ -6,7 +6,7 @@ Report it privately through GitHub's [security advisories](https://github.com/de
 
 ## What the sandbox protects
 
-`hrust run` (and an embedding `Engine`) runs a program in a bytecode VM written in safe Rust (`#![forbid(unsafe_code)]`). A program can reach the outside world only through the standard library calls the VM implements, and each of those checks a permission:
+`hrust run` and an embedding `Engine` execute scripts in a safe-Rust interpreter. On Unix, small private FFI modules handle OS process operations and CLI signal handlers. Script access to files, programs, the network, the environment and the real clock goes through permission checks.
 
 | the program uses | needs | checked |
 |---|---|---|
