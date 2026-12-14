@@ -42,7 +42,6 @@ pub mod net {
 pub mod fs {
     pub use ::std::fs::*;
     use ::std::io;
-    use ::std::io::{Read as _, Write as _};
     use ::std::path::{Path, PathBuf};
 
     fn readable<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
@@ -139,22 +138,22 @@ pub mod fs {
 
     impl io::Read for File {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.inner.read(buf)
+            io::Read::read(&mut self.inner, buf)
         }
         fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-            self.inner.read_to_end(buf)
+            io::Read::read_to_end(&mut self.inner, buf)
         }
         fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize> {
-            self.inner.read_to_string(buf)
+            io::Read::read_to_string(&mut self.inner, buf)
         }
     }
 
     impl io::Write for File {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.inner.write(buf)
+            io::Write::write(&mut self.inner, buf)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.inner.flush()
+            io::Write::flush(&mut self.inner)
         }
     }
 }
