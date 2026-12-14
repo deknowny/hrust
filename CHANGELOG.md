@@ -17,14 +17,11 @@ The first stable release aligns the supported APIs and execution behavior with R
 - **The contract is `cargo run`:** the differential tests compare with rustc's debug semantics (overflow checks on), not `-O`.
 - **Library API.** The public API is `engine`, `perms`, `diag` and the new `syntax` module (tokens, for formatters; replaces `hrust::lexer`). The other modules and free functions are hidden and not covered by SemVer. `Outcome` gains `exit: Exit`; `Permissions` gains a builder (`Permissions::new().allow_read("data")`) and `from_flags`; its `fs` field is replaced by `read` and `write`, `env` is a list. `Engine::compile*` stop after `compile_timeout` (default 10 s, H030).
 - The `hrust build` hint and `HRUST_DUMP` are gone.
-- Host functions can be synchronous or asynchronous. Use `Engine::register_fn` and `Engine::async_fn` to create them and `Engine::host_fns` to inspect their signatures.
 
 ### Added
 
-- `std::path::{Path, PathBuf}`, `std::fs::File`, `read_dir` and metadata, plus the supported `std::io` traits. File operations check `--allow-read` or `--allow-write`. [Filesystem API](docs/reference.md#6-modes-and-permissions)
 - `Engine::run_async` and `Engine::async_fn` for host futures, async `std::thread::sleep`, and `Engine::set_interrupt` for both run modes. The VM supplies a real timer by default. Embeddings can supply their own timer, enable `tokio-timer`, or opt into virtual sleep. [Async embedding](docs/embedding.md#async-host-functions)
-
-- `std::path` (`Path`, `PathBuf`, `StripPrefixError`), `std::ffi` (`OsStr`, `OsString`), `std::fs::File` with `io::Read` / `io::Write` (and `write!` / `writeln!`), `io::BufReader<File>` with `read_line` / `lines`, `fs::read_dir` (`DirEntry`), `fs::metadata` / `symlink_metadata` (`Metadata`, `FileType`); every `std::fs` function takes any `AsRef<Path>`. `File::open`, `read_dir`, `metadata` and `Path::exists` & co. need `--allow-read`, `File::create` `--allow-write`; in a cargo build `hrust-std` checks `File`, `read_dir` and `metadata` too.
+- `std::path` (`Path`, `PathBuf`, `StripPrefixError`), `std::ffi` (`OsStr`, `OsString`), `std::fs::File` with `io::Read` / `io::Write` (and `write!` / `writeln!`), `io::BufReader<File>` with `read_line` / `lines`, `fs::read_dir` (`DirEntry`), `fs::metadata` / `symlink_metadata` (`Metadata`, `FileType`); every `std::fs` function takes any `AsRef<Path>`. `File::open`, `read_dir`, `metadata` and `Path::exists` & co. need `--allow-read`, `File::create` `--allow-write`; in a cargo build `hrust-std` checks `File`, `read_dir` and `metadata` too. [Filesystem API](docs/reference.md#6-modes-and-permissions)
 - H013 names the access a `std::fs` call needs: a read needs `--allow-read`, a write `--allow-write` (it used to accept either flag for both).
 - `hrust FILE.hrs` runs a file; a `#!/usr/bin/env -S hrust run --allow-read` first line makes a script executable.
 - Compile errors show the source line with the construct underlined and a `= help:` line, as rustc does; a missing permission says what is missing and which flag grants it.
