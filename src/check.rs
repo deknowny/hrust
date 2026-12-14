@@ -4476,7 +4476,13 @@ impl Checker {
                     "fs::rename" => (vec![path(), path()], io(Ty::unit())),
                     "fs::copy" => (vec![path(), path()], io(Ty::Int(IntTy::U64))),
                     "fs::exists" => (vec![path()], io(Ty::Bool)),
-                    _ => (vec![path()], io(Ty::unit())),
+                    "fs::create_dir" | "fs::create_dir_all" | "fs::remove_file" | "fs::remove_dir" | "fs::remove_dir_all" => {
+                        (vec![path()], io(Ty::unit()))
+                    }
+                    _ => {
+                        let name = f.trim_start_matches("fs::");
+                        return Err(Diag::new("H002", format!("cannot find function `{}` in module `std::fs`", name), callee.pos));
+                    }
                 };
                 self.check_args(args, &params, pos, &format!("`{}`", f))?;
                 self.native_call(callee, f, Aux::None);
