@@ -274,13 +274,11 @@ Choices behind it:
 - Determinism: without `--allow-time` the clock is virtual, threads are
   fibers, `HashMap` iterates in insertion order; with the same host answers a
   script prints the same thing every time (and can be replayed).
-- Hard limits on every axis: fuel and memory are exact and cheap; the wall
-  time catches host functions that are slow; output is in memory, so cap it
-  by the memory limit or check `stdout.len()`.
-- The VM is `#![forbid(unsafe_code)]` and builds without dependencies with default features disabled. A
-  script can exhaust only its own limits. Run untrusted scripts on a worker
-  thread (or process) per script with a large stack, and treat
-  `Outcome::stderr` as untrusted text when you show it.
+- Fuel and VM heap limits apply during execution. The wall-time limit also
+  covers async host calls. The VM captures output separately from the heap
+  budget. Treat `Outcome::stderr` as untrusted text when you display it.
+- The VM is `#![forbid(unsafe_code)]`. Run untrusted scripts with OS process
+  limits and a large stack.
 - Compile once per script version and reuse the `Script` for every run.
 
 ## Not yet
@@ -289,6 +287,5 @@ Choices behind it:
   scalars, strings, bytes, lists of strings — encode richer data as JSON and
   parse it with the `serde_json` battery).
 - `use module::name;` for host functions (call them by their full path).
-- An output size limit separate from the memory limit; cancelling a run from
-  another thread (the snapshot flag, `Limits::snapshot.flag`, already stops a
-  run at the next safe point).
+- An output size limit for captured stdout and stderr.
+- `async` and `.await` in scripts, async stdin and snapshots of pending host calls.

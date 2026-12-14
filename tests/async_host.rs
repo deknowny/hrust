@@ -226,3 +226,42 @@ async fn timeout_counts_sleep_and_virtual_mode_remains_available() {
     assert_eq!(normal.exit, Exit::Code(0), "{}", normal.stderr);
     assert_eq!(normal.fuel_used, engine.run(&short, &[]).fuel_used);
 }
+
+#[tokio::test]
+async fn channel_receive_waits_for_a_fiber_with_async_host_input() {
+    let mut engine = Engine::new();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let receive = std::sync::Mutex::new(Some(receive));
+    let started = Arc::new(Notify::new());
+    let entered = started.clone();
+    engine.async_fn("host::receive", &[], HostType::Int, move |_| {
+        let receive = receive.lock().unwrap().take().unwrap();
+        let entered = entered.clone();
+        async move {
+            entered.notify_one();
+            receive.await.map(HostValue::Int).map_err(|error| error.to_string())
+        }
+    });
+    let script = compile(
+        &engine,
+        r#"fn main() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                send.send(host::receive().unwrap()).unwrap();
+            });
+            println!("{}", receive.recv().unwrap());
+            worker.join().unwrap();
+        }"#,
+        "channel.hrs",
+    );
+    let out = tokio::time::timeout(WATCHDOG, async {
+        let task = tokio::spawn(engine.run_async(&script, &[]));
+        started.notified().await;
+        send.send(42).unwrap();
+        task.await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
+    assert_eq!(out.stdout, b"42\n");
+}

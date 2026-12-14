@@ -24,7 +24,10 @@ $ hrust run --allow-read=examples/fox.txt examples/count.hrs examples/fox.txt
    3 fox
 ```
 
-Without the flag, `hrust check` and `hrust run` point to the call and show the permission it needs.
+Without the flag, hrust reports H013 and shows which permission the call needs.
+
+<details>
+<summary>See the diagnostic</summary>
 
 ```console
 $ hrust run examples/count.hrs examples/fox.txt
@@ -39,6 +42,8 @@ error[H013]: `std::fs::read_to_string` needs read access
 error: aborting due to 1 previous error
 ```
 
+</details>
+
 [Examples](examples) · [Language reference](docs/reference.md) · [Processes and files](docs/process-io.md) · [Embedding](docs/embedding.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## Install
@@ -48,21 +53,15 @@ The source build above works on Linux, macOS and Windows. The 1.0 release workfl
 ## Usage
 
 ```sh
-hrust run [FLAGS] FILE.hrs [ARGS...]   # check and run, also `hrust FILE.hrs`, or a `#!` line
-hrust check [FLAGS] FILE.hrs           # check the script without running it
-hrust repl                             # an interactive session
+hrust run [FLAGS] FILE.hrs [ARGS...]
+hrust check [FLAGS] FILE.hrs
+hrust repl
 ```
 
-| flag | grants |
-|---|---|
-| `--allow-read[=PATH,...]` | reading files (under PATH) |
-| `--allow-write[=PATH,...]` | writing, creating, removing files (under PATH) |
-| `--allow-net[=HOST[:PORT],...]` | `std::net` and the `ureq` HTTP client |
-| `--allow-run[=PROGRAM,...]` | `std::process::Command` (programs run outside the sandbox) |
-| `--allow-env[=NAME,...]` | `std::env::var` / `vars` |
-| `--allow-time` | the real clock (otherwise a deterministic virtual one) |
-| `-A`, `--allow-all` | everything: no sandbox |
-| `--max-steps N`, `--max-memory SIZE` | stop a run past N steps or SIZE bytes |
+- `--allow-read` and `--allow-write` grant file access. Add `=PATH` to limit either to a file or directory.
+- `--allow-net=HOST`, `--allow-run=PROGRAM` and `--allow-env=NAME` grant network, process and environment access.
+- `--allow-time` grants access to the real clock. `--allow-all` grants every capability.
+- `--max-steps N` and `--max-memory SIZE` set limits on execution.
 
 Using a capability without its flag produces H013. A path, host or program outside a grant can return an `io::Error` with kind `PermissionDenied`. Child processes run with the host's permissions. For how path grants and limits work, see the security model. [SECURITY.md](SECURITY.md)
 
@@ -72,22 +71,22 @@ CI compares stdout, exit status, and panic messages and source locations against
 
 `HashMap` and `HashSet` iterate in insertion order, and threads run as deterministic fibers. Known compatibility gaps include trait methods accepted without `use` and the absence of `Drop` implementations. [Known differences](docs/borrowck-gaps.md#outside-the-borrow-checker-known-differences)
 
-What std lacks for scripts — process groups, signals, a wait with a timeout, lock files, atomic writes — is in the `hrust_os` crate, as extension traits ([processes and files](docs/process-io.md)).
+`hrust_os` adds process groups, signals, timed waits, file locks and atomic writes. [Processes and files](docs/process-io.md)
 
 The subset covers generics, traits, closures, modules, `macro_rules!`, common collections, iterators and filesystem APIs including `Path`, `PathBuf`, `File` and `read_dir`. The bundled `serde_json`, `regex`, `humantime` and `ureq` crates implement subsets of their Rust counterparts. [Language reference](docs/reference.md)
 
 ## Speed
 
-Time from command to output, in milliseconds. Each result is the median of five runs on a Linux x86_64 GitHub Actions runner. First runs start from a fresh build with dependencies downloaded. [Benchmark script](benches/startup.py) · [CI results](https://github.com/deknowny/hrust/actions/runs/49302356080)
+Time from command to output, in milliseconds. Each result is the median of five runs on a Linux x86_64 GitHub Actions runner. First runs start from a fresh build with dependencies downloaded. [Benchmark script](benches/startup.py) · [CI results](https://github.com/deknowny/hrust/actions/runs/49314472337)
 
 | | std only ([script](benches/startup_script.hrs)) | with `regex` ([script](benches/startup_regex.hrs)) |
 |---|---:|---:|
-| `hrust run` | **6 ms** | **54 ms** |
-| `cargo run`, first time | 225 ms | 4 081 ms |
-| `cargo run`, again | 18 ms | 25 ms |
-| `rust-script`, first time | 303 ms | 8 738 ms |
-| `rust-script`, again (cached binary) | 3 ms | 4 ms |
-| `python3`, the same program | 13 ms | — |
+| `hrust run` | **5 ms** | **45 ms** |
+| `cargo run`, first time | 163 ms | 3 022 ms |
+| `cargo run`, again | 13 ms | 18 ms |
+| `rust-script`, first time | 239 ms | 7 155 ms |
+| `rust-script`, again (cached binary) | 2 ms | 3 ms |
+| `python3`, the same program | 10 ms | — |
 
 A cached `rust-script` binary starts faster in this benchmark. Native builds also run long computations faster. Compile a script with cargo against `hrust-std` to keep its permission checks in a native build. [Native build instructions](docs/reference.md#6-modes-and-permissions) · [Steady-state benchmarks](docs/perf.md)
 
