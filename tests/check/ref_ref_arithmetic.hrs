@@ -1,0 +1,8 @@
+// ERROR H006 6:13
+// std implements `+` for `i32` and `&i32`, not for `&&i32` (rustc: E0369)
+fn main() {
+    let a = 1;
+    let r = &&a;
+    let s = r + 2;
+    println!("{}", s);
+}

@@ -50,6 +50,15 @@ jobs:
       - name: hrust run == cargo build with hrust-std, on every program
         run: cargo test -p hrust-cli --release --test cargo_std -- --nocapture
 
+  msrv:
+    name: MSRV (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p hrust -p hrust-cli --all-targets
+
   bench:
     name: bench (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -74,10 +83,21 @@ jobs:
         run: |
           python3 benches/run.py target/release/hrust 5 > bench-${{ matrix.os }}.md
           cat bench-${{ matrix.os }}.md >> "$GITHUB_STEP_SUMMARY"
+      - name: install rust-script
+        run: cargo install rust-script --locked
+      - name: start-up against cargo run and rust-script
+        run: |
+          python3 benches/startup.py target/release/hrust 5 > startup-${{ matrix.os }}.md
+          cat startup-${{ matrix.os }}.md | tee -a bench-${{ matrix.os }}.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.os }}
           path: bench-${{ matrix.os }}.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hrust-${{ matrix.os }}
+          path: target/release/hrust
+          retention-days: 3
 
   profile:
     runs-on: ubuntu-latest
@@ -123,6 +143,20 @@ jobs:
           echo "## text_scan: wall time" >> profile.md
           echo '```' >> profile.md
           ( time target/release/hrust run benches/text_scan.hrs ) >> profile.md 2>&1 || true
+          echo '```' >> profile.md
+          echo "## check: 200-arm else-if chain (inclusive)" >> profile.md
+          python3 -c "print('fn main() {\n    let n = 3;\n    if n == 0 {}' + ''.join(' else if n == %d {}' % i for i in range(1, 200)) + '\n}')" > elif.hrs
+          ( time target/release/hrust check elif.hrs ) >> profile.md 2>&1 || true
+          valgrind --tool=callgrind --callgrind-out-file=cg-elif.out target/release/hrust check elif.hrs > /dev/null 2>&1 || true
+          echo '```' >> profile.md
+          callgrind_annotate --inclusive=yes --threshold=99 cg-elif.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -60 >> profile.md || true
+          echo '```' >> profile.md
+          echo "## check: 4000 statements in one body (inclusive)" >> profile.md
+          python3 -c "print('fn main() {\n    let mut x: u64 = 0;\n' + '    x = x.wrapping_add(1);\n' * 4000 + '    println!(\"{}\", x);\n}')" > long.hrs
+          ( time target/release/hrust check long.hrs ) >> profile.md 2>&1 || true
+          valgrind --tool=callgrind --callgrind-out-file=cg-long.out target/release/hrust check long.hrs > /dev/null 2>&1 || true
+          echo '```' >> profile.md
+          callgrind_annotate --inclusive=yes --threshold=99 cg-long.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -70 >> profile.md || true
           echo '```' >> profile.md
           echo "## fib: hottest source lines" >> profile.md
           echo '```' >> profile.md

@@ -1,9 +1,16 @@
 [package]
 name = "hrust"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "hrust — a Rust subset with a sandboxed bytecode VM"
+description = "Run Rust scripts instantly in a sandboxed bytecode VM: embed it with permissions, limits and host functions"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/deknowny/hrust"
+rust-version = "1.89"
+readme = "README.md"
+keywords = ["rust", "interpreter", "sandbox", "scripting", "embedded"]
+categories = ["development-tools", "compilers"]
+exclude = ["benches/", "tests/", ".github/"]
+# published by hand after the owner's "ok"
 publish = false
 
 [features]
@@ -25,6 +32,7 @@ members = [
     "hrust-std/regex",
     "hrust-std/humantime",
     "hrust-std/ureq",
+    "hrust-std/hrust_os",
 ]
 default-members = [".", "hrust-cli"]
 

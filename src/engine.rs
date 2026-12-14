@@ -33,8 +33,9 @@ use crate::diag::{Diag, Pos};
 use crate::perms::Permissions;
 use crate::types::{FloatTy, IntTy, Ty};
 use crate::value::Value;
-use crate::vm::{Args, Limits, TlsConnector, Trap, TrapKind, VResult, Vm};
-use crate::Outcome;
+pub use crate::vm::TlsConnector;
+use crate::vm::{Args, Limits, Trap, TrapKind, VResult, Vm};
+pub use crate::{Exit, Outcome, EXIT_FUEL, EXIT_MEMORY, EXIT_PANIC, EXIT_SNAPSHOT, EXIT_TIMEOUT};
 
 /// The type of a host function's parameter or result, as the program sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,7 +215,11 @@ impl Script {
 #[derive(Clone, Debug)]
 pub struct Engine {
     limits: Limits,
+    compile_timeout: Option<Duration>,
 }
+
+/// Default limit of one compilation ([`Engine::compile_timeout`]).
+pub const DEFAULT_COMPILE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Default for Engine {
     fn default() -> Engine {
@@ -223,10 +228,10 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// Everything denied, the CLI's default limits (10⁹ fuel steps, 256 MiB),
-    /// no wall-time limit, no host functions.
+    /// Everything denied, 10⁹ fuel steps, 256 MiB, no wall-time limit for
+    /// runs, 10 s for a compilation, no host functions.
     pub fn new() -> Engine {
-        Engine { limits: Limits::default() }
+        Engine { limits: Limits::default(), compile_timeout: Some(DEFAULT_COMPILE_TIMEOUT) }
     }
 
     /// The permissions of the programs: [`Permissions::default`] denies
@@ -260,6 +265,14 @@ impl Engine {
     /// Memory limit in bytes (exit code [`crate::EXIT_MEMORY`]).
     pub fn memory(&mut self, bytes: u64) -> &mut Engine {
         self.limits.mem = bytes;
+        self
+    }
+
+    /// Wall-time limit of one compilation (default 10 s; `None`: none). A
+    /// source that takes longer is rejected with H030, so an untrusted source
+    /// cannot hold the host's thread.
+    pub fn compile_timeout(&mut self, limit: Option<Duration>) -> &mut Engine {
+        self.compile_timeout = limit;
         self
     }
 
@@ -314,6 +327,7 @@ impl Engine {
     }
 
     /// The limits a run gets (permissions, fuel, memory, wall time, host).
+    #[doc(hidden)]
     pub fn limits(&self) -> &Limits {
         &self.limits
     }
@@ -334,9 +348,17 @@ impl Engine {
 
     /// [`Engine::compile`] reading module files through `read`.
     pub fn compile_with(&self, src: &str, name: &str, read: &crate::SourceReader) -> Result<Script, Diag> {
-        let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
-        let prog = crate::compile_checked(&ck, name)?;
-        Ok(Script { prog, name: name.to_string() })
+        // a bug in hrust is an error of this compilation, not a panic of the host
+        let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::budget::with(self.compile_timeout, || {
+                let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
+                crate::compile_checked(&ck, name)
+            })
+        }));
+        match compiled {
+            Ok(prog) => Ok(Script { prog: prog?, name: name.to_string() }),
+            Err(panic) => Err(Diag::new("H900", format!("internal compiler error: {}", panic_message(&panic)), Pos::default())),
+        }
     }
 
     /// Run a script with its output captured: `env::args()` is the script's
@@ -346,12 +368,30 @@ impl Engine {
     pub fn run(&self, script: &Script, args: &[&str]) -> Outcome {
         let mut limits = self.limits.clone();
         limits.perms.args = std::iter::once(script.name.clone()).chain(args.iter().map(|s| s.to_string())).collect();
-        crate::run_program(&script.prog, &limits, true)
+        // a bug in hrust ends this run (exit 101, H900), not the host
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_program(&script.prog, &limits, true))) {
+            Ok(out) => out,
+            Err(panic) => Outcome {
+                stdout: vec![],
+                stderr: format!("error[H900]: internal VM error: {}\n", panic_message(&panic)),
+                exit: Exit::Panic,
+                code: crate::EXIT_PANIC,
+                snapshot: None,
+                fuel_used: 0,
+            },
+        }
     }
 
     /// Compile and run in one step.
     pub fn eval(&self, src: &str, name: &str, args: &[&str]) -> Result<Outcome, Diag> {
         let script = self.compile(src, name)?;
         Ok(self.run(&script, args))
+    }
+}
+
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    match panic.downcast_ref::<&str>() {
+        Some(s) => s.to_string(),
+        None => panic.downcast_ref::<String>().cloned().unwrap_or_else(|| "panic".to_string()),
     }
 }

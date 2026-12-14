@@ -109,7 +109,11 @@ fn header(file: &str) -> (Vec<String>, Vec<String>) {
     let text = std::fs::read_to_string(root().join(file)).unwrap();
     let mut flags = Vec::new();
     let mut args = Vec::new();
-    for line in text.lines().take_while(|l| l.starts_with("//")) {
+    // a `#!/usr/bin/env -S hrust run --allow-...` line grants its flags too
+    if let Some(shebang) = text.lines().next().filter(|l| l.starts_with("#!")) {
+        flags.extend(shebang.split_whitespace().filter(|w| w.starts_with("--allow")).map(|s| s.to_string()));
+    }
+    for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(f) = line.strip_prefix("// hrust-args:") {
             flags.extend(f.split_whitespace().map(|s| s.to_string()));
         }
@@ -231,12 +235,9 @@ fn generate(file: &str, flags: &[String]) -> Result<(PathBuf, String), String> {
         toml_str(&std_dir.to_string_lossy())
     );
     for b in &batteries {
-        manifest.push_str(&format!(
-            "{} = {{ package = \"hrust-std-{}\", path = {} }}\n",
-            b,
-            b.replace('_', "-"),
-            toml_str(&std_dir.join(b).to_string_lossy())
-        ));
+        // the batteries are `hrust-std-<name>` packages, hrust_os is `hrust-os`
+        let package = if *b == "hrust_os" { "hrust-os".to_string() } else { format!("hrust-std-{}", b.replace('_', "-")) };
+        manifest.push_str(&format!("{} = {{ package = \"{}\", path = {} }}\n", b, package, toml_str(&std_dir.join(b).to_string_lossy())));
     }
     // overflow checks as in `hrust run` (Rust's debug semantics)
     manifest.push_str("\n[profile.release]\noverflow-checks = true\n\n[workspace]\n");
@@ -252,7 +253,7 @@ fn generate(file: &str, flags: &[String]) -> Result<(PathBuf, String), String> {
     }
     // batteries/ as cargo may name it from each hrust-std package (`<pkg>/../batteries`)
     let mut dirs = vec![root().join("batteries"), std_dir.join("..").join("batteries")];
-    for p in ["rt", "serde_json", "regex", "humantime", "ureq"] {
+    for p in ["rt", "serde_json", "regex", "humantime", "ureq", "hrust_os"] {
         dirs.push(std_dir.join(p).join("..").join("..").join("batteries"));
     }
     for b in dirs {

@@ -60,6 +60,13 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
             i += 1;
         }};
     }
+    // a shebang line (`#!/usr/bin/env -S hrust run`), as rustc skips it: `#!`
+    // at the very start, not followed by `[` (an inner attribute `#![..]`)
+    if chars.starts_with(&['#', '!']) && chars[2..].iter().find(|c| !c.is_whitespace()) != Some(&'[') {
+        while i < chars.len() && chars[i] != '\n' {
+            adv!();
+        }
+    }
     while i < chars.len() {
         let c = chars[i];
         let pos = Pos { line, col, file, site: None };
@@ -290,7 +297,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, Diag> {
         }
         if c == '"' || (c == 'b' && i + 1 < chars.len() && chars[i + 1] == '"') {
             if c == 'b' {
-                return Err(Diag::new("H010", "byte strings are not supported in v0", pos));
+                return Err(Diag::new("H010", "byte strings are not supported", pos));
             }
             adv!();
             let mut s = String::new();

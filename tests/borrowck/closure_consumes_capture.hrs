@@ -1,0 +1,7 @@
+// rustc: E0382 6
+fn main() {
+    let s = String::from("x");
+    let f = || drop(s);
+    f();
+    println!("{}", s);
+}

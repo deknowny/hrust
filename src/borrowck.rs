@@ -48,8 +48,30 @@ impl BitSet {
     fn clear(&mut self) {
         self.w.iter_mut().for_each(|x| *x = 0);
     }
+    /// The members, in order; zero words cost one test each.
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.w.iter().enumerate().flat_map(|(k, &x)| (0..64).filter(move |b| x & (1 << b) != 0).map(move |b| k * 64 + b))
+        self.w.iter().enumerate().filter(|(_, &x)| x != 0).flat_map(|(k, &x)| Bits { w: x, base: k * 64 })
+    }
+    fn is_empty(&self) -> bool {
+        self.w.iter().all(|&x| x == 0)
+    }
+}
+
+/// The set bits of one word.
+struct Bits {
+    w: u64,
+    base: usize,
+}
+
+impl Iterator for Bits {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        if self.w == 0 {
+            return None;
+        }
+        let b = self.w.trailing_zeros() as usize;
+        self.w &= self.w - 1;
+        Some(self.base + b)
     }
 }
 
@@ -71,7 +93,10 @@ struct MovePath {
 #[derive(Clone, PartialEq, Debug)]
 struct State {
     holds: Vec<BitSet>,
-    moved: Vec<MovePath>,
+    /// maybe-moved / uninitialized places, by their local (a place overlaps
+    /// only places of its own local; one list per local keeps long bodies
+    /// linear)
+    moved: Vec<Vec<MovePath>>,
     /// loans in scope: created and not killed since (assigning a whole local
     /// kills the loans of places based on it, as rustc's `kill_borrows_on_place`:
     /// `row = next()` ends the loans of `*row` taken through its old value)
@@ -85,10 +110,12 @@ impl State {
             changed |= a.union(b);
         }
         changed |= self.valid.union(&o.valid);
-        for m in &o.moved {
-            if !self.moved.contains(m) {
-                self.moved.push(m.clone());
-                changed = true;
+        for (mine, theirs) in self.moved.iter_mut().zip(o.moved.iter()) {
+            for m in theirs {
+                if !mine.contains(m) {
+                    mine.push(m.clone());
+                    changed = true;
+                }
             }
         }
         changed
@@ -112,6 +139,26 @@ fn succs(t: &Term) -> Vec<Bb> {
     }
 }
 
+/// The locals whose liveness `live_step` may change for `s`.
+fn live_touched(s: &Stmt) -> Vec<usize> {
+    let mut out = Vec::new();
+    match s {
+        Stmt::Assign { dst, rv, .. } => {
+            out.push(dst.local as usize);
+            out.extend(rv_places(rv).into_iter().map(|p| p.local as usize));
+            if let Rvalue::Op { base, .. } = rv {
+                out.extend(base.iter().map(|l| *l as usize));
+            }
+        }
+        Stmt::Read { place, .. } => out.push(place.local as usize),
+        Stmt::Flow { .. } => {}
+        Stmt::Dead { local, .. } => out.push(*local as usize),
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn rv_places(rv: &Rvalue) -> Vec<&Place> {
     match rv {
         Rvalue::Use(u) => u.place().into_iter().collect(),
@@ -125,6 +172,8 @@ struct Checker<'a> {
     loans: Vec<Loan>,
     /// loan id of the `Ref` assignment at (block, statement)
     loan_at: std::collections::HashMap<(Bb, usize), usize>,
+    /// loans by the local of their place
+    loans_of: Vec<Vec<usize>>,
     errors: Vec<Diag>,
     closure: bool,
 }
@@ -135,7 +184,17 @@ struct Checker<'a> {
 pub fn check(bodies: &[Body]) -> Result<(), Diag> {
     let mut all = Vec::new();
     for b in bodies {
-        let mut c = Checker { b, loans: vec![], loan_at: Default::default(), errors: vec![], closure: b.name.starts_with("<closure") };
+        if crate::budget::exceeded() {
+            break;
+        }
+        let mut c = Checker {
+            b,
+            loans: vec![],
+            loan_at: Default::default(),
+            loans_of: vec![],
+            errors: vec![],
+            closure: b.name.starts_with("<closure"),
+        };
         c.run();
         let mut errs = c.errors;
         errs.sort_by_key(|d| (d.pos.file, d.pos.line, d.pos.col));
@@ -194,9 +253,16 @@ impl Checker<'_> {
             }
         }
         let nloans = self.loans.len();
+        self.loans_of = vec![vec![]; nl];
+        for (i, lo) in self.loans.iter().enumerate() {
+            self.loans_of[lo.place.local as usize].push(i);
+        }
         // ---------------- liveness (backward)
         let mut live_in = vec![BitSet::new(nl); nb];
         loop {
+            if crate::budget::exceeded() {
+                return;
+            }
             let mut changed = false;
             for bi in (0..nb).rev() {
                 let mut live = self.live_out(bi, &live_in, nl);
@@ -213,13 +279,13 @@ impl Checker<'_> {
             }
         }
         // ---------------- forward: holds and moves
-        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![], valid: BitSet::new(nloans) };
+        let mut init = State { holds: vec![BitSet::new(nloans); nl], moved: vec![vec![]; nl], valid: BitSet::new(nloans) };
         for (l, id) in &origins {
             init.holds[*l].insert(*id);
         }
         for (l, d) in b.locals.iter().enumerate() {
             if !d.arg {
-                init.moved.push(MovePath { place: Place::local(l as Local), uninit: true });
+                init.moved[l].push(MovePath { place: Place::local(l as Local), uninit: true });
             }
         }
         let mut entry: Vec<Option<State>> = vec![None; nb];
@@ -248,6 +314,9 @@ impl Checker<'_> {
         // Back edges require the fixed point before diagnostics.
         let mut work: Vec<usize> = vec![0];
         while let Some(bi) = work.pop() {
+            if crate::budget::exceeded() {
+                return;
+            }
             let mut st = entry[bi].clone().unwrap();
             for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
                 self.transfer(bi as Bb, si, s, &mut st);
@@ -276,15 +345,33 @@ impl Checker<'_> {
     fn check_block(&mut self, bi: usize, st: &mut State, live_in: &[BitSet]) {
         let b = self.b;
         let nl = b.locals.len();
-        // live sets after each statement
-        let mut afters = vec![BitSet::new(nl); b.blocks[bi].stmts.len()];
+        // live sets after each statement: the backward pass keeps only what
+        // each statement changes, and the forward pass replays it (a copy of
+        // the set per statement made long bodies quadratic)
+        let stmts = &b.blocks[bi].stmts;
+        let mut deltas: Vec<Vec<usize>> = Vec::with_capacity(stmts.len());
         let mut live = self.live_out(bi, live_in, nl);
-        for (si, s) in b.blocks[bi].stmts.iter().enumerate().rev() {
-            afters[si] = live.clone();
+        for s in stmts.iter().rev() {
+            let touched = live_touched(s);
+            let before: Vec<bool> = touched.iter().map(|&l| live.contains(l)).collect();
             self.live_step(s, &mut live);
+            deltas.push(touched.into_iter().zip(before).filter(|&(l, was)| live.contains(l) != was).map(|(l, _)| l).collect());
         }
-        for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
-            self.check_stmt(s, st, &afters[si]);
+        deltas.reverse();
+        // `live` is now the set before the first statement
+        for (si, s) in stmts.iter().enumerate() {
+            if crate::budget::exceeded() {
+                return;
+            }
+            // after statement si = before it, with its changes undone
+            for &l in &deltas[si] {
+                if live.contains(l) {
+                    live.remove(l);
+                } else {
+                    live.insert(l);
+                }
+            }
+            self.check_stmt(s, st, &live);
             self.transfer(bi as Bb, si, s, st);
             if let (Stmt::Assign { dst, pos, .. }, Some(allowed)) = (s, &b.ret_allowed) {
                 if dst.local == RET {
@@ -389,9 +476,10 @@ impl Checker<'_> {
                 };
                 for p in moves {
                     if !p.through_deref() {
+                        let l = p.local as usize;
                         let mp = MovePath { place: p, uninit: false };
-                        if !st.moved.contains(&mp) {
-                            st.moved.push(mp);
+                        if !st.moved[l].contains(&mp) {
+                            st.moved[l].push(mp);
                         }
                     }
                 }
@@ -399,10 +487,8 @@ impl Checker<'_> {
                     val.clear();
                 }
                 if dst.proj.is_empty() {
-                    for (i, lo) in self.loans.iter().enumerate() {
-                        if lo.place.local == dst.local {
-                            st.valid.remove(i);
-                        }
+                    for &i in &self.loans_of[dst.local as usize] {
+                        st.valid.remove(i);
                     }
                 }
                 if let Some(&l) = self.loan_at.get(&(bi, si)) {
@@ -410,10 +496,10 @@ impl Checker<'_> {
                 }
                 if dst.proj.is_empty() {
                     st.holds[dst.local as usize] = val;
-                    st.moved.retain(|m| m.place.local != dst.local);
+                    st.moved[dst.local as usize].clear();
                 } else {
                     st.holds[dst.local as usize].union(&val);
-                    st.moved.retain(|m| !is_prefix(dst, &m.place));
+                    st.moved[dst.local as usize].retain(|m| !is_prefix(dst, &m.place));
                 }
             }
             Stmt::Flow { via, from } => {
@@ -435,8 +521,7 @@ impl Checker<'_> {
             }
             Stmt::Dead { local, .. } => {
                 st.holds[*local as usize].clear();
-                st.moved.retain(|m| m.place.local != *local);
-                st.moved.push(MovePath { place: Place::local(*local), uninit: true });
+                st.moved[*local as usize] = vec![MovePath { place: Place::local(*local), uninit: true }];
             }
             Stmt::Read { .. } => {}
         }
@@ -444,6 +529,9 @@ impl Checker<'_> {
 
     /// Loans held by locals that are live after the statement (`skip`: overwritten by it).
     fn active(&self, st: &State, after: &BitSet, skip: Option<Local>) -> Vec<usize> {
+        if st.valid.is_empty() {
+            return vec![];
+        }
         let mut acc = BitSet::new(self.loans.len());
         for v in after.iter() {
             if Some(v as Local) != skip {
@@ -454,7 +542,7 @@ impl Checker<'_> {
     }
 
     fn check_moved(&mut self, st: &State, p: &Place, pos: Pos) {
-        for m in &st.moved {
+        for m in &st.moved[p.local as usize] {
             if overlap(&m.place, p) {
                 let n = self.name(&m.place);
                 if m.uninit {
@@ -527,7 +615,7 @@ impl Checker<'_> {
                 // the write
                 if !dst.proj.is_empty() {
                     // writing into a moved-out value
-                    for m in &st.moved {
+                    for m in &st.moved[dst.local as usize] {
                         if m.place.local == dst.local && is_prefix(&m.place, dst) && m.place.proj.len() < dst.proj.len() && !m.uninit {
                             let n = self.name(&m.place);
                             self.err("H020", format!("assign to part of moved value: `{}`", n), *pos);

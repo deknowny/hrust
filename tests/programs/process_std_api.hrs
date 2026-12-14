@@ -1,0 +1,17 @@
+// hrust-args: --allow-run=echo,cat
+// std's process API, signatures included: `id() -> u32`,
+// `wait_with_output(self)`, piped stdin through the `stdin` field
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn main() {
+    let child = Command::new("echo").arg("hi").stdout(Stdio::piped()).spawn().unwrap();
+    let pid: u32 = child.id();
+    let out = child.wait_with_output().unwrap();
+    println!("{} {}", pid > 0, String::from_utf8_lossy(&out.stdout).trim());
+
+    let mut cat = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    cat.stdin.take().unwrap().write_all(b"piped").unwrap();
+    let out = cat.wait_with_output().unwrap();
+    println!("{} {}", out.status.success(), String::from_utf8_lossy(&out.stdout));
+}

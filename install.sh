@@ -1,0 +1,40 @@
+#!/bin/sh
+# Install the latest hrust release: curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh
+# HRUST_VERSION=v1.0.0 picks a version; HRUST_INSTALL=DIR the directory (default ~/.local/bin).
+set -eu
+
+repo=deknowny/hrust
+dir=${HRUST_INSTALL:-"$HOME/.local/bin"}
+
+case "$(uname -s)" in
+    Linux) os=unknown-linux-musl ;;
+    Darwin) os=apple-darwin ;;
+    *) echo "hrust: no prebuilt binary for $(uname -s); use: cargo install hrust-cli" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+    x86_64 | amd64) arch=x86_64 ;;
+    arm64 | aarch64) arch=aarch64 ;;
+    *) echo "hrust: no prebuilt binary for $(uname -m); use: cargo install hrust-cli" >&2; exit 1 ;;
+esac
+
+if [ -n "${HRUST_VERSION:-}" ]; then
+    version=$HRUST_VERSION
+else
+    version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+fi
+name="hrust-$version-$arch-$os"
+url="https://github.com/$repo/releases/download/$version"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL "$url/$name.tar.gz" -o "$tmp/$name.tar.gz"
+curl -fsSL "$url/SHA256SUMS" -o "$tmp/SHA256SUMS"
+(cd "$tmp" && grep " $name.tar.gz\$" SHA256SUMS | { sha256sum -c - 2>/dev/null || shasum -a 256 -c -; } >/dev/null)
+tar xzf "$tmp/$name.tar.gz" -C "$tmp"
+mkdir -p "$dir"
+install -m 755 "$tmp/$name/hrust" "$dir/hrust"
+echo "hrust $version installed to $dir/hrust"
+case ":$PATH:" in
+    *":$dir:"*) ;;
+    *) echo "add $dir to PATH to run it as \`hrust\`" ;;
+esac

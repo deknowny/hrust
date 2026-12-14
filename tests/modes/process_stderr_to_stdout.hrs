@@ -1,4 +1,5 @@
 // hrust-args: --allow-run=sh
+use hrust_os::process::CommandExt;
 use std::process::{Command, Stdio};
 
 fn main() {

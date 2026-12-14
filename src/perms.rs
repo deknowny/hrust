@@ -4,18 +4,27 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// What a program does with a path: `--allow-read` or `--allow-write` grants it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Permissions {
     /// `None` = denied; `Some([])` = any path; otherwise allowed roots
-    pub fs: Option<Vec<PathBuf>>,
+    pub read: Option<Vec<PathBuf>>,
+    /// `None` = denied; `Some([])` = any path; otherwise allowed roots
+    pub write: Option<Vec<PathBuf>>,
     /// `None` = denied; `Some([])` = any host
     pub net: Option<Vec<String>>,
     /// `None` = denied; `Some([])` = any program; otherwise allowed program names
     pub run: Option<Vec<String>>,
-    pub env: bool,
+    /// `None` = denied; `Some([])` = every variable; otherwise allowed names
+    pub env: Option<Vec<String>>,
     /// real clock; without it `Instant` runs on the deterministic virtual clock
     pub time: bool,
-    pub threads: bool,
     /// virtual `SystemTime` start (seconds since the Unix epoch) without --allow-time
     pub epoch: u64,
     /// program arguments (`std::env::args`), the script path first
@@ -36,6 +45,41 @@ pub fn normalize(p: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The real file a program name or path starts: a bare name is looked up in
+/// the host's `PATH`, as a shell would; `None` if there is no such file.
+pub fn resolve_program(program: &str) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
+        return normalize(Path::new(program)).canonicalize().ok().filter(|p| p.is_file());
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return candidate.canonicalize().ok();
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{}.exe", program));
+            if exe.is_file() {
+                return exe.canonicalize().ok();
+            }
+        }
+    }
+    None
+}
+
+/// Add an item to a grant list, unless it already grants everything.
+fn add<T>(slot: &mut Option<Vec<T>>, item: T) {
+    match slot {
+        Some(list) if list.is_empty() => {}
+        Some(list) => list.push(item),
+        None => *slot = Some(vec![item]),
+    }
 }
 
 /// `p` (absolute, without `.` and `..`) with the symlinks of its longest
@@ -67,23 +111,117 @@ fn resolve(p: &Path) -> Option<PathBuf> {
 }
 
 impl Permissions {
+    /// Everything denied (the default).
+    pub fn new() -> Permissions {
+        Permissions::default()
+    }
+
+    /// The permissions of command-line flags (`--allow-read=data`, `-A`, ...);
+    /// an error names the first flag that is not a permission or is invalid.
+    pub fn from_flags<I: IntoIterator<Item = S>, S: AsRef<str>>(flags: I) -> Result<Permissions, String> {
+        let mut p = Permissions::default();
+        for flag in flags {
+            let flag = flag.as_ref();
+            if !p.parse_flag(flag)? {
+                return Err(format!("`{}` is not a permission flag", flag));
+            }
+        }
+        Ok(p)
+    }
+
+    /// Read files under `root` (repeatable).
+    pub fn allow_read(mut self, root: impl Into<PathBuf>) -> Permissions {
+        add(&mut self.read, root.into());
+        self
+    }
+
+    /// Read any file.
+    pub fn allow_read_anywhere(mut self) -> Permissions {
+        self.read = Some(vec![]);
+        self
+    }
+
+    /// Write, create and remove files under `root` (repeatable).
+    pub fn allow_write(mut self, root: impl Into<PathBuf>) -> Permissions {
+        add(&mut self.write, root.into());
+        self
+    }
+
+    /// Write, create and remove any file.
+    pub fn allow_write_anywhere(mut self) -> Permissions {
+        self.write = Some(vec![]);
+        self
+    }
+
+    /// Connect to `host` or `host:port` (repeatable).
+    pub fn allow_net(mut self, host: impl Into<String>) -> Permissions {
+        add(&mut self.net, host.into());
+        self
+    }
+
+    /// Connect to any host.
+    pub fn allow_net_anywhere(mut self) -> Permissions {
+        self.net = Some(vec![]);
+        self
+    }
+
+    /// Run the program `name` (a name or a path; repeatable).
+    pub fn allow_run(mut self, name: impl Into<String>) -> Permissions {
+        add(&mut self.run, name.into());
+        self
+    }
+
+    /// Run any program. Child processes are outside the sandbox.
+    pub fn allow_run_anything(mut self) -> Permissions {
+        self.run = Some(vec![]);
+        self
+    }
+
+    /// Read the environment variable `name` (repeatable).
+    pub fn allow_env(mut self, name: impl Into<String>) -> Permissions {
+        add(&mut self.env, name.into());
+        self
+    }
+
+    /// Read every environment variable.
+    pub fn allow_env_all(mut self) -> Permissions {
+        self.env = Some(vec![]);
+        self
+    }
+
+    /// The real clock (without it, `Instant` and `SystemTime` are virtual).
+    pub fn allow_time(mut self) -> Permissions {
+        self.time = true;
+        self
+    }
+
+    /// Everything granted (`--allow-all`).
     pub fn all() -> Permissions {
         Permissions {
-            fs: Some(vec![]),
+            read: Some(vec![]),
+            write: Some(vec![]),
             net: Some(vec![]),
             run: Some(vec![]),
-            env: true,
+            env: Some(vec![]),
             time: true,
-            threads: false,
             epoch: 0,
             args: vec![],
         }
     }
 
-    /// Resolve `path` and check it lies under an allowed root.
-    pub fn check_path(&self, path: &str) -> Result<PathBuf, String> {
-        let roots = match &self.fs {
-            None => return Err(format!("hrust: path \"{}\" requires --allow-fs", path)),
+    /// Whether any file access is granted (`std::fs` passes `check`).
+    pub fn any_fs(&self) -> bool {
+        self.read.is_some() || self.write.is_some()
+    }
+
+    /// Resolve `path` and check it lies under a root granted for `access`.
+    pub fn check_path(&self, path: &str, access: Access) -> Result<PathBuf, String> {
+        let (roots, flag) = match access {
+            Access::Read => (&self.read, "--allow-read"),
+            Access::Write => (&self.write, "--allow-write"),
+        };
+        let roots = match roots {
+            None => return Err(format!("hrust: path \"{}\" requires {}", path, flag)),
             Some(r) => r,
         };
         let p = normalize(Path::new(path));
@@ -103,24 +241,37 @@ impl Permissions {
             }
         }
         let allowed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-        Err(format!("hrust: path \"{}\" is outside --allow-fs=\"{}\"", path, allowed.join(",")))
+        Err(format!("hrust: path \"{}\" is outside {}=\"{}\"", path, flag, allowed.join(",")))
     }
 
-    /// Check that `program` may be run (`--allow-run[=NAME,..]`): an allowed
-    /// name matches the program as given or its file name.
-    pub fn check_run(&self, program: &str) -> Result<(), String> {
+    /// Whether the variable `name` may be read (`--allow-env[=NAME,..]`).
+    pub fn check_env(&self, name: &str) -> bool {
+        match &self.env {
+            None => false,
+            Some(list) => list.is_empty() || list.iter().any(|x| x == name),
+        }
+    }
+
+    /// Check that `program` may be run (`--allow-run[=PROGRAM,..]`) and return
+    /// what to start. With a list, the program is resolved first — a bare
+    /// name through the host's `PATH`, a path to the real file — and must be
+    /// the file an allowed entry resolves to; the resolved path is started,
+    /// so neither a look-alike (`/tmp/git` for `git`) nor a `PATH` the script
+    /// sets for the child can substitute another program.
+    pub fn check_run(&self, program: &str) -> Result<String, String> {
         let list = match &self.run {
             None => return Err(format!("hrust: running \"{}\" requires --allow-run", program)),
             Some(l) => l,
         };
         if list.is_empty() {
-            return Ok(());
+            return Ok(program.to_string());
         }
-        let base = Path::new(program).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-        if list.iter().any(|x| x == program || *x == base) {
-            return Ok(());
+        let denied = || format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(","));
+        let target = resolve_program(program).ok_or_else(denied)?;
+        if list.iter().any(|x| resolve_program(x).as_ref() == Some(&target)) {
+            return Ok(target.to_string_lossy().into_owned());
         }
-        Err(format!("hrust: program \"{}\" is outside --allow-run=\"{}\"", program, list.join(",")))
+        Err(denied())
     }
 
     /// Check that `host:port` may be connected to (`--allow-net[=HOST[:PORT],..]`).
@@ -156,13 +307,13 @@ impl Permissions {
             }
         }
         let mut out = Vec::new();
-        let fs: Option<Vec<String>> = self.fs.as_ref().map(|v| v.iter().map(|p| p.display().to_string()).collect());
-        list(&mut out, "--allow-fs", &fs);
+        let paths =
+            |l: &Option<Vec<PathBuf>>| -> Option<Vec<String>> { l.as_ref().map(|v| v.iter().map(|p| p.display().to_string()).collect()) };
+        list(&mut out, "--allow-read", &paths(&self.read));
+        list(&mut out, "--allow-write", &paths(&self.write));
         list(&mut out, "--allow-net", &self.net);
         list(&mut out, "--allow-run", &self.run);
-        if self.env {
-            out.push("--allow-env".to_string());
-        }
+        list(&mut out, "--allow-env", &self.env);
         if self.time {
             out.push("--allow-time".to_string());
         }
@@ -173,45 +324,36 @@ impl Permissions {
     }
 
     /// Parse one command-line flag; returns false if it is not a permission flag.
+    #[allow(clippy::redundant_closure)] // `PathBuf::from` is not general over the lifetime
     pub fn parse_flag(&mut self, flag: &str) -> Result<bool, String> {
         let (name, value) = match flag.split_once('=') {
             Some((n, v)) => (n, Some(v)),
             None => (flag, None),
         };
-        // `--allow-fs=$DIR` with an empty variable must not grant everything
-        if matches!(name, "--allow-fs" | "--allow-net" | "--allow-run") && value.is_some_and(|v| v.split(',').all(str::is_empty)) {
-            return Err(format!("{}: an empty value; to grant everything, give the flag without `=`", name));
+        // a flag without a value grants everything; values add to a list
+        fn grant<T>(slot: &mut Option<Vec<T>>, value: Option<&str>, item: impl Fn(&str) -> T) -> Result<(), String> {
+            match value {
+                None => *slot = Some(vec![]),
+                Some(v) => {
+                    let values: Vec<T> = v.split(',').filter(|s| !s.is_empty()).map(&item).collect();
+                    if values.is_empty() {
+                        // `--allow-read=$DIR` with an empty variable must not grant everything
+                        return Err("an empty value; to grant everything, give the flag without `=`".to_string());
+                    }
+                    if !matches!(slot, Some(list) if list.is_empty()) {
+                        slot.get_or_insert_with(Vec::new).extend(values);
+                    }
+                }
+            }
+            Ok(())
         }
         match name {
-            "--allow-fs" => {
-                let list = self.fs.get_or_insert_with(Vec::new);
-                if let Some(v) = value {
-                    for p in v.split(',').filter(|s| !s.is_empty()) {
-                        list.push(PathBuf::from(p));
-                    }
-                } else {
-                    list.clear();
-                    self.fs = Some(vec![]);
-                }
-            }
-            "--allow-net" => {
-                let list = self.net.get_or_insert_with(Vec::new);
-                if let Some(v) = value {
-                    list.extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()));
-                }
-            }
-            "--allow-run" => {
-                let list = self.run.get_or_insert_with(Vec::new);
-                match value {
-                    Some(v) => list.extend(v.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string())),
-                    None => list.clear(),
-                }
-            }
-            "--allow-env" => self.env = true,
+            "--allow-read" => grant(&mut self.read, value, |s| PathBuf::from(s)).map_err(|e| format!("--allow-read: {}", e))?,
+            "--allow-write" => grant(&mut self.write, value, |s| PathBuf::from(s)).map_err(|e| format!("--allow-write: {}", e))?,
+            "--allow-net" => grant(&mut self.net, value, |s| s.to_string()).map_err(|e| format!("--allow-net: {}", e))?,
+            "--allow-run" => grant(&mut self.run, value, |s| s.to_string()).map_err(|e| format!("--allow-run: {}", e))?,
+            "--allow-env" => grant(&mut self.env, value, |s| s.to_string()).map_err(|e| format!("--allow-env: {}", e))?,
             "--allow-time" => self.time = true,
-            "--allow-threads" => {
-                return Err("--allow-threads is not supported in v0: threads run as deterministic fibers without it".to_string())
-            }
             "--epoch" => {
                 self.epoch = value.and_then(|v| v.parse().ok()).ok_or("--epoch needs seconds since 1970")?;
             }

@@ -11,6 +11,7 @@ use crate::check::FieldsKind;
 use crate::format::Spec;
 use crate::iter::{iter_value, IterObj};
 use crate::ord::{cmp_d, cmp_total, ord_desc, Ord_};
+use crate::perms::Access;
 use crate::types::{Con, FloatTy, IntTy, Ty};
 use crate::value::*;
 use crate::vm::{
@@ -221,6 +222,7 @@ pub fn io_kind(name: &str) -> std::io::ErrorKind {
         "InvalidData" => K::InvalidData,
         "TimedOut" => K::TimedOut,
         "UnexpectedEof" => K::UnexpectedEof,
+        "WriteZero" => K::WriteZero,
         "Unsupported" => K::Unsupported,
         _ => K::Other,
     }
@@ -233,29 +235,28 @@ fn io_res(r: std::io::Result<Value>) -> Value {
     }
 }
 
-/// Path argument checked against `--allow-fs` (a violation is an error the
-/// program cannot catch, like Deno's permission errors).
-/// Path argument checked against `--allow-fs`; outside it the call returns
-/// an `io::Error` of kind `PermissionDenied` (an ordinary value, as with hrust-std).
-fn fs_path(vm: &Vm, a: Args, i: usize) -> VResult<Result<std::path::PathBuf, Value>> {
+/// Path argument checked against `--allow-read` / `--allow-write`; outside the
+/// grant the call returns an `io::Error` of kind `PermissionDenied` (an
+/// ordinary value, as with hrust-std).
+fn fs_path(vm: &Vm, a: Args, i: usize, access: Access) -> VResult<Result<std::path::PathBuf, Value>> {
     let p = sv(&vm.arg(a, i)?)?;
-    Ok(checked_path(vm, &p.s).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))
+    Ok(checked_path(vm, &p.s, access).map_err(|m| io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))))
 }
 
 macro_rules! fs_arg {
-    ($vm:expr, $a:expr, $i:expr) => {
-        match fs_path($vm, $a, $i)? {
+    ($vm:expr, $a:expr, $i:expr, $access:expr) => {
+        match fs_path($vm, $a, $i, $access)? {
             Ok(p) => p,
             Err(e) => return Ok(Value::err(e)),
         }
     };
 }
 
-fn checked_path(vm: &Vm, path: &str) -> Result<std::path::PathBuf, String> {
+fn checked_path(vm: &Vm, path: &str, access: Access) -> Result<std::path::PathBuf, String> {
     if let Some(context) = &vm.host.process_context {
-        vm.perms.check_path(&context.directory.join(path).to_string_lossy())
+        vm.perms.check_path(&context.directory.join(path).to_string_lossy(), access)
     } else {
-        vm.perms.check_path(path)
+        vm.perms.check_path(path, access)
     }
 }
 
@@ -1047,16 +1048,16 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "Weak::new" => n(|_, _, _| Ok(Value::Weak(None))),
         // ---------------------------------------------------------- fs / env / io / time / process
         "fs::read_to_string" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Read);
             vm.charge(64)?;
             Ok(io_res(std::fs::read_to_string(&p).map(Value::str)))
         }),
         "fs::read" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Read);
             Ok(io_res(std::fs::read(&p).map(|b| Value::vec(b.into_iter().map(|x| Value::Int(x as i64)).collect()))))
         }),
         "fs::write" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             let bytes: Vec<u8> = match vm.arg(a, 1)? {
                 Value::Str(s) => s.s.as_bytes().to_vec(),
                 Value::Vec(v) => v.v.iter().map(|x| int(x).unwrap_or(0) as u8).collect(),
@@ -1065,59 +1066,64 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(io_res(std::fs::write(&p, bytes).map(|_| Value::Unit)))
         }),
         "fs::create_dir" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(std::fs::create_dir(&p).map(|_| Value::Unit)))
         }),
         "fs::create_dir_all" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(std::fs::create_dir_all(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_file" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(std::fs::remove_file(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_dir" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(std::fs::remove_dir(&p).map(|_| Value::Unit)))
         }),
         "fs::remove_dir_all" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(std::fs::remove_dir_all(&p).map(|_| Value::Unit)))
         }),
         "fs::rename" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
-            let q = fs_arg!(vm, a, 1);
+            let p = fs_arg!(vm, a, 0, Access::Write);
+            let q = fs_arg!(vm, a, 1, Access::Write);
             Ok(io_res(std::fs::rename(&p, &q).map(|_| Value::Unit)))
         }),
         "fs::copy" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
-            let q = fs_arg!(vm, a, 1);
+            let p = fs_arg!(vm, a, 0, Access::Read);
+            let q = fs_arg!(vm, a, 1, Access::Write);
             Ok(io_res(std::fs::copy(&p, &q).map(|n| Value::Int(n as i64))))
         }),
         "fs::exists" => n(|vm, a, _| {
-            let p = fs_arg!(vm, a, 0);
+            let p = fs_arg!(vm, a, 0, Access::Read);
             Ok(io_res(p.try_exists().map(Value::Bool)))
         }),
         "env::var" => n(|vm, a, _| {
             let k = sv(&vm.arg(a, 0)?)?;
+            if !vm.perms.check_env(&k.s) {
+                // outside `--allow-env=NAME,..`: as if the variable were not set
+                return Ok(Value::err(Value::Variant(0)));
+            }
             Ok(match std::env::var(&k.s) {
                 Ok(v) => Value::ok(Value::str(v)),
                 Err(std::env::VarError::NotPresent) => Value::err(Value::Variant(0)),
                 Err(std::env::VarError::NotUnicode(_)) => Value::err(Value::Variant(1)),
             })
         }),
-        "env::vars" => n(|_, _, _| {
-            let mut vars: Vec<(String, String)> = std::env::vars().collect();
+        "env::vars" => n(|vm, _, _| {
+            let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| vm.perms.check_env(k)).collect();
             vars.sort();
             Ok(seq(vars.into_iter().map(|(k, v)| Value::tuple(vec![Value::str(k), Value::str(v)])).collect()))
         }),
         "env::args" => n(|vm, _, _| Ok(seq(vm.perms.args.iter().map(|s| Value::str(s.clone())).collect()))),
         "identity_unit" => n(|_, _, _| Ok(Value::Unit)),
         "rt.process_run" => n(|vm, a, _| {
-            let program = sv(&vm.arg(a, 0)?)?.s.clone();
-            if let Err(m) = vm.perms.check_run(&program) {
-                return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
-            }
+            let named = sv(&vm.arg(a, 0)?)?.s.clone();
+            let program = match vm.perms.check_run(&named) {
+                Ok(p) => p,
+                Err(m) => return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m)))),
+            };
             fn strs(v: &Value) -> VResult<Vec<String>> {
                 vv(v)?.v.iter().map(|x| sv(x).map(|s| s.s.clone())).collect()
             }
@@ -1188,10 +1194,11 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(Value::ok(Value::tuple(vec![Value::Int(raw as i64), Value::Int(code as i64), bytes(so), bytes(se)])))
         }),
         "rt.process_spawn" => n(|vm, a, _| {
-            let program = native_string(&vm.arg(a, 0)?)?;
-            if let Err(message) = vm.perms.check_run(&program) {
-                return Ok(denied_io(message));
-            }
+            let named = native_string(&vm.arg(a, 0)?)?;
+            let program = match vm.perms.check_run(&named) {
+                Ok(p) => p,
+                Err(message) => return Ok(denied_io(message)),
+            };
             let mut envs = Vec::new();
             for pair in vv(&vm.arg(a, 2)?)?.v.iter() {
                 let fields = pair.fields().ok_or_else(|| type_err("pair", pair))?;
@@ -1202,10 +1209,12 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let paths = vm.arg(a, 9)?;
             let paths = paths.fields().ok_or_else(|| type_err("tuple", &paths))?;
             let mut files = [None, None, None];
-            for (file, value) in files.iter_mut().zip(paths) {
+            // stdin reads its file, stdout and stderr write theirs
+            let accesses = [Access::Read, Access::Write, Access::Write];
+            for ((file, value), access) in files.iter_mut().zip(paths).zip(accesses) {
                 let path = native_string(value)?;
                 if !path.is_empty() {
-                    match checked_path(vm, &path) {
+                    match checked_path(vm, &path, access) {
                         Ok(checked) => *file = Some(checked),
                         Err(message) => return Ok(denied_io(message)),
                     }
@@ -1285,7 +1294,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             child_op(vm, a, |child| child.signal(signal, group).map(|()| Value::Unit))
         }),
         "rt.lock_open" => n(|vm, a, _| {
-            let path = fs_arg!(vm, a, 0);
+            let path = fs_arg!(vm, a, 0, Access::Write);
             Ok(io_res(vm.locks.open(&path).map(|handle| Value::Int(handle as i64))))
         }),
         "rt.lock_try" => n(|vm, a, _| {
@@ -1303,7 +1312,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(io_res(vm.locks.close(token).map(|()| Value::Unit)))
         }),
         "rt.write_atomic" => n(|vm, a, _| {
-            let path = fs_arg!(vm, a, 0);
+            let path = fs_arg!(vm, a, 0, Access::Write);
             let bytes = native_bytes(&vm.arg(a, 1)?)?;
             Ok(io_res(crate::fs_ops::write_atomic(&path, &bytes).map(|()| Value::Unit)))
         }),

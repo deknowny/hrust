@@ -196,7 +196,7 @@ fn registering_again_replaces() {
 #[test]
 fn files_network_and_processes_are_denied_by_default() {
     for (src, what) in [
-        ("fn main() { let _ = std::fs::read_to_string(\"Cargo.toml\"); }", "--allow-fs"),
+        ("fn main() { let _ = std::fs::read_to_string(\"Cargo.toml\"); }", "--allow-read"),
         ("use std::net::TcpStream;\nfn main() { let _ = TcpStream::connect(\"127.0.0.1:1\"); }", "--allow-net"),
         ("use std::process::Command;\nfn main() { let _ = Command::new(\"true\").status(); }", "--allow-run"),
         ("fn main() { let _ = ureq::get(\"http://127.0.0.1:1/\").call(); }", "--allow-net"),
@@ -210,7 +210,7 @@ fn files_network_and_processes_are_denied_by_default() {
 #[test]
 fn granted_permissions_are_checked_per_call() {
     let mut perms = Permissions::default();
-    perms.parse_flag("--allow-fs=target").unwrap();
+    perms.parse_flag("--allow-read=target").unwrap();
     perms.parse_flag("--allow-net=example.invalid").unwrap();
     perms.parse_flag("--allow-run=true").unwrap();
     let mut e = Engine::new();
@@ -241,7 +241,7 @@ fn main() {
     let text = stdout(&out);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3, "{}", text);
-    assert!(lines[0].starts_with("fs: hrust: path \"Cargo.toml\" is outside --allow-fs"), "{}", text);
+    assert!(lines[0].starts_with("fs: hrust: path \"Cargo.toml\" is outside --allow-read"), "{}", text);
     assert!(lines[1].starts_with("net: hrust: host \"127.0.0.1:9\" is outside --allow-net"), "{}", text);
     assert!(lines[2].starts_with("run: hrust: program \"sh\" is outside --allow-run"), "{}", text);
 }
@@ -360,7 +360,8 @@ fn process_context_uses_checkout_and_prepared_environment() {
     let dir = dir.canonicalize().unwrap();
     let mut grants = hrust::perms::Permissions::default();
     grants.parse_flag("--allow-run=sh").unwrap();
-    grants.parse_flag(&format!("--allow-fs={}", dir.display())).unwrap();
+    grants.parse_flag(&format!("--allow-read={}", dir.display())).unwrap();
+    grants.parse_flag(&format!("--allow-write={}", dir.display())).unwrap();
     let mut engine = Engine::new();
     engine.permissions(grants).process_context(dir.clone(), vec![("BASELINE".to_string(), "prepared".to_string())]);
     let script = r#"
@@ -371,9 +372,8 @@ fn main() -> Result<(), std::io::Error> {
     let mut command = Command::new("sh");
     command.args(["-c", "read_from_file=$(cat fixture); printf '%s:%s:%s' \"$read_from_file\" \"$BASELINE\" \"${HOME-none}\""])
         .stdout(Stdio::piped());
-    let mut child = command.spawn()?;
+    let child = command.spawn()?;
     let output = child.wait_with_output()?;
-    child.close()?;
     println!("{}", String::from_utf8_lossy(&output.stdout));
     let visible = command.output()?;
     assert_eq!(output.stdout, visible.stdout);
@@ -404,4 +404,20 @@ fn main() -> Result<(), String> {{
     hrust::check_source(&source).unwrap();
     let bad = source.replace("t.len()", "s.len()");
     assert_eq!(hrust::check_source(&bad).err().unwrap().code, "H020");
+}
+
+/// What std does not have is not under `std::` (it is in `hrust_os`), so a
+/// program hrust accepts compiles with the real std.
+#[test]
+fn hrust_only_apis_are_not_in_std() {
+    let mut e = Engine::new();
+    e.permissions(Permissions::new().allow_run_anything().allow_write_anywhere());
+    for src in [
+        "fn main() { let _ = std::process::pending_signal(); }",
+        "fn main() { let _ = std::fs::write_atomic(\"x\", b\"y\"); }",
+        "use std::process::Command;\nfn main() { let _ = Command::new(\"x\").__hrust_process_group(true); }",
+    ] {
+        let r = compile_error(e.clone(), src);
+        assert!(r.contains("H002"), "{}\n{}", src, r);
+    }
 }

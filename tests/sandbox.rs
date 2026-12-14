@@ -1,5 +1,5 @@
 //! The sandbox holds against hostile programs: a program never crashes the
-//! host, and `--allow-fs` cannot be left through symlinks.
+//! host, and `--allow-read` / `--allow-write` cannot be left through symlinks.
 
 use hrust::engine::Engine;
 use hrust::perms::Permissions;
@@ -15,7 +15,8 @@ fn on_host_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T
 /// Compile `src` with an engine that denies everything; the error codes, or
 /// an empty list when it compiles.
 fn compile_errors(src: String) -> Vec<String> {
-    on_host_stack(move || match Engine::new().compile(&src, "deep.hrs") {
+    // no compile budget: a debug build of the tests is slow
+    on_host_stack(move || match Engine::new().compile_timeout(None).compile(&src, "deep.hrs") {
         Ok(_) => vec![],
         Err(d) => d.all().iter().map(|e| e.code.to_string()).collect(),
     })
@@ -94,7 +95,30 @@ fn nesting_below_the_limit_compiles() {
     assert_eq!(compile_errors(format!("fn main() {{\n    let n = 3;\n    if n == 0 {{}}{}\n}}\n", arms)), Vec::<String>::new());
 }
 
-// --- --allow-fs and symlinks -------------------------------------------------
+/// A long function body compiles in about linear time, and a compilation
+/// past `Engine::compile_timeout` is stopped with H030.
+#[test]
+fn long_bodies_compile_fast_and_the_compile_budget_holds() {
+    let body = |n: usize| {
+        format!("fn main() {{\n    let mut x: u64 = 0;\n{}    println!(\"{{}}\", x);\n}}\n", "    x = x.wrapping_add(1);\n".repeat(n))
+    };
+    let src = body(20_000);
+    let started = std::time::Instant::now();
+    assert_eq!(compile_errors(src), Vec::<String>::new());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "20 000 statements took {:?}", started.elapsed());
+    let src = body(200_000);
+    let codes = on_host_stack(move || {
+        let mut engine = Engine::new();
+        engine.compile_timeout(Some(std::time::Duration::from_millis(50)));
+        match engine.compile(&src, "long.hrs") {
+            Ok(_) => vec![],
+            Err(d) => d.all().iter().map(|e| e.code.to_string()).collect::<Vec<_>>(),
+        }
+    });
+    assert_eq!(codes, ["H030"]);
+}
+
+// --- --allow-read / --allow-write and symlinks ----------------------------------------------
 
 #[cfg(unix)]
 mod fs {
@@ -114,7 +138,8 @@ mod fs {
 
     fn perms(root: &std::path::Path) -> Permissions {
         let mut p = Permissions::default();
-        p.parse_flag(&format!("--allow-fs={}", root.display())).unwrap();
+        p.parse_flag(&format!("--allow-read={}", root.display())).unwrap();
+        p.parse_flag(&format!("--allow-write={}", root.display())).unwrap();
         p
     }
 

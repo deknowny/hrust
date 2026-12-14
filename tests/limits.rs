@@ -87,12 +87,12 @@ fn deadlock_is_reported() {
 #[test]
 fn path_outside_allow_fs_is_an_io_error() {
     let mut perms = hrust::perms::Permissions::default();
-    perms.parse_flag("--allow-fs=target").unwrap();
+    perms.parse_flag("--allow-read=target").unwrap();
     let out = run("fs_outside.hrs", Limits { fuel: 1_000_000, mem: 64 << 20, perms, snapshot: Default::default(), ..Default::default() });
     assert_eq!(out.code, hrust::EXIT_PANIC);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
     assert!(
-        out.stderr.contains("called `Result::unwrap()` on an `Err` value: Custom { kind: PermissionDenied, error: \"hrust: path \\\"Cargo.toml\\\" is outside --allow-fs=\\\"target\\\"\" }"),
+        out.stderr.contains("called `Result::unwrap()` on an `Err` value: Custom { kind: PermissionDenied, error: \"hrust: path \\\"Cargo.toml\\\" is outside --allow-read=\\\"target\\\"\" }"),
         "{}",
         out.stderr
     );
@@ -101,15 +101,11 @@ fn path_outside_allow_fs_is_an_io_error() {
 #[test]
 fn empty_grant_values_are_errors() {
     let mut perms = hrust::perms::Permissions::default();
-    assert!(perms.parse_flag("--allow-fs=").is_err());
+    // `--allow-read=$DIR` with an empty variable must not grant everything
+    assert!(perms.parse_flag("--allow-read=").is_err());
     assert!(perms.parse_flag("--allow-run=,").is_err());
-    assert!(perms.fs.is_none() && perms.run.is_none());
-}
-
-#[test]
-fn allow_threads_is_rejected_in_v0() {
-    let mut perms = hrust::perms::Permissions::default();
-    assert!(perms.parse_flag("--allow-threads").is_err());
+    assert!(perms.read.is_none() && perms.run.is_none());
+    assert_eq!(perms.parse_flag("--allow-threads"), Ok(false));
 }
 
 #[test]
@@ -171,7 +167,7 @@ fn process_needs_allow_run() {
         Err(d) => d,
     };
     assert_eq!(err.code, "H013");
-    assert_eq!(err.msg, "`std::process` requires --allow-run");
+    assert_eq!(err.msg, "`std::process` needs permission to run programs");
     assert_eq!((err.pos.line, err.pos.col), (1, 5));
 }
 
@@ -194,7 +190,7 @@ fn net_needs_allow_net() {
         Err(d) => d,
     };
     assert_eq!(err.code, "H013");
-    assert_eq!(err.msg, "`std::net` requires --allow-net");
+    assert_eq!(err.msg, "`std::net` needs network access");
     assert_eq!((err.pos.line, err.pos.col), (1, 5));
 }
 

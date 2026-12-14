@@ -731,8 +731,8 @@ impl Checker {
     /// Check that a capability was granted (`--allow-*`), else H013.
     fn require(&self, cap: &str, what: &str, pos: Pos) -> CResult<()> {
         let ok = match cap {
-            "fs" => self.perms.fs.is_some(),
-            "env" => self.perms.env,
+            "fs" => self.perms.any_fs(),
+            "env" => self.perms.env.is_some(),
             "time" => self.perms.time,
             "net" => self.perms.net.is_some(),
             "run" => self.perms.run.is_some(),
@@ -741,7 +741,17 @@ impl Checker {
         if ok {
             Ok(())
         } else {
-            Err(Diag::new("H013", format!("`{}` requires --allow-{}", what, cap), pos))
+            let (needs, help) = match cap {
+                "fs" => {
+                    ("file access", "run with `--allow-read` to read files, `--allow-write` to write them (`=PATH` limits either to PATH)")
+                }
+                "net" => ("network access", "run with `--allow-net` (`--allow-net=HOST` limits it to HOST)"),
+                "run" => ("permission to run programs", "run with `--allow-run` (`--allow-run=PROGRAM` limits it to PROGRAM)"),
+                "env" => ("environment access", "run with `--allow-env` (`--allow-env=NAME` limits it to NAME)"),
+                "time" => ("the real clock", "run with `--allow-time`"),
+                _ => ("a permission", "see `hrust help`"),
+            };
+            Err(Diag::new("H013", format!("`{}` needs {}", what, needs), pos).with_help(help))
         }
     }
 
@@ -1079,7 +1089,7 @@ impl Checker {
                 if names.len() == 1 && !PRELUDE.contains(&names[0]) && canon == names[0] {
                     return Err(Diag::new("H002", format!("cannot find trait `{}` in this scope", names[0]), p.pos));
                 }
-                return Err(Diag::new("H010", format!("bound `{}` is not supported in v0", names.join("::")), p.pos));
+                return Err(Diag::new("H010", format!("bound `{}` is not supported", names.join("::")), p.pos));
             }
         };
         Ok(Some((TraitRef::Std(std), vec![])))
@@ -1424,13 +1434,9 @@ impl Checker {
                             || rest.starts_with("time")
                             || rest.starts_with("net")
                         {
-                            return Err(Diag::new(
-                                "H010",
-                                format!("`std::{}` is not available in hrust v0 (no I/O, time or processes)", rest),
-                                pos,
-                            ));
+                            return Err(Diag::new("H010", format!("`std::{}` is not available in hrust", rest), pos));
                         }
-                        return Err(Diag::new("H010", format!("`std::{}` is not supported in v0", rest), pos));
+                        return Err(Diag::new("H010", format!("`std::{}` is not supported", rest), pos));
                     }
                 }
                 continue;
@@ -1735,7 +1741,7 @@ impl Checker {
         self.assoc_env = assoc.clone();
         for c in &im.consts {
             if trait_name.is_some() {
-                return Err(Diag::new("H010", "associated constants in trait impls are not supported in v0", c.pos));
+                return Err(Diag::new("H010", "associated constants in trait impls are not supported", c.pos));
             }
             let ty = self.ty_of(&c.ty)?;
             let id = self.consts.len() as u32;
@@ -1777,9 +1783,9 @@ impl Checker {
                             _ => {}
                         }
                     } else if t == "From" {
-                        return Err(Diag::new("H010", "`impl From` is supported for non-generic structs and enums in v0", im.pos));
+                        return Err(Diag::new("H010", "`impl From` is supported for non-generic structs and enums", im.pos));
                     } else if t == "Debug" {
-                        return Err(Diag::new("H010", "manual `impl Debug` is supported for non-generic structs and enums in v0", im.pos));
+                        return Err(Diag::new("H010", "manual `impl Debug` is supported for non-generic structs and enums", im.pos));
                     }
                 }
                 Some(TraitRef::User(tid)) => {
@@ -1852,13 +1858,13 @@ impl Checker {
             Some("Display") | Some("Debug") | Some("Default") | Some("From") | Some("Iterator") => Ok(TraitRef::Std(canon.unwrap())),
             Some(c) if op_method(c).is_some() => Ok(TraitRef::Std(c.to_string())),
             Some(c @ ("Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Hash")) => {
-                Err(Diag::new("H010", format!("manual `impl {}` is not supported in v0; use #[derive({})]", c, c), p.pos))
+                Err(Diag::new("H010", format!("manual `impl {}` is not supported; use #[derive({})]", c, c), p.pos))
             }
             _ => {
                 if names.len() == 1 && canon.is_none() {
                     return Err(Diag::new("H002", format!("cannot find trait `{}` in this scope", names[0]), p.pos));
                 }
-                Err(Diag::new("H010", format!("implementing trait `{}` is not supported in v0", names.join("::")), p.pos))
+                Err(Diag::new("H010", format!("implementing trait `{}` is not supported", names.join("::")), p.pos))
             }
         }
     }
@@ -1939,7 +1945,7 @@ impl Checker {
                             }
                         }
                     }
-                    return Err(Diag::new("H010", "`dyn` is supported for traits defined in the program (and `dyn Fn`) in v0", *pos));
+                    return Err(Diag::new("H010", "`dyn` is supported for traits defined in the program (and `dyn Fn`)", *pos));
                 }
                 match tr {
                     Some(t) => Ty::Dyn(t),
@@ -1958,7 +1964,7 @@ impl Checker {
                         }
                     }
                 }
-                return Err(Diag::new("H010", "`impl Trait` in this position is supported for `Iterator` and `Fn` traits in v0", *pos));
+                return Err(Diag::new("H010", "`impl Trait` in this position is supported for `Iterator` and `Fn` traits", *pos));
             }
         })
     }
@@ -2051,7 +2057,7 @@ impl Checker {
                 return Ok(Ty::Int(i));
             }
             match n {
-                "i128" | "u128" => return Err(Diag::new("H010", "128-bit integers are not supported in v0", p.pos)),
+                "i128" | "u128" => return Err(Diag::new("H010", "128-bit integers are not supported", p.pos)),
                 "f64" => return Ok(Ty::Float(FloatTy::F64)),
                 "f32" => return Ok(Ty::Float(FloatTy::F32)),
                 "bool" => return Ok(Ty::Bool),
@@ -2108,7 +2114,7 @@ impl Checker {
                         return Ok(t.clone());
                     }
                 }
-                return Err(Diag::new("H010", format!("associated type `{}::{}` is not supported here in v0", owner, item), p.pos));
+                return Err(Diag::new("H010", format!("associated type `{}::{}` is not supported here", owner, item), p.pos));
             }
         }
         let names = p.names();
@@ -2134,7 +2140,7 @@ impl Checker {
             "Option" => Ty::App(Con::Option, self.generic_args(last, 1, env)?),
             "Result" => {
                 if last.generics.len() == 1 {
-                    return Err(Diag::new("H010", "type aliases of `Result` are not supported in v0", p.pos));
+                    return Err(Diag::new("H010", "type aliases of `Result` are not supported", p.pos));
                 }
                 Ty::App(Con::Result, self.generic_args(last, 2, env)?)
             }
@@ -2182,7 +2188,7 @@ impl Checker {
             "Formatter" | "fmt::Formatter" => Ty::App(Con::Formatter, vec![]),
             "fmt::Result" => Ty::result(Ty::unit(), Ty::App(Con::FmtError, vec![])),
             "fmt::Error" => Ty::App(Con::FmtError, vec![]),
-            other => return Err(Diag::new("H010", format!("type `{}` is not supported in v0", other), p.pos)),
+            other => return Err(Diag::new("H010", format!("type `{}` is not supported", other), p.pos)),
         })
     }
 
@@ -2356,6 +2362,9 @@ impl Checker {
 
     /// Returns true if the statement diverges.
     fn check_stmt(&mut self, s: &Stmt) -> CResult<bool> {
+        if crate::budget::exceeded() {
+            return Err(crate::budget::error(Pos::default()));
+        }
         match s {
             Stmt::Empty => Ok(false),
             Stmt::Expr(e, semi) => {
@@ -3103,6 +3112,10 @@ impl Checker {
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
             ExprKind::MethodCall { recv, name, name_pos, generics, args } => {
+                // the hooks between batteries (`__hrust_*`) are not part of std
+                if name.starts_with("__hrust_") && !self.battery_files.contains(&name_pos.file) {
+                    return Err(Diag::new("H002", format!("no method named `{}` found", name), *name_pos));
+                }
                 self.check_method_call(e, recv, name, *name_pos, generics, args, expected)
             }
             ExprKind::Field(x, name) => {
@@ -3803,8 +3816,43 @@ impl Checker {
                 if !ok {
                     return Err(Diag::new("H006", format!("cannot apply binary operator to type `{}`", self.show(&lt)), e.pos));
                 }
+                // std implements arithmetic for `T`, `&T` on either side, not `&&T` (E0369)
+                if self.ref_depth(&lt) > 1 || self.ref_depth(&rt) > 1 {
+                    let verb = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "subtract",
+                        BinOp::Mul => "multiply",
+                        BinOp::Div => "divide",
+                        BinOp::Rem => "calculate the remainder of",
+                        _ => "apply a binary operator to",
+                    };
+                    return Err(Diag::new(
+                        "H006",
+                        format!("cannot {} `{}` to `{}`", verb, self.show_keep_ref(&rt), self.show_keep_ref(&lt)),
+                        e.pos,
+                    ));
+                }
                 Ok(strip_top(&lt))
             }
+        }
+    }
+
+    /// How many `&` a type has on top (`&&i32`: 2).
+    fn ref_depth(&self, t: &Ty) -> usize {
+        match self.resolve_keep_ref(t) {
+            Ty::Ref(_, inner) => 1 + self.ref_depth(&inner),
+            _ => 0,
+        }
+    }
+
+    /// A type with its references, as rustc shows an operand.
+    fn show_keep_ref(&self, t: &Ty) -> String {
+        match self.resolve_keep_ref(t) {
+            Ty::Ref(m, inner) => format!("&{}{}", if m { "mut " } else { "" }, self.show_keep_ref(&inner)),
+            // unresolved literals, as rustc names them
+            Ty::Var(v) if self.vars[v as usize].kind == VarKind::Int => "{integer}".to_string(),
+            Ty::Var(v) if self.vars[v as usize].kind == VarKind::Float => "{float}".to_string(),
+            _ => self.show(t),
         }
     }
 
@@ -4428,7 +4476,13 @@ impl Checker {
                     "fs::rename" => (vec![path(), path()], io(Ty::unit())),
                     "fs::copy" => (vec![path(), path()], io(Ty::Int(IntTy::U64))),
                     "fs::exists" => (vec![path()], io(Ty::Bool)),
-                    _ => (vec![path()], io(Ty::unit())),
+                    "fs::create_dir" | "fs::create_dir_all" | "fs::remove_file" | "fs::remove_dir" | "fs::remove_dir_all" => {
+                        (vec![path()], io(Ty::unit()))
+                    }
+                    _ => {
+                        let name = f.trim_start_matches("fs::");
+                        return Err(Diag::new("H002", format!("cannot find function `{}` in module `std::fs`", name), callee.pos));
+                    }
                 };
                 self.check_args(args, &params, pos, &format!("`{}`", f))?;
                 self.native_call(callee, f, Aux::None);
@@ -5443,7 +5497,7 @@ impl Checker {
                 if let Ty::Var(_) = r {
                     return Err(Diag::new("H005", format!("type annotations needed: cannot call method `{}` here", name), recv.pos));
                 }
-                Err(Diag::new("H002", format!("no method named `{}` found for `{}` in hrust v0", name, self.show(&rt)), pos))
+                Err(Diag::new("H002", format!("no method named `{}` found for `{}`", name, self.show(&rt)), pos))
             }
         }
     }
@@ -5966,7 +6020,7 @@ impl Checker {
     }
 
     /// Does an impl of std trait `tr` overlap a generic impl of std (modelled
-    /// for the traits v0 lets a program implement)? rustc meets the orphan
+    /// for the traits hrust lets a program implement)? rustc meets the orphan
     /// error of such an impl first; an overlap with a non-generic std impl
     /// (`Display for str`, `Add for i64`) does not change its order.
     fn overlaps_std_impl(&self, tr: &str, self_ty: &Ty, boxed: bool, header_args: &[Ty]) -> bool {
@@ -6608,7 +6662,7 @@ impl Checker {
                     }
                 };
                 if matches!(tr, Ty::Bool | Ty::Char | Ty::App(Con::String, _)) {
-                    return Err(Diag::new("H010", "`parse` is supported for integers and floats in v0", *pos));
+                    return Err(Diag::new("H010", "`parse` is supported for integers and floats", *pos));
                 }
                 self.unify(err, &et, *pos)?;
                 let _ = id;
@@ -6708,7 +6762,7 @@ impl Checker {
             Ty::Param(p) => Some(self.bounds_imply(&self.params[*p as usize].bounds, tr)),
             Ty::Dyn(d) => {
                 if matches!(tr, "Display" | "Debug") && self.bounds_imply(&[TraitRef::User(*d)], tr) {
-                    return Err(format!("formatting `dyn {}` is not supported in v0", self.traits[*d as usize].name));
+                    return Err(format!("formatting `dyn {}` is not supported", self.traits[*d as usize].name));
                 }
                 Some(self.bounds_imply(&[TraitRef::User(*d)], tr))
             }

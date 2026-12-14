@@ -11,15 +11,15 @@ mod tls;
 const USAGE: &str = "hrust — a Rust subset with a sandboxed bytecode VM
 
 usage:
-  hrust run [FLAGS] FILE.hrs [ARGS...]
+  hrust run [FLAGS] FILE.hrs [ARGS...]     (also `hrust FILE.hrs`, or a `#!` line)
   hrust check [FLAGS] FILE.hrs
   hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...]
-  hrust repl [--fuel N] [--mem-limit SIZE]
+  hrust repl
 
-limits: --fuel N|unlimited (default 1G steps), --mem-limit SIZE (default 256M; K/M/G suffixes)
-permissions (off by default): --allow-fs[=PATH,...] --allow-net[=HOST,...] --allow-run[=PROG,...]
-  --allow-env --allow-time --allow-threads --allow-all
-signals: --handle-signals (deliver HUP, INT and TERM via process::pending_signal)
+limits (none by default): --max-steps N (K/M/G suffixes), --max-memory SIZE (K/M/G)
+permissions (off by default): --allow-read[=PATH,...] --allow-write[=PATH,...]
+  --allow-net[=HOST,...] --allow-run[=PROG,...] --allow-env[=VAR,...] --allow-time --allow-all (-A)
+signals: --handle-signals (deliver HUP, INT and TERM via hrust_os::process::pending_signal)
 snapshots: --snapshot-at N (after N steps), --snapshot-on-file PATH (when PATH appears),
   --snapshot-on-signal (Ctrl-C / SIGTERM; press Ctrl-C twice to kill),
   --snapshot-out FILE (default: the script or snapshot path with .hsnap);
@@ -51,7 +51,9 @@ struct Extra {
 /// Parse limits and permission flags (before the file); everything after
 /// the file goes to the program (`std::env::args`).
 fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String> {
-    let mut l = Limits::default();
+    // a script on the command line is the user's own: no limits unless asked
+    // (an embedding engine keeps its defaults)
+    let mut l = Limits { fuel: u64::MAX, mem: u64::MAX, ..Limits::default() };
     let mut x = Extra::default();
     let mut rest = Vec::new();
     let mut i = 0;
@@ -67,7 +69,7 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
             _ => (a, None),
         };
         match name {
-            "--fuel" | "--mem" | "--mem-limit" | "--snapshot-at" | "--snapshot-on-file" | "--snapshot-out" => {
+            "--max-steps" | "--max-memory" | "--snapshot-at" | "--snapshot-on-file" | "--snapshot-out" => {
                 let v = match inline {
                     Some(v) => v,
                     None => {
@@ -81,12 +83,12 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
                     l.snapshot.file = Some(std::path::PathBuf::from(v));
                 } else if name == "--snapshot-out" {
                     x.snap_out = Some(v);
-                } else if name == "--fuel" {
+                } else if name == "--max-steps" {
                     x.fuel_set = true;
-                    l.fuel = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--fuel needs a number or `unlimited`")? };
+                    l.fuel = parse_size(&v).ok_or("--max-steps needs a number of steps (K/M/G suffixes)")?;
                 } else {
                     x.mem_set = true;
-                    l.mem = if v == "unlimited" { u64::MAX } else { parse_size(&v).ok_or("--mem-limit needs a size")? };
+                    l.mem = parse_size(&v).ok_or("--max-memory needs a size in bytes (K/M/G suffixes)")?;
                 }
                 i += 1;
             }
@@ -101,7 +103,7 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
             _ => {
                 if !l.perms.parse_flag(a)? {
                     if a.starts_with("--") {
-                        return Err(format!("unknown flag `{}`", a));
+                        return Err(unknown_flag(name));
                     }
                     rest.push(args[i].clone());
                 }
@@ -117,13 +119,69 @@ fn parse_limits(args: &[String]) -> Result<(Limits, Vec<String>, Extra), String>
     Ok((l, rest, x))
 }
 
+/// Every flag `hrust` takes (for suggestions on a typo).
+const FLAGS: &[&str] = &[
+    "--allow-read",
+    "--allow-write",
+    "--allow-net",
+    "--allow-run",
+    "--allow-env",
+    "--allow-time",
+    "--allow-all",
+    "--epoch",
+    "--max-steps",
+    "--max-memory",
+    "--handle-signals",
+    "--snapshot-at",
+    "--snapshot-on-file",
+    "--snapshot-on-signal",
+    "--snapshot-out",
+];
+
+/// `unknown flag`, with the closest known flag (or the replacement of a removed one).
+fn unknown_flag(name: &str) -> String {
+    let hint = match name {
+        "--allow-fs" => Some("`--allow-read` and/or `--allow-write`".to_string()),
+        "--fuel" => Some("`--max-steps`".to_string()),
+        "--mem-limit" | "--mem" => Some("`--max-memory`".to_string()),
+        _ => FLAGS.iter().map(|f| (distance(name, f), f)).filter(|(d, _)| *d <= 3).min().map(|(_, f)| format!("`{}`", f)),
+    };
+    match hint {
+        Some(h) => format!("unknown flag `{}`; did you mean {}?", name, h),
+        None => format!("unknown flag `{}` (see `hrust help`)", name),
+    }
+}
+
+/// Levenshtein distance.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != b[j])).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = hrust::with_big_stack(move || real_main(args));
     std::process::exit(code);
 }
 
-fn real_main(args: Vec<String>) -> i32 {
+fn real_main(mut args: Vec<String>) -> i32 {
+    // `hrust FILE.hrs ARGS...` (and a `#!/usr/bin/env hrust` shebang) is `hrust run`
+    if let Some(first) = args.first() {
+        let known = ["run", "check", "resume", "repl", "help"];
+        if !first.starts_with('-') && !known.contains(&first.as_str()) && std::path::Path::new(first).is_file() {
+            args.insert(0, "run".to_string());
+        }
+    }
     let cmd = match args.first() {
         Some(c) => c.clone(),
         None => {
@@ -223,23 +281,11 @@ fn real_main(args: Vec<String>) -> i32 {
                     return 1;
                 }
             };
-            if std::env::var("HRUST_DUMP").is_ok() {
-                for (i, f) in prog.funcs.iter().enumerate() {
-                    eprintln!("fn #{} {} params={} regs={}", i, f.name, f.nparams, f.nregs);
-                    for (k, op) in f.code.iter().enumerate() {
-                        eprintln!("  {:4} {:?}", k, op);
-                    }
-                }
-            }
             let out = hrust::run_program(&prog, &limits, false);
             let snap = extra.snap_out.clone().unwrap_or_else(|| default_snap_path(&file));
             finish(&out, &snap)
         }
         "repl" => repl(limits),
-        "build" => {
-            eprintln!("error: `hrust build` was removed; for native speed compile the program with cargo and hrust-std (README)");
-            2
-        }
         "-h" | "--help" | "help" => {
             print!("{}", USAGE);
             0

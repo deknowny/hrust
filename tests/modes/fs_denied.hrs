@@ -1,5 +1,5 @@
-// hrust-args: --allow-fs=target/hrust-modes-fs
-// A path outside --allow-fs is an io::Error PermissionDenied in both modes.
+// hrust-args: --allow-read=target/hrust-modes-fs --allow-write=target/hrust-modes-fs
+// A path outside --allow-read / --allow-write is an io::Error PermissionDenied in both modes.
 use std::fs;
 use std::io;
 

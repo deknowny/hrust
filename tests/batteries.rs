@@ -31,7 +31,7 @@ struct Run {
 
 /// The program's extra arguments: the test server URL with `// hrust-server`.
 fn program_args(text: &str) -> Vec<String> {
-    if text.lines().take_while(|l| l.starts_with("//")).any(|l| l.trim() == "// hrust-server") {
+    if text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")).any(|l| l.trim() == "// hrust-server") {
         vec![server()]
     } else {
         vec![]
@@ -103,7 +103,7 @@ fn run_hrust(src: &Path) -> Result<Run, String> {
     let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     let file = src.to_string_lossy().to_string();
     let mut perms = hrust::perms::Permissions::default();
-    for line in text.lines().take_while(|l| l.starts_with("//")) {
+    for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(flags) = line.strip_prefix("// hrust-args:") {
             for f in flags.split_whitespace() {
                 perms.parse_flag(f).map_err(|e| e.to_string())?;
@@ -210,14 +210,16 @@ fn batteries_are_rust() {
     for (name, _, src) in hrust::batteries::BATTERIES {
         let rs = out.join(format!("{}.rs", name));
         std::fs::write(&rs, src).unwrap();
-        let c = Command::new("rustc")
-            .args(["--edition", "2021", "--crate-type", "lib", "--crate-name", name, "-D", "warnings", "-L"])
+        let mut cmd = Command::new("rustc");
+        cmd.args(["--edition", "2021", "--crate-type", "lib", "--crate-name", name, "-D", "warnings", "-L"])
             .arg(&out)
-            .args(["--extern", "hrust_rt", "--out-dir"])
-            .arg(&out)
-            .arg(&rs)
-            .output()
-            .unwrap();
+            .args(["--extern", "hrust_rt"]);
+        if *name == "hrust_os" {
+            // extension traits on the std overlay's types: built against hrust-std
+            // under the name `std`, as cargo builds the `hrust-os` crate
+            cmd.arg("--extern").arg(format!("std={}", out.join("libhrust_std.rlib").display()));
+        }
+        let c = cmd.arg("--out-dir").arg(&out).arg(&rs).output().unwrap();
         assert!(c.status.success(), "battery `{}` is not valid Rust:\n{}", name, String::from_utf8_lossy(&c.stderr));
     }
 }
