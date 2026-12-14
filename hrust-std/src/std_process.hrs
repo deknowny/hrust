@@ -1,0 +1,503 @@
+// std::process battery: `Command`, `Child`, `Output`, `ExitStatus`, `Stdio`
+// with std's signatures, written in the hrust subset over `hrust_rt` leaf
+// primitives (which check `--allow-run` before starting a program).
+// `std::process::X` paths in a program are served by this module
+// (`process::exit` stays native); a program that names them needs
+// `--allow-run` (H013). What std does not have (process groups, signals, a
+// wait with a timeout, files as stdio) is in the `hrust_os` battery, through
+// extension traits; the `__hrust_*` items here are its hooks.
+
+use std::fmt;
+
+/// Things a command line accepts (`&str`, `String`, `&String`), like `AsRef<OsStr>`.
+pub trait AsArg {
+    fn as_arg(&self) -> String;
+}
+
+impl AsArg for &str {
+    fn as_arg(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl AsArg for String {
+    fn as_arg(&self) -> String {
+        self.clone()
+    }
+}
+
+impl AsArg for &String {
+    fn as_arg(&self) -> String {
+        (*self).clone()
+    }
+}
+
+/// How a child's stdin/stdout/stderr is connected: 0 default, 1 inherit,
+/// 2 piped, 3 null, 4 the stdout pipe of the child `child`.
+#[derive(Debug)]
+pub struct Stdio {
+    mode: u8,
+    child: u64,
+}
+
+impl Stdio {
+    pub fn inherit() -> Stdio {
+        Stdio { mode: 1, child: 0 }
+    }
+    pub fn piped() -> Stdio {
+        Stdio { mode: 2, child: 0 }
+    }
+    pub fn null() -> Stdio {
+        Stdio { mode: 3, child: 0 }
+    }
+}
+
+/// A pipeline: the stdout of one child as the stdin of the next.
+impl From<ChildStdout> for Stdio {
+    fn from(out: ChildStdout) -> Stdio {
+        Stdio { mode: 4, child: out.handle }
+    }
+}
+
+/// What `stdin` / `stdout` / `stderr` accept (std: `T: Into<Stdio>`).
+pub trait IntoStdio {
+    fn into_stdio(self) -> Stdio;
+}
+
+impl IntoStdio for Stdio {
+    fn into_stdio(self) -> Stdio {
+        self
+    }
+}
+
+impl IntoStdio for ChildStdout {
+    fn into_stdio(self) -> Stdio {
+        Stdio { mode: 4, child: self.handle }
+    }
+}
+
+pub struct Command {
+    program: String,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+    removed: Vec<String>,
+    clear: bool,
+    dir: String,
+    stdin: u8,
+    stdout: u8,
+    stderr: u8,
+    merge_stderr: bool,
+    private_group: bool,
+    input_child: u64,
+    input_path: String,
+    output_path: String,
+    error_path: String,
+}
+
+impl Command {
+    pub fn new<S: AsArg>(program: S) -> Command {
+        Command {
+            program: program.as_arg(),
+            args: Vec::new(),
+            envs: Vec::new(),
+            removed: Vec::new(),
+            clear: false,
+            dir: String::new(),
+            stdin: 0,
+            stdout: 0,
+            stderr: 0,
+            merge_stderr: false,
+            private_group: false,
+            input_child: 0,
+            input_path: String::new(),
+            output_path: String::new(),
+            error_path: String::new(),
+        }
+    }
+
+    pub fn arg<S: AsArg>(&mut self, arg: S) -> &mut Command {
+        self.args.push(arg.as_arg());
+        self
+    }
+
+    pub fn args<I: IntoIterator<Item = S>, S: AsArg>(&mut self, args: I) -> &mut Command {
+        for a in args {
+            self.args.push(a.as_arg());
+        }
+        self
+    }
+
+    pub fn env<K: AsArg, V: AsArg>(&mut self, key: K, val: V) -> &mut Command {
+        let k = key.as_arg();
+        self.removed.retain(|x| *x != k);
+        self.envs.retain(|x| x.0 != k);
+        self.envs.push((k, val.as_arg()));
+        self
+    }
+
+    pub fn env_remove<K: AsArg>(&mut self, key: K) -> &mut Command {
+        let k = key.as_arg();
+        self.envs.retain(|x| x.0 != k);
+        self.removed.push(k);
+        self
+    }
+
+    pub fn env_clear(&mut self) -> &mut Command {
+        self.envs.clear();
+        self.removed.clear();
+        self.clear = true;
+        self
+    }
+
+    pub fn current_dir<P: AsArg>(&mut self, dir: P) -> &mut Command {
+        self.dir = dir.as_arg();
+        self
+    }
+
+    pub fn stdin<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
+        self.input_path = String::new();
+        if cfg.mode == 4 {
+            self.stdin = 0;
+            self.input_child = cfg.child;
+        } else {
+            self.stdin = cfg.mode;
+            self.input_child = 0;
+        }
+        self
+    }
+
+    pub fn stdout<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
+        self.stdout = cfg.mode;
+        self.output_path = String::new();
+        self
+    }
+
+    pub fn stderr<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
+        self.stderr = cfg.mode;
+        self.error_path = String::new();
+        self.merge_stderr = false;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_stderr_to_stdout(&mut self) {
+        self.merge_stderr = true;
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_process_group(&mut self, enabled: bool) {
+        self.private_group = enabled;
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_files(&mut self, input: String, output: String, error: String) {
+        if !input.is_empty() {
+            self.input_child = 0;
+            self.input_path = input;
+        }
+        if !output.is_empty() {
+            self.output_path = output;
+        }
+        if !error.is_empty() {
+            self.error_path = error;
+            self.merge_stderr = false;
+        }
+    }
+
+    fn extended(&self) -> bool {
+        self.private_group || self.input_child != 0 || self.merge_stderr || !self.input_path.is_empty() ||
+            !self.output_path.is_empty() || !self.error_path.is_empty()
+    }
+
+    fn start(&mut self, default_in: u8, default_out: u8) -> Result<Child, std::io::Error> {
+        let pick = |s: u8, d: u8| if s == 0 { d } else { s };
+        let modes = (pick(self.stdin, default_in), pick(self.stdout, default_out), pick(self.stderr, default_out));
+        let handle = hrust_rt::process_spawn(
+            self.program.clone(), self.args.clone(), self.envs.clone(), self.removed.clone(),
+            self.clear, self.dir.clone(), modes, self.private_group, self.input_child,
+            (self.input_path.clone(), self.output_path.clone(), self.error_path.clone()), self.merge_stderr,
+        )?;
+        let piped_in = modes.0 == 2 && self.input_child == 0 && self.input_path.is_empty();
+        let piped_out = modes.1 == 2 && self.output_path.is_empty();
+        let piped_err = modes.2 == 2 && self.error_path.is_empty() && !self.merge_stderr;
+        Ok(Child {
+            handle,
+            stdin: if piped_in { Some(ChildStdin { handle }) } else { None },
+            stdout: if piped_out { Some(ChildStdout { handle }) } else { None },
+            stderr: if piped_err { Some(ChildStderr { handle }) } else { None },
+        })
+    }
+
+    /// Start the program and return; its streams are inherited unless set.
+    pub fn spawn(&mut self) -> Result<Child, std::io::Error> {
+        self.start(1, 1)
+    }
+
+    fn run(&mut self, default_in: u8, default_out: u8) -> Result<Output, std::io::Error> {
+        let pick = |s: u8, d: u8| if s == 0 { d } else { s };
+        let modes = (pick(self.stdin, default_in), pick(self.stdout, default_out), pick(self.stderr, default_out));
+        let (raw, code, stdout, stderr) = hrust_rt::process_run(
+            self.program.clone(),
+            self.args.clone(),
+            self.envs.clone(),
+            self.removed.clone(),
+            self.clear,
+            self.dir.clone(),
+            Vec::new(),
+            modes,
+        )?;
+        Ok(Output { status: ExitStatus { raw, code }, stdout, stderr })
+    }
+
+    /// Run and collect stdout and stderr (stdin is empty unless set).
+    pub fn output(&mut self) -> Result<Output, std::io::Error> {
+        if self.extended() {
+            let child = self.start(3, 2)?;
+            child.wait_with_output()
+        } else {
+            self.run(3, 2)
+        }
+    }
+
+    /// Run with stdin, stdout and stderr passed through; the exit status.
+    pub fn status(&mut self) -> Result<ExitStatus, std::io::Error> {
+        if self.extended() {
+            let mut child = self.start(1, 1)?;
+            let result = child.wait();
+            let _ = hrust_rt::process_close(child.handle);
+            result
+        } else {
+            Ok(self.run(1, 1)?.status)
+        }
+    }
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:?}", self.program)?;
+        for a in &self.args {
+            write!(f, " {:?}", a)?;
+        }
+        Ok(())
+    }
+}
+
+/// A running or finished child process, as std's. The VM reaps children that
+/// are still open when the run ends.
+pub struct Child {
+    handle: u64,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+}
+
+fn exit_status(pair: (i32, i32)) -> ExitStatus {
+    ExitStatus { raw: pair.0, code: pair.1 }
+}
+
+fn read_into(handle: u64, stderr: bool, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let chunk = hrust_rt::process_read(handle, stderr, buf.len())?;
+    let n = chunk.len();
+    let mut i = 0;
+    while i < n {
+        buf[i] = chunk[i];
+        i += 1;
+    }
+    Ok(n)
+}
+
+fn read_all(handle: u64, stderr: bool, out: &mut Vec<u8>) -> Result<usize, std::io::Error> {
+    let mut total = 0;
+    loop {
+        let chunk = hrust_rt::process_read(handle, stderr, 1 << 20)?;
+        if chunk.is_empty() {
+            return Ok(total);
+        }
+        total += chunk.len();
+        out.extend(chunk);
+    }
+}
+
+fn utf8(bytes: Vec<u8>, out: &mut String) -> Result<usize, std::io::Error> {
+    match String::from_utf8(bytes) {
+        Ok(s) => {
+            out.push_str(&s);
+            Ok(s.len())
+        }
+        Err(_) => Err(hrust_rt::io_error("InvalidData".to_string(), "stream did not contain valid UTF-8".to_string())),
+    }
+}
+
+impl Child {
+    pub fn id(&self) -> u32 {
+        hrust_rt::process_id(self.handle).unwrap_or(0)
+    }
+
+    /// Check the child without blocking.
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, std::io::Error> {
+        Ok(hrust_rt::process_wait(self.handle, 0, 0)?.map(exit_status))
+    }
+
+    /// Close stdin (as std drops it) and wait for the child to exit.
+    pub fn wait(&mut self) -> Result<ExitStatus, std::io::Error> {
+        self.stdin = None;
+        Ok(exit_status(hrust_rt::process_wait(self.handle, 1, 0)?.unwrap()))
+    }
+
+    /// Close stdin, read the rest of the piped output and wait.
+    pub fn wait_with_output(self) -> Result<Output, std::io::Error> {
+        let (raw, code, stdout, stderr) = hrust_rt::process_capture(self.handle)?;
+        let _ = hrust_rt::process_close(self.handle);
+        Ok(Output { status: ExitStatus { raw, code }, stdout, stderr })
+    }
+
+    pub fn kill(&mut self) -> Result<(), std::io::Error> {
+        hrust_rt::process_signal(self.handle, 3, false)
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_handle(&self) -> u64 {
+        self.handle
+    }
+}
+
+/// The write end of a child's piped stdin.
+pub struct ChildStdin {
+    handle: u64,
+}
+
+impl ChildStdin {
+    pub fn write(&mut self, buf: &[u8]) -> Result<usize, std::io::Error> {
+        hrust_rt::process_write(self.handle, buf.to_vec())
+    }
+
+    pub fn write_all(&mut self, buf: &[u8]) -> Result<(), std::io::Error> {
+        let mut rest = buf.to_vec();
+        while !rest.is_empty() {
+            let n = hrust_rt::process_write(self.handle, rest.clone())?;
+            if n == 0 {
+                return Err(hrust_rt::io_error("WriteZero".to_string(), "failed to write whole buffer".to_string()));
+            }
+            rest = rest[n..].to_vec();
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), std::io::Error> {
+        Ok(())
+    }
+}
+
+/// The read end of a child's piped stdout.
+pub struct ChildStdout {
+    handle: u64,
+}
+
+impl ChildStdout {
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        read_into(self.handle, false, buf)
+    }
+
+    pub fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize, std::io::Error> {
+        read_all(self.handle, false, buf)
+    }
+
+    pub fn read_to_string(&mut self, buf: &mut String) -> Result<usize, std::io::Error> {
+        let mut bytes = Vec::new();
+        read_all(self.handle, false, &mut bytes)?;
+        utf8(bytes, buf)
+    }
+}
+
+/// The read end of a child's piped stderr.
+pub struct ChildStderr {
+    handle: u64,
+}
+
+impl ChildStderr {
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+        read_into(self.handle, true, buf)
+    }
+
+    pub fn read_to_end(&mut self, buf: &mut Vec<u8>) -> Result<usize, std::io::Error> {
+        read_all(self.handle, true, buf)
+    }
+
+    pub fn read_to_string(&mut self, buf: &mut String) -> Result<usize, std::io::Error> {
+        let mut bytes = Vec::new();
+        read_all(self.handle, true, &mut bytes)?;
+        utf8(bytes, buf)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExitStatus {
+    raw: i32,
+    /// the exit code, `i32::MIN` when killed by a signal
+    code: i32,
+}
+
+impl ExitStatus {
+    pub fn success(&self) -> bool {
+        self.code == 0
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        if self.code == i32::MIN {
+            None
+        } else {
+            Some(self.code)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_from(raw: i32, code: i32) -> ExitStatus {
+        ExitStatus { raw, code }
+    }
+
+    #[doc(hidden)]
+    pub fn __hrust_signal(&self) -> Option<i32> {
+        if self.code == i32::MIN { Some(self.raw & 0x7f) } else { None }
+    }
+}
+
+impl fmt::Display for ExitStatus {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.code() {
+            Some(c) => write!(f, "exit status: {}", c),
+            None => write!(f, "signal: {}", self.raw & 0x7f),
+        }
+    }
+}
+
+impl fmt::Debug for ExitStatus {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "ExitStatus(unix_wait_status({}))", self.raw)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Output {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+fn bytes_debug(b: &[u8]) -> String {
+    match String::from_utf8(b.to_vec()) {
+        Ok(s) => format!("{:?}", s),
+        Err(_) => format!("{:?}", b),
+    }
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Output {{ status: {:?}, stdout: {}, stderr: {} }}", self.status, bytes_debug(&self.stdout), bytes_debug(&self.stderr))
+    }
+}

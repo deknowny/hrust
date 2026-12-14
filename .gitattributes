@@ -1,1 +1,4 @@
 *.hrs linguist-language=Rust linguist-detectable
+hrust-std/**/src/** linguist-generated=true
+hrust-std/src/** linguist-generated=true
+hrust-cli/src/hrust_tls.rs linguist-generated=true

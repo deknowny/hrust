@@ -12,11 +12,11 @@
    then publish the draft.
 4. crates.io, in dependency order: `hrust`, then `hrust-cli`. Remove
    `publish = false` in the same commit as the version bump.
-5. The `hrust-std*` and `hrust-os` crates build the sources in `batteries/`
-   (and `src/perms.rs`) through paths outside their package directories,
-   which `cargo publish` does not package. Until they are published (copying
-   those sources into each package at release time), a cargo build of a
-   `.hrs` program uses them as git dependencies (README, "Speed").
+5. Then the std crates, each after its dependencies: `hrust-std-rt`, `hrust-std`,
+   `hrust-std-serde-json`, `hrust-std-regex`, `hrust-std-humantime`,
+   `hrust-std-ureq`, `hrust-os`. Their `src/` are copies of `batteries/`
+   (`scripts/sync-std.py`, checked by CI), so each package is self-contained;
+   the `package` CI job runs `cargo package --list` for every crate.
 6. Homebrew: the formula in the `deknowny/homebrew-tap` repository points at
    the release archives and their SHA-256 sums.
 

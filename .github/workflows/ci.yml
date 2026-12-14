@@ -50,6 +50,23 @@ jobs:
       - name: hrust run == cargo build with hrust-std, on every program
         run: cargo test -p hrust-cli --release --test cargo_std -- --nocapture
 
+  package:
+    name: package (crates.io layout)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the hrust-std crates carry current copies of batteries/
+        run: python3 scripts/sync-std.py --check
+      - name: cargo package --list, every crate
+        run: |
+          set -e
+          for p in hrust hrust-cli hrust-std hrust-std-rt hrust-std-serde-json hrust-std-regex hrust-std-humantime hrust-std-ureq hrust-os; do
+            echo "== $p"
+            cargo package --list --allow-dirty -p "$p" | tee "list-$p.txt"
+            if grep -E '^\.\./|^/' "list-$p.txt"; then echo "$p packages a file outside its directory"; exit 1; fi
+          done
+
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest

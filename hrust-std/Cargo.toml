@@ -9,15 +9,17 @@
 # VM runs. See the README, "Speed: cargo with hrust-std".
 [package]
 name = "hrust-std"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "The std facade of hrust programs compiled by rustc"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/deknowny/hrust"
+rust-version = "1.89"
 publish = false
 
 [lib]
 name = "hrust_std"
-path = "../batteries/hrust_std.rs"
+path = "src/lib.rs"
 
 [dependencies]
-hrust_rt = { package = "hrust-std-rt", path = "rt" }
+hrust_rt = { package = "hrust-std-rt", version = "1.0.0", path = "rt" }

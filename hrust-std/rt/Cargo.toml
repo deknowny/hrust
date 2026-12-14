@@ -2,15 +2,17 @@
 # the same signatures as the VM natives, the VM's own permission checks.
 [package]
 name = "hrust-std-rt"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Leaf primitives of hrust-std (permissions, virtual clock, process, sockets)"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/deknowny/hrust"
+rust-version = "1.89"
 publish = false
 
 [lib]
 name = "hrust_rt"
-path = "../../batteries/hrust_rt.rs"
+path = "src/lib.rs"
 
 [features]
 default = ["unix-process"]

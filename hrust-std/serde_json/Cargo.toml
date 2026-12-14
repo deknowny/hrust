@@ -1,14 +1,16 @@
 [package]
 name = "hrust-std-serde-json"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "The serde_json battery of hrust (batteries/serde_json.hrs) as a Rust crate"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/deknowny/hrust"
+rust-version = "1.89"
 publish = false
 
 [lib]
 name = "serde_json"
-path = "../../batteries/serde_json.hrs"
+path = "src/lib.rs"
 
 [dependencies]
-std = { package = "hrust-std", path = ".." }
+std = { package = "hrust-std", version = "1.0.0", path = ".." }
