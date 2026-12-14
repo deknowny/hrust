@@ -23,9 +23,6 @@ pub use ::std::*;
 #[path = "std_process.hrs"]
 mod process_battery;
 
-#[path = "std_fs.hrs"]
-mod fs_battery;
-
 #[path = "std_net.hrs"]
 mod net_battery;
 
@@ -42,7 +39,6 @@ pub mod net {
 }
 
 pub mod fs {
-    pub use crate::fs_battery::*;
     pub use ::std::fs::*;
     use ::std::io;
     use ::std::path::{Path, PathBuf};

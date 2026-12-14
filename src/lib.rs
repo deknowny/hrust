@@ -14,6 +14,7 @@ pub mod ast;
 pub mod batteries;
 #[doc(hidden)]
 pub mod borrowck;
+mod budget;
 #[doc(hidden)]
 pub mod builtins;
 #[doc(hidden)]
@@ -122,10 +123,16 @@ fn check_with_reader(
     let checked = ck.check_program(&prog).map_err(|d| attach_file(d, &prog.files, &prog.sources))?;
     // type errors of bodies, then borrow errors of the bodies that type-checked
     let mut errors = checked.errors.clone();
+    if budget::exceeded() {
+        return Err(budget::error(diag::Pos::default()));
+    }
     let bodies = mir::build_all(&checked);
     if let Err(d) = borrowck::check(&bodies) {
         errors.push(d.clone());
         errors.extend(d.more);
+    }
+    if budget::exceeded() {
+        return Err(budget::error(diag::Pos::default()));
     }
     let errors: Vec<Diag> = errors
         .into_iter()

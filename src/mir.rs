@@ -437,7 +437,7 @@ impl<'a> Builder<'a> {
             Stmt0::Empty => return self.end_temps(saved, Pos::default()),
         };
         match s {
-            Stmt0::Let { pat, init, els, .. } => {
+            Stmt0::Let { pat, init, els, ty, .. } => {
                 match init {
                     Some(init) => {
                         // `let x = &temp;` extends the temporary to the enclosing block
@@ -454,7 +454,18 @@ impl<'a> Builder<'a> {
                                 self.in_let = true;
                                 let l = self.bind_local(lid);
                                 self.in_let = false;
-                                self.expr_into(init, &Place::local(l));
+                                // `let a = r;` with `r: &mut T` and no type written moves `r`
+                                // (rustc reborrows only where the type is known: E0382)
+                                let moved_ref = ty.is_none()
+                                    && matches!(self.ty(init.id), Ty::Ref(true, _))
+                                    && !self.ck.t.coerce.contains_key(&init.id);
+                                match self.place_expr(init) {
+                                    Some(p) if moved_ref && matches!(init.kind, ExprKind::Path(..)) => {
+                                        let u = Use { op: Operand::Move(p), pos: init.pos };
+                                        self.assign(&Place::local(l), Rvalue::Use(u), init.pos);
+                                    }
+                                    _ => self.expr_into(init, &Place::local(l)),
+                                }
                             }
                             _ => {
                                 let src = self.place_or_temp(init);
@@ -600,6 +611,29 @@ impl<'a> Builder<'a> {
         self.operand(e, true)
     }
 
+    /// The fields of the struct built by `e` that its literal does not name:
+    /// (index, type). `None` when the type is not a known struct.
+    fn update_fields(&self, e: &Expr, named: Vec<&str>) -> Option<Vec<(u32, Ty)>> {
+        let (adt, args) = match self.ty(e.id) {
+            Ty::Adt(a) => (a, vec![]),
+            Ty::Inst(a, args) => (a, args),
+            _ => return None,
+        };
+        let def = &self.ck.adts[adt as usize];
+        let fields = &def.variants.first()?.fields;
+        Some(
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(_, (n, _))| !named.contains(&n.as_str()))
+                .map(|(i, (_, t))| {
+                    let m: HashMap<_, _> = def.generics.iter().cloned().zip(args.iter().cloned()).collect();
+                    (i as u32, crate::check::subst(t, &m))
+                })
+                .collect(),
+        )
+    }
+
     fn use_of(&self, p: Place, e: &Expr, read: bool) -> Use {
         let copy = read || self.is_copy(&self.ty(e.id));
         Use { op: if copy { Operand::Copy(p) } else { Operand::Move(p) }, pos: e.pos }
@@ -700,7 +734,18 @@ impl<'a> Builder<'a> {
             ExprKind::Struct { fields, base, .. } => {
                 let mut ops: Vec<Use> = fields.iter().map(|f| self.operand(&f.1, false)).collect();
                 if let Some(b) = base {
-                    ops.push(self.operand(b, true));
+                    // `..base` moves the fields not written out (copies the `Copy` ones)
+                    let rest = self.update_fields(e, fields.iter().map(|f| f.0.as_str()).collect());
+                    match (self.place_expr(b), rest) {
+                        (Some(bp), Some(rest)) => {
+                            for (idx, fty) in rest {
+                                let p = bp.with(Proj::Field(idx));
+                                let copy = self.is_copy(&fty);
+                                ops.push(Use { op: if copy { Operand::Copy(p) } else { Operand::Move(p) }, pos: b.pos });
+                            }
+                        }
+                        _ => ops.push(self.operand(b, false)),
+                    }
                 }
                 self.op(dst, ops, true, pos);
             }
@@ -851,11 +896,16 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Closure { is_move, .. } => {
                 let caps = self.ck.t.closures.get(&e.id).map(|c| c.captures.clone()).unwrap_or_default();
+                // a capture the body moves out of is captured by value, as rustc
+                // does for a non-`move` closure (the first locals of the body
+                // are the captures, in order)
+                let cb = self.closure_body(e);
+                let consumed = moved_roots(&cb);
                 let mut ops = Vec::new();
-                for (lid, mutated) in caps {
+                for (k, (lid, mutated)) in caps.into_iter().enumerate() {
                     let l = self.user_local(lid);
                     let ty = self.body.locals[l as usize].ty.clone();
-                    if *is_move {
+                    if *is_move || (consumed.contains(&(k as Local + 1)) && !self.is_copy(&ty)) {
                         let copy = self.is_copy(&ty);
                         let p = Place::local(l);
                         ops.push(Use { op: if copy { Operand::Copy(p) } else { Operand::Move(p) }, pos });
@@ -866,7 +916,6 @@ impl<'a> Builder<'a> {
                     }
                 }
                 self.op(dst, ops, true, pos);
-                let cb = self.closure_body(e);
                 self.closures.push(cb);
             }
             ExprKind::Range(a, b, _) => {
@@ -1434,4 +1483,28 @@ fn contains_ref_like(t: &Ty) -> bool {
         Ty::Array(e, _) => contains_ref_like(e),
         _ => false,
     }
+}
+
+/// Locals of `body` that some operand moves out of (the place's root).
+fn moved_roots(body: &Body) -> std::collections::HashSet<Local> {
+    let mut out = std::collections::HashSet::new();
+    let mut note = |u: &Use| {
+        if let Operand::Move(p) = &u.op {
+            if !p.through_deref() {
+                out.insert(p.local);
+            }
+        }
+    };
+    for b in &body.blocks {
+        for st in &b.stmts {
+            if let Stmt::Assign { rv, .. } = st {
+                match rv {
+                    Rvalue::Use(u) => note(u),
+                    Rvalue::Op { ops, .. } => ops.iter().for_each(&mut note),
+                    Rvalue::Ref { .. } => {}
+                }
+            }
+        }
+    }
+    out
 }

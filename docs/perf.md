@@ -2,7 +2,7 @@
 
 How hrust is measured, where the time goes, and what each optimization
 step changed. The order of the work and the expected effects are in
-[design-review-2026-11-28.md](design-review-2026-11-28.md) §4 (P1–P7).
+[history/design-review-2026-11-28.md](history/design-review-2026-11-28.md) §4 (P1–P7).
 No JIT and no `unsafe`; every step keeps the differential, limit and
 snapshot tests green.
 

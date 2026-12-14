@@ -215,7 +215,11 @@ impl Script {
 #[derive(Clone, Debug)]
 pub struct Engine {
     limits: Limits,
+    compile_timeout: Option<Duration>,
 }
+
+/// Default limit of one compilation ([`Engine::compile_timeout`]).
+pub const DEFAULT_COMPILE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Default for Engine {
     fn default() -> Engine {
@@ -224,10 +228,10 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// Everything denied, the CLI's default limits (10⁹ fuel steps, 256 MiB),
-    /// no wall-time limit, no host functions.
+    /// Everything denied, 10⁹ fuel steps, 256 MiB, no wall-time limit for
+    /// runs, 10 s for a compilation, no host functions.
     pub fn new() -> Engine {
-        Engine { limits: Limits::default() }
+        Engine { limits: Limits::default(), compile_timeout: Some(DEFAULT_COMPILE_TIMEOUT) }
     }
 
     /// The permissions of the programs: [`Permissions::default`] denies
@@ -261,6 +265,14 @@ impl Engine {
     /// Memory limit in bytes (exit code [`crate::EXIT_MEMORY`]).
     pub fn memory(&mut self, bytes: u64) -> &mut Engine {
         self.limits.mem = bytes;
+        self
+    }
+
+    /// Wall-time limit of one compilation (default 10 s; `None`: none). A
+    /// source that takes longer is rejected with H030, so an untrusted source
+    /// cannot hold the host's thread.
+    pub fn compile_timeout(&mut self, limit: Option<Duration>) -> &mut Engine {
+        self.compile_timeout = limit;
         self
     }
 
@@ -338,8 +350,10 @@ impl Engine {
     pub fn compile_with(&self, src: &str, name: &str, read: &crate::SourceReader) -> Result<Script, Diag> {
         // a bug in hrust is an error of this compilation, not a panic of the host
         let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
-            crate::compile_checked(&ck, name)
+            crate::budget::with(self.compile_timeout, || {
+                let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
+                crate::compile_checked(&ck, name)
+            })
         }));
         match compiled {
             Ok(prog) => Ok(Script { prog: prog?, name: name.to_string() }),

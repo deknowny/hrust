@@ -372,9 +372,8 @@ fn main() -> Result<(), std::io::Error> {
     let mut command = Command::new("sh");
     command.args(["-c", "read_from_file=$(cat fixture); printf '%s:%s:%s' \"$read_from_file\" \"$BASELINE\" \"${HOME-none}\""])
         .stdout(Stdio::piped());
-    let mut child = command.spawn()?;
+    let child = command.spawn()?;
     let output = child.wait_with_output()?;
-    child.close()?;
     println!("{}", String::from_utf8_lossy(&output.stdout));
     let visible = command.output()?;
     assert_eq!(output.stdout, visible.stdout);

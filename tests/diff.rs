@@ -1,5 +1,7 @@
 //! Differential tests: every `tests/programs/*.hrs` is compiled with
-//! `rustc --edition 2021 -O` and run with hrust; stdout and the exit code must be
+//! rustc with the semantics of `cargo run` (debug assertions and overflow
+//! checks on; optimized only for speed of the test) and run with hrust;
+//! stdout and the exit code must be
 //! identical, and for panics the location and message must match.
 //! A directory with `main.hrs` is a multi-file program: its `.hrs` files are
 //! copied as `.rs` files with the same layout and `main.rs` is compiled.
@@ -67,8 +69,12 @@ fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
         (rs, name)
     };
     let exe = out_dir.join(&name);
-    let c =
-        Command::new("rustc").args(["--edition", "2021", "-O", "-o"]).arg(&exe).arg(&rs).output().map_err(|e| format!("rustc: {}", e))?;
+    let c = Command::new("rustc")
+        .args(["--edition", "2021", "-C", "opt-level=1", "-C", "debug-assertions=on", "-C", "overflow-checks=on", "-o"])
+        .arg(&exe)
+        .arg(&rs)
+        .output()
+        .map_err(|e| format!("rustc: {}", e))?;
     if !c.status.success() {
         return Err(format!("rustc rejected {}:\n{}", src.display(), String::from_utf8_lossy(&c.stderr)));
     }

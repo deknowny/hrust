@@ -112,6 +112,26 @@ fn succs(t: &Term) -> Vec<Bb> {
     }
 }
 
+/// The locals whose liveness `live_step` may change for `s`.
+fn live_touched(s: &Stmt) -> Vec<usize> {
+    let mut out = Vec::new();
+    match s {
+        Stmt::Assign { dst, rv, .. } => {
+            out.push(dst.local as usize);
+            out.extend(rv_places(rv).into_iter().map(|p| p.local as usize));
+            if let Rvalue::Op { base, .. } = rv {
+                out.extend(base.iter().map(|l| *l as usize));
+            }
+        }
+        Stmt::Read { place, .. } => out.push(place.local as usize),
+        Stmt::Flow { .. } => {}
+        Stmt::Dead { local, .. } => out.push(*local as usize),
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn rv_places(rv: &Rvalue) -> Vec<&Place> {
     match rv {
         Rvalue::Use(u) => u.place().into_iter().collect(),
@@ -135,6 +155,9 @@ struct Checker<'a> {
 pub fn check(bodies: &[Body]) -> Result<(), Diag> {
     let mut all = Vec::new();
     for b in bodies {
+        if crate::budget::exceeded() {
+            break;
+        }
         let mut c = Checker { b, loans: vec![], loan_at: Default::default(), errors: vec![], closure: b.name.starts_with("<closure") };
         c.run();
         let mut errs = c.errors;
@@ -197,6 +220,9 @@ impl Checker<'_> {
         // ---------------- liveness (backward)
         let mut live_in = vec![BitSet::new(nl); nb];
         loop {
+            if crate::budget::exceeded() {
+                return;
+            }
             let mut changed = false;
             for bi in (0..nb).rev() {
                 let mut live = self.live_out(bi, &live_in, nl);
@@ -248,6 +274,9 @@ impl Checker<'_> {
         // Back edges require the fixed point before diagnostics.
         let mut work: Vec<usize> = vec![0];
         while let Some(bi) = work.pop() {
+            if crate::budget::exceeded() {
+                return;
+            }
             let mut st = entry[bi].clone().unwrap();
             for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
                 self.transfer(bi as Bb, si, s, &mut st);
@@ -276,15 +305,33 @@ impl Checker<'_> {
     fn check_block(&mut self, bi: usize, st: &mut State, live_in: &[BitSet]) {
         let b = self.b;
         let nl = b.locals.len();
-        // live sets after each statement
-        let mut afters = vec![BitSet::new(nl); b.blocks[bi].stmts.len()];
+        // live sets after each statement: the backward pass keeps only what
+        // each statement changes, and the forward pass replays it (a copy of
+        // the set per statement made long bodies quadratic)
+        let stmts = &b.blocks[bi].stmts;
+        let mut deltas: Vec<Vec<usize>> = Vec::with_capacity(stmts.len());
         let mut live = self.live_out(bi, live_in, nl);
-        for (si, s) in b.blocks[bi].stmts.iter().enumerate().rev() {
-            afters[si] = live.clone();
+        for s in stmts.iter().rev() {
+            let touched = live_touched(s);
+            let before: Vec<bool> = touched.iter().map(|&l| live.contains(l)).collect();
             self.live_step(s, &mut live);
+            deltas.push(touched.into_iter().zip(before).filter(|&(l, was)| live.contains(l) != was).map(|(l, _)| l).collect());
         }
-        for (si, s) in b.blocks[bi].stmts.iter().enumerate() {
-            self.check_stmt(s, st, &afters[si]);
+        deltas.reverse();
+        // `live` is now the set before the first statement
+        for (si, s) in stmts.iter().enumerate() {
+            if crate::budget::exceeded() {
+                return;
+            }
+            // after statement si = before it, with its changes undone
+            for &l in &deltas[si] {
+                if live.contains(l) {
+                    live.remove(l);
+                } else {
+                    live.insert(l);
+                }
+            }
+            self.check_stmt(s, st, &live);
             self.transfer(bi as Bb, si, s, st);
             if let (Stmt::Assign { dst, pos, .. }, Some(allowed)) = (s, &b.ret_allowed) {
                 if dst.local == RET {

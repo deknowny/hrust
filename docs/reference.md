@@ -1,4 +1,4 @@
-# hrust v0 — specification
+# hrust language reference
 
 hrust ("хруст", files `.hrs`) is a subset of Rust executed by a sandboxed
 register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
@@ -7,7 +7,7 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
 **Contents**
 
 1. [The contract](#1-the-contract)
-2. [Syntax subset](#2-syntax-subset-v0)
+2. [Syntax subset](#2-syntax-subset)
 3. [Types and semantics](#3-types-and-semantics)
 4. [VM model: registers, fuel, memory, determinism](#4-vm-model)
 5. [Panics](#5-panics)
@@ -18,10 +18,15 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
 
 ## 1. The contract
 
-**Every program accepted by `hrust check` that is also accepted by `rustc`
-(edition 2021) prints the same stdout and exits with the same status under
-`hrust run` as the rustc-built binary** (panics: same message and
-`line:col`, exit code 101).
+**Every program accepted by `hrust check` is accepted by `rustc` (edition
+2021) and prints the same stdout and stderr and exits with the same status
+under `hrust run` as its debug build (`cargo run`: debug assertions and
+overflow checks on)** (panics: same message and `line:col`, exit code 101).
+Outside the contract, by design: `HashMap` / `HashSet` iteration order
+(insertion order in hrust, random in Rust), the interleaving of threads
+(deterministic fibers in hrust), `Debug` of `Instant` / `SystemTime`, and the
+limits (`--max-steps`, `--max-memory`) a program is run with. Programs that
+use the `hrust_os` battery compile with rustc against the `hrust-os` crate.
 
 - hrust is a *subset*: programs outside the subset are rejected by `check`
   with an error pointing at the construct (`H0xx`, see §7).
@@ -39,7 +44,7 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
   annotated `let`s. Still lenient: operators on references (`&a + b`) and
   arguments of built-in methods.
 
-## 2. Syntax subset (v0)
+## 2. Syntax subset
 
 Items
 - `fn`, generic `fn<T: Bound + .., U>` with `where` clauses, turbofish
@@ -133,7 +138,7 @@ tuples, `[T; N]`, `[T]`, `&T`, `&mut T`, `Vec<T>`, `Option<T>`, `Result<T, E>`,
 `Box<T>`, `std::cmp::Ordering`, `ParseIntError`, `ParseFloatError`, user
 structs/enums, closure types above, battery types (§6.1). `i128`/`u128` are rejected (H010).
 
-Not in v0 (rejected by `check`): const generics, default type parameters,
+Not supported (rejected by `check`): const generics, default type parameters,
 associated consts in traits, manual `impl Clone/PartialEq/PartialOrd/Ord`,
 formatting a `dyn Trait` value, `unsafe`,
 `static`, async, procedural macros, randomness; I/O only through the
@@ -171,7 +176,7 @@ Declarative macros as in Rust, expanded by the parser where they are invoked
 - Static typing with local inference (unification). Integer literals default to
   `i32`, float literals to `f64`, as in Rust.
 - Integer overflow, division by zero, shift overflow **panic** (rustc debug
-  semantics; with `-O` rustc wraps — differential tests never overflow).
+  semantics, which the contract follows; `tests/programs/panic_overflow_*`).
 - `as` casts follow Rust (truncation, saturating float→int, `u8 as char`).
 - **Move = copy.** Every value has value semantics. Aggregates (strings,
   vectors, maps, structs, enums, tuples) are reference-counted and copied on
@@ -199,7 +204,7 @@ Declarative macros as in Rust, expanded by the parser where they are invoked
   sleeping is instant and ordered. When every thread is blocked the program
   stops with `error: deadlock` (exit 101). Output of a program whose
   interleaving Rust leaves unspecified is one of Rust's possible outputs.
-- Other drops are not observable in v0 (no `Drop` impls); memory is
+- Other drops are not observable (no `Drop` impls); memory is
   reclaimed by reference counting.
 - `HashMap`/`HashSet` iterate in **insertion order** (removal keeps the order
   of the rest). Rust leaves this order unspecified; programs must not depend on
@@ -315,11 +320,13 @@ E0597/E0716 and the returned expression for E0515.
   block; natives charge per element processed (sort, string building,
   collection, ...). Exhaustion stops the program:
   `error: fuel exhausted (N steps) at FILE.hrs:LINE:COL`, exit code 102.
-  Default fuel: 10^9 (`--fuel N`).
+  No limit in the CLI unless `--max-steps N`; an embedding `Engine`
+  defaults to 10^9.
 - **Memory limit.** Allocations are accounted in bytes (16 bytes per slot plus
   payload) and released when the last reference drops. Exceeding the limit
   stops the program: `error: memory limit exceeded (N bytes) at FILE.hrs:LINE:COL`,
-  exit code 103. Default 256 MiB (`--mem-limit SIZE`, suffixes `K`, `M`, `G`).
+  exit code 103. No limit in the CLI unless `--max-memory SIZE` (suffixes
+  `K`, `M`, `G`); an embedding `Engine` defaults to 256 MiB.
   Call depth (20 000 frames) and the value stack are limited too:
   `error: stack overflow (call depth limit 20000) at FILE.hrs:LINE:COL`, exit 101.
 - **Wall time** (embedding only, `Engine::timeout` / `Limits::timeout`):
@@ -357,7 +364,7 @@ an uninterrupted run prints, with the same fuel consumption.
   and the heap reachable from them. Shared objects (`Rc`, `&mut` targets,
   cycles) are written once and keep their identity. Permissions, program
   arguments and output already printed are not stored: `resume` takes
-  `--allow-*` flags again and may override `--fuel` / `--mem-limit`.
+  `--allow-*` flags again and may override `--max-steps` / `--max-memory`.
 - **Format.** `HRSNAP\0\0`, format number, bytecode format number, the exact
   hrust version, a hash of the program; then sections `PROG`, `LIMS`, `STAT`
   (`tag[4]`, `len: u64`, payload; unknown sections are skipped); then a
@@ -423,23 +430,27 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   and memory limits (exit 102 / 103 vs. none or the OS killing the process),
   `HashMap` order, the interleaving of threads (OS threads in the binary,
   fibers in `run`), `Debug` of `Instant` / `SystemTime`.
-- Permissions (`--allow-fs[=PATH]`, `--allow-net[=HOST]`, `--allow-run[=PROG]`,
-  `--allow-env`, `--allow-time`, `--allow-threads`) are off by default and the
+- Permissions (`--allow-read[=PATH]`, `--allow-write[=PATH]`,
+  `--allow-net[=HOST]`, `--allow-run[=PROG]`, `--allow-env[=NAME]`,
+  `--allow-time`) are off by default and the
   same for `run` and a cargo build with hrust-std (`HRUST_GRANT`). `check`
   rejects programs that use a capability they were not granted (error H013, by
-  mention: `use std::fs` alone needs `--allow-fs`), before running. Paths and
+  mention: `use std::fs` alone needs `--allow-read` or `--allow-write`),
+  before running. Paths and
   hosts are checked at run time on every call: by the VM in `run`, by the
   hrust-std wrappers in a cargo build. A path outside
   the allowed roots is an ordinary `io::Error` of kind `PermissionDenied`
-  (`hrust: path "x" is outside --allow-fs="y"`), seen by the program like any
+  (`hrust: path "x" is outside --allow-read="y"`), seen by the program like any
   other I/O error. The check follows symlinks: a path is inside a root when
   the file the OS would reach is (symlinks of every existing prefix resolved,
   the root resolved the same way, so `/tmp` and `/private/tmp` on macOS are
   one root); a dangling symlink is denied, since writing through it would
   create its target. The check and the operation are separate system calls:
   another process that swaps a symlink in between is not stopped. Without `--allow-time`, `Instant` and `SystemTime` run on
-  the virtual clock (`SystemTime` starts at `--epoch`, default 0). In v0
-  `--allow-threads` is an error. In a cargo build this guards against
+  the virtual clock (`SystemTime` starts at `--epoch`, default 0).
+  `env::var` of a variable outside `--allow-env=NAME,...` is `NotPresent`, and
+  `env::vars` lists only the granted ones. An empty value (`--allow-read=`)
+  is an error, never "everything". In a cargo build this guards against
   mistakes, not against a malicious author; isolation is what `run` is for.
 
 ### 6.1 Batteries
@@ -465,7 +476,7 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   `pointer`, `take`, `as_*` / `is_*`, `From` conversions, `Display` (compact),
   `Debug` (as serde_json's compact form). Numbers are parsed and printed as
   serde_json does (u64 / i64 / f64; `-0` is `-0.0`; floats in shortest form,
-  `1e+16`). Not in v0: `json!`, derive `Serialize`/`Deserialize`, typed
+  `1e+16`). Not supported: `json!`, derive `Serialize`/`Deserialize`, typed
   `from_str::<T>` other than `Value`, `{:#}` / `{:#?}` pretty forms.
 - `regex`: `Regex::new`, `is_match`, `find`, `find_iter`, `captures`,
   `captures_iter`, `replace` / `replace_all` / `replacen` (a string with `$1`,
@@ -479,28 +490,40 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   and `\d \w \s`, `\d \w \s \D \W \S` (Unicode), `^ $ \A \z \b \B`, groups
   `(..)`, `(?:..)`, `(?P<n>..)`, `(?<n>..)`, flags `i m s` (`(?i)`,
   `(?i:..)`), `|`, `* + ? {n} {n,} {n,m}` and lazy forms, escapes `\n \t \r
-  \x41 \x{..} \u{..}` and escaped punctuation. Not in v0: `\p{..}`, POSIX
+  \x41 \x{..} \u{..}` and escaped punctuation. Not supported: `\p{..}`, POSIX
   and nested classes, `(?x)`, `RegexSet`, `RegexBuilder`, byte regexes;
   `replace*` return `String` where the crate returns `Cow<str>`: code that
   prints the result or calls `.to_string()` on it works in both.
 - `std::process` (a std overlay: `std::process::X` paths, except
-  `process::exit`, are served by the `std_process` battery): `Command` (`new`,
-  `arg`, `args`, `env`, `env_remove`, `env_clear`, `current_dir`, `stdin` /
-  `stdout` / `stderr` with `Stdio::inherit/piped/null`, `output`, `status`),
-  `Output` (`status`, `stdout`, `stderr`), `ExitStatus` (`success`, `code`,
-  `Display`, `Debug`). Naming `std::process` needs `--allow-run` (H013);
-  `--allow-run=PROG,...` limits it to programs whose name or file name is in
-  the list, others get an `io::Error` of kind `PermissionDenied`
-  (`hrust: program "x" is outside --allow-run="y"`). The battery calls one
-  leaf primitive, `hrust_rt::process_run` (VM native in `run`;
-  `batteries/hrust_rt.rs` on std in hrust-std). `status()` passes the
+  `process::exit`, are served by the `std_process` battery), with std's
+  signatures: `Command` (`new`, `arg`, `args`, `env`, `env_remove`,
+  `env_clear`, `current_dir`, `stdin` / `stdout` / `stderr` taking
+  `Stdio::inherit/piped/null` or `Stdio::from(child_stdout)`, `spawn`,
+  `output`, `status`), `Child` (`stdin`, `stdout`, `stderr` fields, `id`,
+  `wait`, `try_wait`, `wait_with_output`, `kill`), `ChildStdin` (`write`,
+  `write_all`, `flush`), `ChildStdout` / `ChildStderr` (`read`,
+  `read_to_end`, `read_to_string`), `Output`, `ExitStatus` (`success`,
+  `code`, `Display`, `Debug`). Naming `std::process` needs `--allow-run`
+  (H013); `--allow-run=PROG,...` limits it to programs whose name or file name
+  is in the list, others get an `io::Error` of kind `PermissionDenied`
+  (`hrust: program "x" is outside --allow-run="y"`). `status()` passes the
   child's output through the program's own stdout/stderr, after the text
-  printed so far (Rust's line-buffered stdout may still hold a partial line).
-  Not in v0: `spawn` / `Child`, writing to a child's stdin.
+  printed so far. Differences: hrust has no `Drop`, so dropping a
+  `ChildStdin` does not close it — `wait` and `wait_with_output` close it, as
+  std does before waiting; children still open when the run ends are killed
+  and reaped.
+- `hrust_os` (not std; an explicit battery, compiled by cargo as the
+  `hrust-os` crate): what scripts need beyond std, as extension traits.
+  `hrust_os::process::CommandExt` (`stderr_to_stdout`, `process_group`,
+  `stdin_file`, `stdout_file`, `stderr_file`), `ChildExt` (`wait_timeout`,
+  `signal`, `signal_group`, `peek_exit`, `close`), `ExitStatusExt::signal`,
+  `Signal`, `pending_signal()` (with `hrust run --handle-signals`);
+  `hrust_os::fs::FileLock` (advisory `flock`) and `write_atomic`. See
+  [process-io.md](process-io.md).
 - `std::net` (std overlay, battery `std_net`): `TcpStream::connect`
   (`"host:port"`, `(host, port)`), `read`, `read_to_end`, `read_to_string`,
   `write`, `write_all`, `flush`, `shutdown(Shutdown::..)`,
-  `set_read_timeout`; client side only (no listeners in v0). Naming
+  `set_read_timeout`; client side only (no listeners). Naming
   `std::net` needs `--allow-net` (H013); `--allow-net=HOST[:PORT],...` limits
   connections, others fail with `io::Error` PermissionDenied (`hrust: host
   "x:80" is outside --allow-net="y"`). Leaf primitives `hrust_rt::tcp_*`
@@ -534,16 +557,18 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
 ## 7. CLI
 
 ```
-hrust run [FLAGS] FILE.hrs [ARGS...]               # check + compile + execute
-hrust check FILE.hrs                          # check only, exit 0/1
+hrust run [FLAGS] FILE.hrs [ARGS...]          # check + compile + execute
+hrust FILE.hrs [ARGS...]                      # the same (also a `#!` line)
+hrust check [FLAGS] FILE.hrs                  # check only, exit 0/1
 hrust resume [FLAGS] SNAPSHOT.hsnap [ARGS...] # continue from a snapshot (§4.1)
 hrust repl                                    # interactive
 ```
 
 Flags go before the file, program arguments after it (`std::env::args`):
-`--fuel N|unlimited`, `--mem-limit SIZE`, `--allow-fs[=PATH,...]`,
-`--allow-net[=HOST,...]`, `--allow-run[=PROG,...]`, `--allow-env`, `--allow-time`, `--allow-threads`,
-`--allow-all`; snapshots: `--snapshot-at N`, `--snapshot-on-signal`,
+`--max-steps N`, `--max-memory SIZE`, `--allow-read[=PATH,...]`,
+`--allow-write[=PATH,...]`, `--allow-net[=HOST,...]`, `--allow-run[=PROG,...]`,
+`--allow-env[=NAME,...]`, `--allow-time`, `--allow-all` (`-A`), `--epoch SECS`,
+`--handle-signals`; snapshots: `--snapshot-at N`, `--snapshot-on-signal`,
 `--snapshot-on-file PATH`, `--snapshot-out FILE` (default: the script or
 snapshot path with `.hsnap`).
 
@@ -591,7 +616,7 @@ errors' number, positions and messages with rustc (`// rustc:` headers).
 | H007 | assignment to immutable variable / mutable borrow of immutable |
 | H008 | invalid `break`/`continue`/`?`/`return` context |
 | H009 | non-exhaustive or invalid pattern |
-| H010 | outside the v0 subset (generics, traits, i128, unsafe, ...); a program nesting deeper than 512 levels |
+| H010 | outside the subset (generics, traits, i128, unsafe, ...); a program nesting deeper than 512 levels |
 | H011 | duplicate definition |
 | H012 | missing `use` for a std item |
 | H013 | capability used without permission (`--allow-*`) |
@@ -604,13 +629,15 @@ errors' number, positions and messages with rustc (`// rustc:` headers).
 | H023 | reference outlives its value: `does not live long enough`, returning a reference to a local, temporary dropped while borrowed, result borrowed from a parameter its lifetime does not cover (E0597, E0515, E0716, E0621) |
 | H025 | missing lifetime specifier in a return type (E0106) |
 | H026 | move out of a reference, `self.field` or an index (E0507) |
+| H030 | compilation took longer than `Engine::compile_timeout` (embedding) |
 | H900 | internal VM error (bug in hrust) |
 
 ## 9. Tests
 
 - `tests/programs/*.hrs` and `tests/programs/<dir>/main.hrs` (multi-file
   programs, copied as `.rs` files with the same layout) — differential: each program is compiled with
-  `rustc --edition 2021 -O` (as `.rs`) and run with `hrust run`; stdout must
+  rustc with debug assertions and overflow checks (as `.rs`) and run with
+  `hrust run`; stdout must
   match byte for byte, the exit code must match, and for panics the location
   and message must match.
 - `examples/*.hrs` — short examples, differential-tested the same way.

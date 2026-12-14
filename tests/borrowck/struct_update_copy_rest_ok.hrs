@@ -1,0 +1,8 @@
+// rustc: ok
+#[derive(Debug)]
+struct S { a: i32, b: i32, name: String }
+fn main() {
+    let base = S { a: 1, b: 2, name: String::from("x") };
+    let s = S { name: String::from("y"), ..base };
+    println!("{:?} {:?}", s, base);
+}

@@ -1,5 +1,10 @@
 // hrust-args: --allow-run=sh,cat,wc,printf --allow-time
-use std::process::{Command, Signal, Stdio};
+// std's process API (pipes, pipelines) and hrust_os's extensions (stderr into
+// stdout, process groups, signals, a wait with a timeout).
+use hrust_os::process::{ChildExt, CommandExt, Signal};
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 fn main() {
     let mut merged = Command::new("sh");
@@ -11,69 +16,56 @@ fn main() {
     assert!(combined.stdout.contains(&69_u8));
     assert!(combined.stderr.is_empty());
 
-    let mut merged_source = Command::new("sh");
-    merged_source.args(["-c", "printf O; printf E >&2"]).stdout(Stdio::piped()).stderr_to_stdout();
-    let mut merged_writer = merged_source.spawn().unwrap();
-    let mut merged_count = Command::new("wc");
-    merged_count.arg("-c").stdout(Stdio::piped());
-    merged_count.stdin_from_stdout(&merged_writer);
-    let merged_result = merged_count.output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&merged_result.stdout).trim(), "2");
-    assert!(merged_writer.wait().unwrap().success());
-    merged_writer.close().unwrap();
-
-    let mut echo = Command::new("cat");
-    echo.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut reader = echo.spawn().unwrap();
-    assert!(reader.try_wait().unwrap().is_none());
-    assert_eq!(reader.write_stdin(vec![65_u8, 66, 67, 68]).unwrap(), 4);
-    reader.close_stdin().unwrap();
-    let first = reader.read_stdout(2).unwrap();
-    let second = reader.read_stdout(2).unwrap();
-    assert_eq!(first, vec![65_u8, 66]);
-    assert_eq!(second, vec![67_u8, 68]);
-    assert!(reader.read_stdout(2).unwrap().is_empty());
-    assert!(reader.wait().unwrap().success());
-    reader.close().unwrap();
-
+    // a pipeline, as in std: the stdout of one child is the stdin of the next
     let mut source = Command::new("sh");
     source.args(["-c", "head -c 262144 /dev/zero"]).stdout(Stdio::piped());
     let mut writer = source.spawn().unwrap();
     let mut count = Command::new("wc");
-    count.arg("-c").stdout(Stdio::piped());
-    count.stdin_from_stdout(&writer);
-    let mut counter = count.spawn().unwrap();
+    count.arg("-c").stdin(Stdio::from(writer.stdout.take().unwrap())).stdout(Stdio::piped());
+    let counter = count.spawn().unwrap();
     let result = counter.wait_with_output().unwrap();
     assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "262144");
     assert!(result.status.success());
     assert!(writer.wait().unwrap().success());
-    writer.close().unwrap();
-    counter.close().unwrap();
+
+    // piped stdin and stdout, as in std
+    let mut echo = Command::new("cat");
+    echo.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut reader = echo.spawn().unwrap();
+    assert!(reader.try_wait().unwrap().is_none());
+    reader.stdin.take().unwrap().write_all(b"ABCD").unwrap();
+    let out = reader.wait_with_output().unwrap();
+    assert_eq!(out.stdout, b"ABCD".to_vec());
 
     let mut shell = Command::new("sh");
     shell.args(["-c", "trap 'exit 43' TERM; sleep 60 & printf R; wait"])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).new_process_group(true);
+        .stdout(Stdio::piped()).stderr(Stdio::null()).process_group();
     let mut group = shell.spawn().unwrap();
-    assert_eq!(group.read_stdout(1).unwrap(), vec![82_u8]);
-    assert!(group.id().unwrap() > 0);
-    assert!(group.wait_timeout(5).unwrap().is_none());
+    let mut first = [0u8; 1];
+    assert_eq!(group.stdout.as_mut().unwrap().read(&mut first).unwrap(), 1);
+    assert_eq!(first[0], 82);
+    assert!(group.id() > 0);
+    assert!(group.wait_timeout(Duration::from_millis(5)).unwrap().is_none());
     group.signal_group(Signal::Terminate).unwrap();
-    assert_eq!(group.wait_timeout(3000).unwrap().unwrap().code(), Some(43));
+    assert_eq!(group.wait_timeout(Duration::from_secs(3)).unwrap().unwrap().code(), Some(43));
     assert!(group.signal_group(Signal::Kill).is_err());
     group.close().unwrap();
 
     let mut supervisor = Command::new("sh");
     supervisor.args(["-c", r#"sh -c 'trap "printf S; exit" TERM; printf R; while :; do sleep 60; done' & exit 17"#])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).new_process_group(true);
+        .stdout(Stdio::piped()).stderr(Stdio::null()).process_group();
     let mut exited = supervisor.spawn().unwrap();
-    assert_eq!(exited.read_stdout(1).unwrap(), vec![82_u8]);
+    let mut byte = [0u8; 1];
+    exited.stdout.as_mut().unwrap().read(&mut byte).unwrap();
+    assert_eq!(byte[0], 82);
     let start = std::time::Instant::now();
     while !exited.peek_exit().unwrap() {
         assert!(start.elapsed().as_secs() < 3);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5));
     }
     exited.signal_group(Signal::Terminate).unwrap();
-    assert_eq!(exited.read_stdout(1).unwrap(), vec![83_u8]);
+    exited.stdout.as_mut().unwrap().read(&mut byte).unwrap();
+    assert_eq!(byte[0], 83);
     assert_eq!(exited.wait().unwrap().code(), Some(17));
     exited.close().unwrap();
 

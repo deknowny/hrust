@@ -9,23 +9,28 @@ fn cli_tasks_can_clean_up_children_after_external_term() {
     std::fs::write(
         &path,
         r#"
-use std::process::{pending_signal, Command, Signal, Stdio};
+use hrust_os::process::{pending_signal, ChildExt, CommandExt, Signal};
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 fn main() -> Result<(), std::io::Error> {
     let mut command = Command::new("sh");
     command.args(["-c", "trap 'exit 47' TERM; printf R; sleep 60 & wait"])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).new_process_group(true);
+        .stdout(Stdio::piped()).stderr(Stdio::null()).process_group();
     let mut child = command.spawn()?;
-    assert_eq!(child.read_stdout(1)?, vec![82_u8]);
+    let mut ready = [0u8; 1];
+    child.stdout.as_mut().unwrap().read(&mut ready)?;
+    assert_eq!(ready[0], 82);
     println!("ready");
     Command::new("sh").args(["-c", ":"]).status()?;
     let start = std::time::Instant::now();
     while pending_signal() == 0 {
         assert!(start.elapsed().as_secs() < 5);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     }
     child.signal_group(Signal::Terminate)?;
-    assert_eq!(child.wait_timeout(1000)?.unwrap().code(), Some(47));
+    assert_eq!(child.wait_timeout(Duration::from_secs(1))?.unwrap().code(), Some(47));
     child.close()?;
     std::process::exit(128 + pending_signal());
 }

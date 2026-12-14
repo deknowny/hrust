@@ -1,82 +1,96 @@
-# Processes and files in hrust
+# Processes and files
 
-Use `--allow-run[=PROGRAM]` to spawn a command. `spawn` returns immediately and
-inherits the host's standard streams by default. Choose `Stdio::piped()` for
-a stream the script will transfer or capture. In an embedding, explicitly pipe
-streams you want to collect in the script. The synchronous `output` and
-`status` APIs retain their existing defaults.
+Scripts run programs with `std::process`, exactly as in Rust, under
+`--allow-run[=PROGRAM,...]`. What std does not offer — process groups,
+signals, a wait with a timeout, files as standard streams, lock files, atomic
+writes — is in the `hrust_os` battery, as extension traits on std's types.
+A program that uses it is still Rust: compiled by cargo, it depends on the
+`hrust-os` crate.
+
+## std: spawn, pipes, pipelines
 
 ```rust
+use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn main() -> Result<(), std::io::Error> {
-    let mut producer = Command::new("printf");
-    producer.arg("hello").stdout(Stdio::piped());
-    let mut source = producer.spawn()?;
+fn main() -> std::io::Result<()> {
+    // printf hello | wc -c
+    let mut producer = Command::new("printf").arg("hello").stdout(Stdio::piped()).spawn()?;
+    let consumer = Command::new("wc")
+        .arg("-c")
+        .stdin(Stdio::from(producer.stdout.take().unwrap()))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let output = consumer.wait_with_output()?;
+    assert!(producer.wait()?.success() && output.status.success());
+    println!("{}", String::from_utf8_lossy(&output.stdout).trim());
 
-    let mut consumer = Command::new("wc");
-    consumer.arg("-c").stdout(Stdio::piped());
-    consumer.stdin_from_stdout(&source);
-    let mut sink = consumer.spawn()?;
-
-    let output = sink.wait_with_output()?;
-    let status = source.wait()?;
-    assert!(status.success() && output.status.success());
-    println!("{}", String::from_utf8_lossy(&output.stdout));
-    sink.close()?;
-    source.close()?;
+    // write to a child's stdin, then collect its output
+    let mut cat = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    cat.stdin.take().unwrap().write_all(b"ABCD")?;
+    let output = cat.wait_with_output()?;
+    assert_eq!(output.stdout, b"ABCD");
     Ok(())
 }
 ```
 
-- A pipeline transfers the upstream stdout pipe to the downstream stdin.
-  Collect and check both exit statuses.
-- `read_stdout` and `read_stderr` read one chunk of at most 1 MiB. For a
-  nonzero request, an empty chunk indicates EOF. `write_stdin` reports the
-  number of bytes accepted. Call `close_stdin` to send EOF.
-- Streaming reads and writes block. Use a direct pipe for substantial
-  transfers between commands. Use `wait_with_output` to drain both output
-  streams concurrently, or explicitly read them before `wait`.
-- `stdin_file`, `stdout_file` and `stderr_file` connect a file descriptor
-  directly. Paths are relative to the script's current directory and require
-  an independent `--allow-fs[=PATH]` grant. stdout and stderr share one file
-  offset when both are redirected to the same path.
-- `try_wait` polls without closing stdin. `wait` and `wait_timeout` close
-  it. The timeout uses real milliseconds and reports `None` if it expires.
-- On Unix, `new_process_group(true)` opens a private group before execution.
-  Send `Signal::Hangup`, `Interrupt`, `Terminate` or `Kill` with `signal` or
-  `signal_group`. On Linux and macOS, `peek_exit` checks whether the group
-  leader exited while reserving its PID. Signal descendants before reaping
-  the leader with `wait` or `try_wait`. `ExitStatus::signal` reports the
-  terminating Unix signal when there is no exit code.
-- Close child handles after use. Closing an unreaped child kills and reaps it
-  and, if it owns a private group, first kills the group. The VM also disposes
-  of outstanding children when a run ends. Snapshots wait until open child
-  and lock handles have been released.
+- `spawn` returns at once; the child inherits the script's streams unless
+  they are set. `output` and `status` wait.
+- `read` returns one chunk (up to the buffer's length); `0` is end of stream.
+  `read_to_end` / `read_to_string` read to the end.
+- hrust has no `Drop`: dropping a `ChildStdin` does not close it. `wait` and
+  `wait_with_output` close it before waiting, as std does, so writing then
+  `wait_with_output` works; reading a child's stdout to the end *before*
+  waiting, while its stdin is still open, blocks (in Rust the dropped
+  `ChildStdin` would have closed it). Children still open when the run ends
+  are killed and reaped.
 
-The standalone CLI and compiled std facade enable Unix process support.
-Embedders can enable the core crate's `unix-process` feature when they need
-private groups and Unix signals.
+## hrust_os: groups, signals, timeouts, files
 
-For standalone tasks that need to clean up on shutdown, run the CLI with
-`--handle-signals` and poll `std::process::pending_signal()` at intervals
-while supervising children. On a nonzero result, stop and wait for managed
-groups, release other resources, and return the desired exit code. This is
-cooperative. The flag does not interrupt a blocking read or wait. Embedders
-can supply an analogous signal flag on the engine.
+```rust
+use hrust_os::process::{ChildExt, CommandExt, Signal};
+use std::process::Command;
+use std::time::Duration;
 
-## File locks and publication
+fn main() -> std::io::Result<()> {
+    let mut server = Command::new("./server").process_group().stderr_to_stdout().spawn()?;
+    if server.wait_timeout(Duration::from_secs(30))?.is_none() {
+        server.signal_group(Signal::Terminate)?;
+        server.wait()?;
+    }
+    server.close()
+}
+```
 
-Open `std::fs::FileLock` with `--allow-fs[=PATH]` and use `try_lock` or
-`try_lock_shared`. A conflicting lock returns `false`. Release the lock
-with `unlock` or `close`. Keep the lock file at the same path so processes
-continue to contend on the same inode. Linux and macOS use advisory flock
-semantics.
+- `CommandExt::process_group` starts the child in a group of its own (Unix);
+  `ChildExt::signal_group` signals the whole group. Signal descendants before
+  reaping the leader; `peek_exit` (Linux, macOS) tells whether the leader
+  exited without reaping it.
+- `wait_timeout` closes stdin and waits up to the duration (real time).
+- `stdin_file`, `stdout_file`, `stderr_file` connect a file directly
+  (`--allow-read` for stdin, `--allow-write` for the others). stdout and
+  stderr share one offset when both go to the same path.
+- `close` releases the child's pipes; a running child is killed and reaped,
+  with its group if it has one.
+- `ExitStatusExt::signal` is the signal that ended the child.
 
-`std::fs::write_atomic(path, bytes)` stages content in the destination
-directory, syncs it, replaces the name and syncs the directory on Unix. A
-failed pre-publication operation cleans up the staging file and preserves the
-previous destination. A directory-sync error can occur after publication.
-On Unix, new files start with mode 0600 subject to umask; replacing a regular
-file preserves its permission bits. A final symlink is replaced as a directory
-entry, subject to the filesystem grant.
+### Shutting down on a signal
+
+Run the script with `hrust run --handle-signals` and poll
+`hrust_os::process::pending_signal()` while supervising children: on a
+nonzero result, stop the children, release resources and exit. This is
+cooperative: a blocking read or wait is not interrupted. Embedders supply the
+same flag with `Engine::signal_flag`.
+
+### Lock files and atomic writes
+
+`hrust_os::fs::FileLock::open(path)` (needs `--allow-write`) with
+`try_lock` / `try_lock_shared` (`false` when someone else holds it),
+`unlock`, `close`. Everyone who competes must use the same path; Linux and
+macOS use advisory `flock`.
+
+`hrust_os::fs::write_atomic(path, bytes)` writes a staging file in the same
+directory, syncs it, renames it over `path` and syncs the directory: readers
+see the old or the new contents, never a part. On a failure before the
+rename the old file stays. New files start with mode 0600 (subject to the
+umask); replacing a file keeps its permission bits.

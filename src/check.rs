@@ -2357,6 +2357,9 @@ impl Checker {
 
     /// Returns true if the statement diverges.
     fn check_stmt(&mut self, s: &Stmt) -> CResult<bool> {
+        if crate::budget::exceeded() {
+            return Err(crate::budget::error(Pos::default()));
+        }
         match s {
             Stmt::Empty => Ok(false),
             Stmt::Expr(e, semi) => {
@@ -3104,6 +3107,10 @@ impl Checker {
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
             ExprKind::MethodCall { recv, name, name_pos, generics, args } => {
+                // the hooks between batteries (`__hrust_*`) are not part of std
+                if name.starts_with("__hrust_") && !self.battery_files.contains(&name_pos.file) {
+                    return Err(Diag::new("H002", format!("no method named `{}` found", name), *name_pos));
+                }
                 self.check_method_call(e, recv, name, *name_pos, generics, args, expected)
             }
             ExprKind::Field(x, name) => {
@@ -3804,8 +3811,40 @@ impl Checker {
                 if !ok {
                     return Err(Diag::new("H006", format!("cannot apply binary operator to type `{}`", self.show(&lt)), e.pos));
                 }
+                // std implements arithmetic for `T`, `&T` on either side, not `&&T` (E0369)
+                if self.ref_depth(&lt) > 1 || self.ref_depth(&rt) > 1 {
+                    let verb = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "subtract",
+                        BinOp::Mul => "multiply",
+                        BinOp::Div => "divide",
+                        BinOp::Rem => "calculate the remainder of",
+                        _ => "apply a binary operator to",
+                    };
+                    return Err(Diag::new(
+                        "H006",
+                        format!("cannot {} `{}` to `{}`", verb, self.show_keep_ref(&rt), self.show_keep_ref(&lt)),
+                        e.pos,
+                    ));
+                }
                 Ok(strip_top(&lt))
             }
+        }
+    }
+
+    /// How many `&` a type has on top (`&&i32`: 2).
+    fn ref_depth(&self, t: &Ty) -> usize {
+        match self.resolve_keep_ref(t) {
+            Ty::Ref(_, inner) => 1 + self.ref_depth(&inner),
+            _ => 0,
+        }
+    }
+
+    /// A type with its references, as rustc shows an operand.
+    fn show_keep_ref(&self, t: &Ty) -> String {
+        match self.resolve_keep_ref(t) {
+            Ty::Ref(m, inner) => format!("&{}{}", if m { "mut " } else { "" }, self.show_keep_ref(&inner)),
+            _ => self.show(t),
         }
     }
 
