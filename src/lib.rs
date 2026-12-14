@@ -6,12 +6,14 @@
 //! tools such as formatters). Items hidden from the documentation are the
 //! implementation used by the `hrust` CLI and the tests; they are not covered
 //! by semantic versioning and change in any release.
-#![forbid(unsafe_code)]
+// The private POSIX process bindings are the only exception.
+#![deny(unsafe_code)]
 // `Diag` carries the source line; boxing it everywhere buys nothing measurable
 #![allow(clippy::result_large_err)]
 
 #[doc(hidden)]
 pub mod ast;
+mod async_host;
 #[doc(hidden)]
 pub mod batteries;
 #[doc(hidden)]
@@ -316,6 +318,8 @@ pub enum Exit {
     Snapshot,
     /// the wall-time limit was exceeded (105)
     Timeout,
+    /// the host interrupt hook stopped the run (106)
+    Interrupted,
 }
 
 impl Exit {
@@ -328,6 +332,7 @@ impl Exit {
             Exit::OutOfMemory => EXIT_MEMORY,
             Exit::Snapshot => EXIT_SNAPSHOT,
             Exit::Timeout => EXIT_TIMEOUT,
+            Exit::Interrupted => EXIT_INTERRUPTED,
         }
     }
 }
@@ -339,6 +344,8 @@ pub const EXIT_MEMORY: i32 = 103;
 pub const EXIT_SNAPSHOT: i32 = 104;
 /// the wall-time limit was exceeded ([`vm::Limits::timeout`])
 pub const EXIT_TIMEOUT: i32 = 105;
+/// the host interrupt hook stopped the script
+pub const EXIT_INTERRUPTED: i32 = 106;
 
 fn sink(capture: bool) -> Sink {
     if capture {
@@ -434,6 +441,10 @@ fn finish(mut vm: Vm, r: vm::VResult<Value>, limits: &Limits) -> Outcome {
                     let ms = limits.timeout.map(|d| d.as_millis()).unwrap_or(0);
                     tail = format!("error: time limit exceeded ({} ms) at {}\n", ms, at);
                     exit = Exit::Timeout;
+                }
+                TrapKind::Interrupted => {
+                    tail = format!("error: interrupted by host at {}\n", at);
+                    exit = Exit::Interrupted;
                 }
                 TrapKind::StackOverflow => {
                     tail = format!("error: stack overflow (call depth limit {}) at {}\n", vm::MAX_FRAMES, at);

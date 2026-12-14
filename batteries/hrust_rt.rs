@@ -335,7 +335,7 @@ pub fn tls_connect(host: String, port: u16, ms: u64) -> std::io::Result<u64> {
     #[cfg(not(feature = "tls"))]
     {
         let _ = ms;
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "hrust: no TLS in this build (hrust-cli without the `tls` feature)"))
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "hrust: no TLS in this build (enable the `tls` feature)"))
     }
 }
 

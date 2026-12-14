@@ -14,10 +14,14 @@ exclude = ["benches/", "tests/", ".github/"]
 publish = false
 
 [features]
-unix-process = ["dep:rustix"]
+tokio-timer = ["dep:tokio"]
+unix-process = []
 
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", optional = true, features = ["process"] }
+[dependencies]
+tokio = { version = "1", optional = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [workspace]
 # hrust-std/*: the std and batteries of a `.hrs` program compiled by rustc

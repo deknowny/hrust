@@ -1244,7 +1244,13 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             Ok(io_res(vm.processes.spawn(launch).map(|id| Value::Int(id as i64))))
         }),
         "rt.process_pending_signal" => n(|vm, _, _| {
-            let signal = vm.host.signal_flag.as_ref().map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(0);
+            let signal = vm
+                .host
+                .signal_flag
+                .as_deref()
+                .or(vm.host.signal_atomic)
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(0);
             Ok(Value::Int(signal as i64))
         }),
         "rt.process_id" => n(|vm, a, _| child_op(vm, a, |child| child.id().map(|id| Value::Int(id as i64)))),
@@ -1343,10 +1349,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let tls = match vm.host.tls.clone() {
                 Some(t) => t,
                 None => {
-                    let e = std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "hrust: no TLS in this build (hrust-cli without the `tls` feature)",
-                    );
+                    let e = std::io::Error::new(std::io::ErrorKind::Unsupported, "hrust: no TLS in this build (enable the `tls` feature)");
                     return Ok(Value::err(io_err(&e)));
                 }
             };
@@ -1567,6 +1570,9 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         }),
         "thread::sleep" => n(|vm, a, _| {
             let d = int(&vm.arg(a, 0)?)? as u64;
+            if vm.async_calls.as_ref().is_some_and(|calls| calls.uses_timer()) {
+                return crate::async_host::sleep(vm, std::time::Duration::from_nanos(d)).map(|()| Value::Unit);
+            }
             let cur = vm.current as usize;
             if !vm.fibers[cur].sleeping {
                 vm.fibers[cur].sleeping = true;

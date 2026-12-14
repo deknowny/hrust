@@ -1,40 +1,69 @@
-//! Ctrl-C / SIGTERM → snapshot request (feature `signals`). The first signal
-//! sets the flag the VM polls; a second one terminates the process.
+//! Signal handlers used by the Unix CLI's two opt-in signal modes.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 #[cfg(all(feature = "signals", unix))]
-pub fn install() -> Result<Arc<AtomicBool>, String> {
-    use signal_hook::consts::{SIGINT, SIGTERM};
-    use signal_hook::flag;
-    let f = Arc::new(AtomicBool::new(false));
-    for sig in [SIGINT, SIGTERM] {
-        // order matters: the conditional shutdown sees the flag set by an earlier signal
-        flag::register_conditional_shutdown(sig, 130, f.clone()).map_err(|e| e.to_string())?;
-        flag::register(sig, f.clone()).map_err(|e| e.to_string())?;
+#[allow(unsafe_code)]
+mod unix {
+    use std::ffi::{c_int, c_void};
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SIGHUP: c_int = 1;
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    static PENDING: AtomicUsize = AtomicUsize::new(0);
+    type Handler = extern "C" fn(c_int);
+
+    unsafe extern "C" {
+        fn signal(number: c_int, handler: Handler) -> *mut c_void;
+        fn _exit(status: c_int) -> !;
     }
-    Ok(f)
+
+    extern "C" fn snapshot(number: c_int) {
+        if PENDING.swap(number as usize, Ordering::SeqCst) != 0 {
+            // SAFETY: _exit is async-signal-safe and has no Rust cleanup.
+            unsafe { _exit(130) }
+        }
+    }
+
+    extern "C" fn cooperative(number: c_int) {
+        PENDING.store(number as usize, Ordering::SeqCst);
+    }
+
+    fn register(numbers: &[c_int], handler: Handler) -> Result<&'static AtomicUsize, String> {
+        for &number in numbers {
+            // SAFETY: These are catchable signals. The handler is a static C
+            // function and uses only lock-free atomics and, at most, _exit.
+            // The previous handler is opaque, including SIG_DFL and SIG_ERR.
+            let previous = unsafe { signal(number, handler) };
+            if previous.addr() == usize::MAX {
+                return Err(io::Error::last_os_error().to_string());
+            }
+        }
+        Ok(&PENDING)
+    }
+
+    pub(super) fn install() -> Result<&'static AtomicUsize, String> {
+        register(&[SIGINT, SIGTERM], snapshot)
+    }
+
+    pub(super) fn install_cooperative() -> Result<&'static AtomicUsize, String> {
+        register(&[SIGHUP, SIGINT, SIGTERM], cooperative)
+    }
 }
 
-#[cfg(not(all(feature = "signals", unix)))]
-pub fn install() -> Result<Arc<AtomicBool>, String> {
+pub fn install() -> Result<&'static AtomicUsize, String> {
+    #[cfg(all(feature = "signals", unix))]
+    return unix::install();
+    #[cfg(not(all(feature = "signals", unix)))]
     Err("--snapshot-on-signal is not available in this build (use --snapshot-on-file)".into())
 }
 
-#[cfg(all(feature = "signals", unix))]
-pub fn install_cooperative() -> Result<Arc<AtomicUsize>, String> {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    use signal_hook::flag;
-
-    let pending = Arc::new(AtomicUsize::new(0));
-    for signal in [SIGHUP, SIGINT, SIGTERM] {
-        flag::register_usize(signal, pending.clone(), signal as usize).map_err(|error| error.to_string())?;
-    }
-    Ok(pending)
-}
-
-#[cfg(not(all(feature = "signals", unix)))]
-pub fn install_cooperative() -> Result<Arc<AtomicUsize>, String> {
+pub fn install_cooperative() -> Result<&'static AtomicUsize, String> {
+    #[cfg(all(feature = "signals", unix))]
+    return unix::install_cooperative();
+    #[cfg(not(all(feature = "signals", unix)))]
     Err("--handle-signals is not available in this build".into())
 }

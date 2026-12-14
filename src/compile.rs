@@ -8,7 +8,6 @@ use crate::check::*;
 use crate::diag::{Diag, Pos};
 use crate::natives;
 use crate::types::{Con, FloatTy, IntTy, Ty};
-use crate::value::Value;
 use crate::vm::NativeFn;
 
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +59,7 @@ struct FnState {
 pub struct Compiler<'a> {
     ck: &'a Checked,
     funcs: Vec<Function>,
-    consts: Vec<Value>,
+    consts: Vec<Constant>,
     fmts: Vec<FmtDesc>,
     types: Vec<Ty>,
     type_ids: HashMap<Ty, u32>,
@@ -772,7 +771,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    fn konst(&mut self, v: Value) -> u32 {
+    fn konst(&mut self, v: Constant) -> u32 {
         self.consts.push(v);
         self.consts.len() as u32 - 1
     }
@@ -1698,13 +1697,13 @@ impl<'a> Compiler<'a> {
                 let mut fail = vec![];
                 self.cond(e, &mut fail)?;
                 self.emit(Op::Const(dst, 0));
-                let k = self.konst(Value::Bool(true));
+                let k = self.konst(Constant::Bool(true));
                 let last = self.st.code.len() - 1;
                 self.st.code[last] = Op::Const(dst, k);
                 let j = self.emit(Op::Jmp(0));
                 let l = self.label();
                 self.patch_all(&fail, l);
-                let kf = self.konst(Value::Bool(false));
+                let kf = self.konst(Constant::Bool(false));
                 self.emit(Op::Const(dst, kf));
                 let end = self.label();
                 self.patch(j, end);
@@ -1873,7 +1872,7 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::Unit(b + 1));
                     }
                 }
-                let k = self.konst(Value::Bool(*incl));
+                let k = self.konst(Constant::Bool(*incl));
                 self.emit(Op::Const(b + 2, k));
                 self.emit(Op::MakeEnum(dst, crate::value::RANGE_TAG, b, 3));
             }
@@ -1905,7 +1904,7 @@ impl<'a> Compiler<'a> {
             Lit::Int(v, _) => match t {
                 Ty::Float(_) => {
                     let f = if neg { -(*v as f64) } else { *v as f64 };
-                    let k = self.konst(Value::Float(f));
+                    let k = self.konst(Constant::Float(f));
                     self.emit(Op::Const(dst, k));
                 }
                 _ => {
@@ -1918,22 +1917,22 @@ impl<'a> Compiler<'a> {
                 if let Ty::Float(FloatTy::F32) = t {
                     f = f as f32 as f64;
                 }
-                let k = self.konst(Value::Float(f));
+                let k = self.konst(Constant::Float(f));
                 self.emit(Op::Const(dst, k));
             }
             Lit::Str(s) => {
-                let k = self.konst(Value::str(s.clone()));
+                let k = self.konst(Constant::Str(s.clone()));
                 self.emit(Op::Const(dst, k));
             }
             Lit::Char(c) => {
-                let k = self.konst(Value::Char(*c));
+                let k = self.konst(Constant::Char(*c));
                 self.emit(Op::Const(dst, k));
             }
             Lit::Byte(b) => {
                 self.emit(Op::Int(dst, *b as i64));
             }
             Lit::Bool(b) => {
-                let k = self.konst(Value::Bool(*b));
+                let k = self.konst(Constant::Bool(*b));
                 self.emit(Op::Const(dst, k));
             }
         }
@@ -2028,11 +2027,11 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Int(dst, *v as i64));
             }
             ConstVal::Float(f, _) => {
-                let k = self.konst(Value::Float(*f));
+                let k = self.konst(Constant::Float(*f));
                 self.emit(Op::Const(dst, k));
             }
             ConstVal::Char(ch) => {
-                let k = self.konst(Value::Char(*ch));
+                let k = self.konst(Constant::Char(*ch));
                 self.emit(Op::Const(dst, k));
             }
         }
@@ -2840,7 +2839,7 @@ impl<'a> Compiler<'a> {
         match name {
             "sum" | "count" => match res_ty {
                 Ty::Float(_) => {
-                    let k = self.konst(Value::Float(-0.0));
+                    let k = self.konst(Constant::Float(-0.0));
                     self.emit(Op::Const(acc, k));
                 }
                 _ => {
@@ -3907,7 +3906,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             None => {
-                let k = self.konst(Value::str(default));
+                let k = self.konst(Constant::Str(default.to_owned()));
                 self.emit(Op::Const(dst, k));
             }
         }
@@ -3934,7 +3933,7 @@ impl<'a> Compiler<'a> {
                             self.flush_temp_drops();
                         }
                         None => {
-                            let k = self.konst(Value::str("\n"));
+                            let k = self.konst(Constant::Str("\n".into()));
                             self.emit(Op::Const(t, k));
                         }
                     }
@@ -3966,7 +3965,7 @@ impl<'a> Compiler<'a> {
                         self.flush_temp_drops();
                     }
                     None => {
-                        let k = self.konst(Value::str("\n"));
+                        let k = self.konst(Constant::Str("\n".into()));
                         self.emit(Op::Const(t, k));
                     }
                 }
@@ -3999,7 +3998,7 @@ impl<'a> Compiler<'a> {
                 match fmt {
                     Some(f) => self.fmt_string(Some(f), "", "", t)?,
                     None => {
-                        let k = self.konst(Value::str(format!("assertion failed: {}", text)));
+                        let k = self.konst(Constant::Str(format!("assertion failed: {}", text)));
                         self.emit(Op::Const(t, k));
                     }
                 }
@@ -4043,12 +4042,12 @@ impl<'a> Compiler<'a> {
                     let j = self.emit(Op::JmpIfNot(gr, 0));
                     fail.push(j);
                 }
-                let kt = self.konst(Value::Bool(true));
+                let kt = self.konst(Constant::Bool(true));
                 self.emit(Op::Const(dst, kt));
                 let j = self.emit(Op::Jmp(0));
                 let l = self.label();
                 self.patch_all(&fail, l);
-                let kf = self.konst(Value::Bool(false));
+                let kf = self.konst(Constant::Bool(false));
                 self.emit(Op::Const(dst, kf));
                 let end = self.label();
                 self.patch(j, end);

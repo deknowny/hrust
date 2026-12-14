@@ -4,7 +4,6 @@ use crate::ast::{Count, FmtSpec};
 use crate::check::AdtDef;
 use crate::diag::Pos;
 use crate::types::{FloatTy, IntTy, Ty};
-use crate::value::Value;
 use crate::vm::NativeFn;
 
 pub type Reg = u32;
@@ -216,9 +215,16 @@ pub struct Function {
     pub scalar_ret: bool,
 }
 
+pub enum Constant {
+    Bool(bool),
+    Float(f64),
+    Char(char),
+    Str(String),
+}
+
 pub struct Program {
     pub funcs: Vec<Function>,
-    pub consts: Vec<Value>,
+    pub consts: Vec<Constant>,
     pub fmts: Vec<FmtDesc>,
     pub types: Vec<Ty>,
     pub natives: Vec<(String, NativeFn)>,

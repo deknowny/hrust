@@ -34,6 +34,7 @@ pub enum TrapKind {
     Snapshot,
     /// the wall-time limit ([`Limits::timeout`]) was exceeded
     Timeout,
+    Interrupted,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +93,8 @@ pub(crate) const NATIVE_RET: u32 = u32::MAX;
 
 pub struct Vm<'p> {
     pub prog: &'p Program,
+    consts: Vec<Value>,
+    pub(crate) async_calls: Option<std::sync::Arc<crate::async_host::Bridge>>,
     pub stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
     pub fuel: u64,
@@ -145,13 +148,19 @@ pub struct SnapshotTrigger {
     pub at: Option<u64>,
     /// when this flag becomes true (Ctrl-C handler, embedding host)
     pub flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// when a process-wide signal handler reports a nonzero signal number
+    pub signal_atomic: Option<&'static std::sync::atomic::AtomicUsize>,
     /// when this file appears
     pub file: Option<std::path::PathBuf>,
 }
 
 impl SnapshotTrigger {
     pub fn is_set(&self) -> bool {
-        self.at.is_some() || self.flag.is_some() || self.file.is_some()
+        self.at.is_some() || self.has_external_trigger()
+    }
+
+    fn has_external_trigger(&self) -> bool {
+        self.flag.is_some() || self.signal_atomic.is_some() || self.file.is_some()
     }
 }
 
@@ -221,6 +230,8 @@ pub struct Host {
     pub fns: Vec<crate::engine::HostFn>,
     pub process_context: Option<ProcessContext>,
     pub signal_flag: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    pub signal_atomic: Option<&'static std::sync::atomic::AtomicUsize>,
+    pub interrupt: Option<std::sync::Arc<dyn Fn() -> crate::engine::Interrupt + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -488,9 +499,22 @@ pub fn type_err(what: &str, v: &Value) -> Trap {
 
 impl<'p> Vm<'p> {
     pub fn new(prog: &'p Program, limits: &Limits, out: Sink) -> Vm<'p> {
+        use crate::bytecode::Constant;
+        let consts = prog
+            .consts
+            .iter()
+            .map(|constant| match constant {
+                Constant::Bool(value) => Value::Bool(*value),
+                Constant::Float(value) => Value::Float(*value),
+                Constant::Char(value) => Value::Char(*value),
+                Constant::Str(value) => Value::str(value.clone()),
+            })
+            .collect();
         mem_reset(limits.mem);
         let mut vm = Vm {
             prog,
+            consts,
+            async_calls: None,
             stack: Vec::new(),
             frames: Vec::new(),
             fuel: limits.fuel,
@@ -1047,7 +1071,7 @@ impl<'p> Vm<'p> {
 
     pub fn run_main(&mut self) -> VResult<Value> {
         let main = self.prog.main;
-        let r = self.push_frame(main, 0, NATIVE_RET, None).and_then(|_| self.schedule_main());
+        let r = self.check_interrupt().and_then(|_| self.push_frame(main, 0, NATIVE_RET, None)).and_then(|_| self.schedule_main());
         self.flush();
         r
     }
@@ -1061,7 +1085,7 @@ impl<'p> Vm<'p> {
             match self.run(0) {
                 Ok(()) => return Ok(std::mem::take(&mut self.native_ret)),
                 Err(t) if t.kind == TrapKind::Block => {
-                    if !self.run_others()? {
+                    if !self.progress()? {
                         return Err(Trap { kind: TrapKind::Deadlock, pos: self.blocked_pos() });
                     }
                 }
@@ -1075,7 +1099,8 @@ impl<'p> Vm<'p> {
     fn poll_snapshot(&mut self) {
         use std::sync::atomic::Ordering;
         self.snap_polls = self.snap_polls.wrapping_add(1);
-        let flag = self.snap_trigger.flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+        let flag = self.snap_trigger.flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+            || self.snap_trigger.signal_atomic.is_some_and(|f| f.load(Ordering::SeqCst) != 0);
         let file = self.snap_polls & 1023 == 1 && self.snap_trigger.file.as_ref().is_some_and(|p| p.exists());
         if flag || file {
             self.snap_fuel = u64::MAX;
@@ -1132,11 +1157,18 @@ impl<'p> Vm<'p> {
     /// Give every other runnable fiber one turn. Returns whether anything
     /// progressed (or the virtual clock could be advanced to a sleeper).
     pub fn run_others(&mut self) -> VResult<bool> {
+        if let Some(calls) = &self.async_calls {
+            calls.poll_timers();
+        }
         let before = (self.events, self.fuel);
         let n = self.fibers.len();
         for id in 0..n as u32 {
             let f = &self.fibers[id as usize];
-            if id == self.current || f.active || f.state != FiberState::Ready {
+            if id == self.current
+                || f.active
+                || f.state != FiberState::Ready
+                || self.async_calls.as_ref().is_some_and(|calls| calls.waiting(id))
+            {
                 continue;
             }
             if f.sleeping && f.wake_at > self.clock {
@@ -1233,10 +1265,35 @@ impl<'p> Vm<'p> {
             if may_suspend && self.native_depth == 0 {
                 return Err(Trap { kind: TrapKind::Block, pos: None });
             }
-            if !self.run_others()? {
+            if !self.progress()? {
                 return Err(Trap { kind: TrapKind::Deadlock, pos: None });
             }
         }
+    }
+
+    fn progress(&mut self) -> VResult<bool> {
+        let revision = self.async_calls.as_ref().map(|calls| calls.revision());
+        if self.run_others()? {
+            return Ok(true);
+        }
+        if let (Some(calls), Some(revision)) = (&self.async_calls, revision) {
+            let changed = calls.wait_for_change(revision, self.current, self.deadline);
+            self.check_interrupt()?;
+            return Ok(changed);
+        }
+        Ok(false)
+    }
+
+    fn check_interrupt(&self) -> VResult<()> {
+        if self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            return Err(Trap { kind: TrapKind::Timeout, pos: None });
+        }
+        if self.async_calls.as_ref().is_some_and(|calls| calls.cancelled())
+            || self.host.interrupt.as_ref().is_some_and(|hook| hook() == crate::engine::Interrupt::Stop)
+        {
+            return Err(Trap { kind: TrapKind::Interrupted, pos: None });
+        }
+        Ok(())
     }
 
     /// Start a fiber running closure `f`; returns its id.
@@ -1414,10 +1471,8 @@ impl<'p> Vm<'p> {
                             if mem_exceeded() {
                                 tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                             }
-                            if self.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                                tr!(Err(Trap { kind: TrapKind::Timeout, pos: None }));
-                            }
-                            if self.snap_trigger.flag.is_some() || self.snap_trigger.file.is_some() {
+                            tr!(self.check_interrupt());
+                            if self.snap_trigger.has_external_trigger() {
                                 self.poll_snapshot();
                             }
                         }
@@ -1429,7 +1484,7 @@ impl<'p> Vm<'p> {
                         }
                         self.set_fuel_slow();
                     }
-                    Op::Const(d, k) => set!(r!(d), prog.consts[k as usize].clone()),
+                    Op::Const(d, k) => set!(r!(d), self.consts[k as usize].clone()),
                     Op::Int(d, v) => put!(r!(d), Int, v),
                     Op::Unit(d) => set!(r!(d), Value::Unit),
                     Op::Move(d, s) => match st[r!(s)] {
@@ -1732,7 +1787,7 @@ impl<'p> Vm<'p> {
                     Op::JmpFCmpK(o, when, a, k, t) => {
                         let x = float!(r!(a));
                         let y = match prog.consts[k as usize] {
-                            Value::Float(y) => y,
+                            crate::bytecode::Constant::Float(y) => y,
                             _ => tr!(Err(Trap::internal("bad float constant"))),
                         };
                         let res = match x.partial_cmp(&y) {

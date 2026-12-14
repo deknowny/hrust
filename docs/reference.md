@@ -18,15 +18,11 @@ register-bytecode VM. One binary, `hrust`, with the commands `run`, `check`,
 
 ## 1. The contract
 
-**Every program accepted by `hrust check` is accepted by `rustc` (edition
-2021) and prints the same stdout and stderr and exits with the same status
-under `hrust run` as its debug build (`cargo run`: debug assertions and
-overflow checks on)** (panics: same message and `line:col`, exit code 101).
-Outside the contract, by design: `HashMap` / `HashSet` iteration order
-(insertion order in hrust, random in Rust), the interleaving of threads
-(deterministic fibers in hrust), `Debug` of `Instant` / `SystemTime`, and the
-limits (`--max-steps`, `--max-memory`) a program is run with. Programs that
-use the `hrust_os` battery compile with rustc against the `hrust-os` crate.
+hrust aims to match the output and exit status of Rust 2021 debug builds for
+its supported subset. The differential corpus compares `hrust run` with
+rustc, including panic messages and source locations. Deliberate differences
+include insertion order for `HashMap` and `HashSet`, deterministic thread
+scheduling, virtual clock formatting and execution limits. [Known differences](borrowck-gaps.md)
 
 - hrust is a *subset*: programs outside the subset are rejected by `check`
   with an error pointing at the construct (`H0xx`, see §7).
@@ -330,17 +326,16 @@ E0597/E0716 and the returned expression for E0515.
   Call depth (20 000 frames) and the value stack are limited too:
   `error: stack overflow (call depth limit 20000) at FILE.hrs:LINE:COL`, exit 101.
 - **Wall time** (embedding only, `Engine::timeout` / `Limits::timeout`):
-  checked at the same checkpoints as fuel, every 64th; exceeding it stops the
-  program: `error: time limit exceeded (N ms) at FILE.hrs:LINE:COL`, exit
-  code 105. A call that blocks (a host function, a process, a socket read) is
-  not interrupted.
+  checked at fuel checkpoints and while the async runner waits for a host
+  call or timer. The exit code is 105. Synchronous blocking calls must return
+  before a run can stop.
 - **Host functions** (embedding, `docs/embedding.md`): `module::name(..)` is
   a call of a function the host registered, checked against its declared
   signature; the result is `Result<T, String>`.
 - **Determinism.** No clocks, randomness, environment, files or network. Same
   program + same limits ⇒ same output, same fuel consumption.
-- **No unsafe.** The implementation is `#![forbid(unsafe_code)]`; all VM errors
-  are Rust `Result`s.
+- **Safe interpreter.** VM errors are Rust `Result`s. The only `unsafe` in
+  the core is in the Unix process bindings.
 
 ### 4.1 Snapshots
 
@@ -406,9 +401,9 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   (`src/main.rs`, modules beside it as `.rs` files), its dependency named `std`
   the package `hrust-std` (`std = { package = "hrust-std", ... }`), and each
   battery it uses the package `hrust-std-NAME` under the battery's name
-  (`serde_json = { package = "hrust-std-serde-json", ... }`); see the README
-  for the exact lines. The packages live in `hrust-std/` and are built from
-  the sources the VM runs: `hrust-std` is `batteries/hrust_std.rs`, std
+  (`serde_json = { package = "hrust-std-serde-json", ... }`). Use path
+  dependencies into a checkout of `hrust-std/`. The package sources are
+  synchronized from `batteries/`: `hrust-std` uses `batteries/hrust_std.rs`, std
   re-exported, with `fs` (paths checked), `env::args` (the script path first)
   and `env::vars` (sorted), `time::{Instant, SystemTime}` and `thread::sleep`
   (the virtual clock without `--allow-time`), `process` and `net` (the
@@ -482,6 +477,20 @@ Messages follow std: `called \`Option::unwrap()\` on a \`None\` value`,
   `OpenOptions`, `BufWriter`, `Path::components` / `iter`, `canonicalize`,
   `{:?}` of `File` / `Metadata` / `FileType` (platform-specific). Differences:
   [borrowck-gaps.md](borrowck-gaps.md#outside-the-borrow-checker-known-differences).
+
+### Async embedding
+
+The host registers async functions with `Engine::async_fn` and awaits
+`Engine::run_async`. The VM parks the calling fiber until that function's
+future resolves. Scripts use ordinary calls and receive `Result<T, String>`.
+The script language does not yet include `async` or `.await`.
+
+In this mode `std::thread::sleep` parks its fiber and uses a real timer. The
+worker supplies the default timer. Enable `tokio-timer` to use Tokio's timer
+inside a Tokio runtime. The host can replace the timer with `Engine::async_sleep`
+or select virtual sleep with `Engine::virtual_async_sleep(true)`. Timeouts count
+real time spent waiting. `Engine::set_interrupt` can stop either run mode at
+VM checkpoints. [Tokio example](../README.md#embedding-with-an-async-host) · [Embedding API](embedding.md#async-host-functions)
 
 ### 6.1 Batteries
 
@@ -568,10 +577,10 @@ and panics inside a battery name the file `<batteries>/NAME.hrs`.
   `Content-Length`, chunked or until close. `https://` goes through the leaf
   primitive `hrust_rt::tls_connect` (same `--allow-net` check): hrust has no
   TLS of its own, the host supplies it — the core's `vm::Host::tls`
-  (`TlsConnector`), which hrust-cli fills with rustls (ring, Mozilla's roots
-  from webpki-roots; feature `tls`, on by default), and `hrust-std-rt`
-  compiles the same client (`batteries/hrust_tls.rs`) under its feature `tls`,
-  which `hrust-std-ureq` enables. Without a connector `https://` fails
+  (`TlsConnector`), which `hrust-cli` fills with rustls under its opt-in `tls`
+  feature. For native builds, the opt-in `hrust-std-ureq/tls` feature forwards
+  to `hrust-std-rt/tls`. Both use ring and Mozilla's roots from webpki-roots.
+  Without a connector `https://` fails
   with an `io::Error` of kind `Unsupported`. `HRUST_TLS_TEST_ROOT` (a PEM file
   of extra trusted roots) exists for tests with a self-signed server.
 - `humantime` (time formatting on std time): `format_rfc3339`,
