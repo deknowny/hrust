@@ -12,6 +12,9 @@ publish = false
 name = "ureq"
 path = "src/lib.rs"
 
+[features]
+tls = ["hrust_rt/tls"]
+
 [dependencies]
 std = { package = "hrust-std", version = "1.0.0", path = ".." }
-hrust_rt = { package = "hrust-std-rt", version = "1.0.0", path = "../rt", features = ["tls"] }
+hrust_rt = { package = "hrust-std-rt", version = "1.0.0", path = "../rt" }

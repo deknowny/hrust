@@ -40,13 +40,37 @@ struct Request {
     start: Box<dyn FnOnce() -> HostFuture + Send>,
 }
 
+enum Call {
+    Host,
+    Timer(Option<Instant>),
+    Ready(Reply),
+}
+
 #[derive(Default)]
 struct State {
     requests: Vec<Request>,
-    replies: HashMap<u32, Option<Reply>>,
+    replies: HashMap<u32, Call>,
     revision: u64,
     waker: Option<Waker>,
     outcome: Option<Outcome>,
+}
+
+impl State {
+    fn poll_timers(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next = None;
+        for call in self.replies.values_mut() {
+            if let Call::Timer(Some(deadline)) = call {
+                if *deadline <= now {
+                    *call = Call::Ready(Ok(Ok(HostValue::Unit)));
+                    self.revision = self.revision.wrapping_add(1);
+                } else {
+                    next = Some(next.map_or(*deadline, |next: Instant| next.min(*deadline)));
+                }
+            }
+        }
+        next
+    }
 }
 
 #[derive(Default)]
@@ -67,7 +91,11 @@ impl Bridge {
     }
 
     pub(crate) fn waiting(&self, fiber: u32) -> bool {
-        matches!(self.state.lock().unwrap().replies.get(&fiber), Some(None))
+        matches!(self.state.lock().unwrap().replies.get(&fiber), Some(Call::Host | Call::Timer(_)))
+    }
+
+    pub(crate) fn poll_timers(&self) {
+        self.state.lock().unwrap().poll_timers();
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -79,20 +107,18 @@ impl Bridge {
     pub(crate) fn wait_for_change(&self, revision: u64, fiber: u32, deadline: Option<Instant>) -> bool {
         let mut state = self.state.lock().unwrap();
         loop {
-            if state.revision != revision || matches!(state.replies.get(&fiber), Some(Some(_))) {
+            let timer = state.poll_timers();
+            if state.revision != revision || matches!(state.replies.get(&fiber), Some(Call::Ready(_))) {
                 return true;
             }
-            if self.cancelled() || !state.replies.values().any(Option::is_none) {
+            if self.cancelled() || !state.replies.values().any(|call| matches!(call, Call::Host | Call::Timer(_))) {
                 return false;
             }
-            state = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return false;
-                    }
-                    self.changed.wait_timeout(state, remaining).unwrap().0
-                }
+            if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+                return false;
+            }
+            state = match deadline.into_iter().chain(timer).min() {
+                Some(wake) => self.changed.wait_timeout(state, wake.saturating_duration_since(Instant::now())).unwrap().0,
                 None => self.changed.wait(state).unwrap(),
             };
         }
@@ -100,19 +126,18 @@ impl Bridge {
 
     fn take_reply(&self, fiber: u32) -> Option<Poll<Reply>> {
         let mut state = self.state.lock().unwrap();
-        match state.replies.get_mut(&fiber)?.take() {
-            Some(reply) => {
-                state.replies.remove(&fiber);
-                Some(Poll::Ready(reply))
-            }
-            None => Some(Poll::Pending),
+        if matches!(state.replies.get(&fiber)?, Call::Ready(_)) {
+            let Some(Call::Ready(reply)) = state.replies.remove(&fiber) else { unreachable!() };
+            Some(Poll::Ready(reply))
+        } else {
+            Some(Poll::Pending)
         }
     }
 
     fn send(&self, request: Request) {
         let waker = {
             let mut state = self.state.lock().unwrap();
-            state.replies.insert(request.fiber, None);
+            state.replies.insert(request.fiber, Call::Host);
             state.requests.push(request);
             state.waker.take()
         };
@@ -146,8 +171,12 @@ pub(crate) fn invoke(vm: &mut Vm, start: impl FnOnce() -> HostFuture + Send + 's
     let Some(bridge) = vm.async_calls.clone() else {
         return Ok(Err("async host functions require Engine::run_async".into()));
     };
+    bridge.send(Request { fiber: vm.current, start: Box::new(start) });
+    wait_for_reply(vm, &bridge)
+}
+
+fn wait_for_reply(vm: &mut Vm, bridge: &Bridge) -> VResult<ResultValue> {
     let fiber = vm.current;
-    bridge.send(Request { fiber, start: Box::new(start) });
     // Top-level bytecode parks at this instruction; native callbacks keep
     // their stack on the worker, giving other fibers a turn while waiting.
     vm.block_on(&|_| !bridge.waiting(fiber))?;
@@ -161,17 +190,20 @@ pub(crate) fn sleep(vm: &mut Vm, duration: Duration) -> VResult<()> {
     let result = if let Some(reply) = reply(vm) {
         reply?
     } else {
-        let timer = vm.async_calls.as_ref().and_then(|bridge| bridge.settings.timer.clone());
+        let bridge = vm.async_calls.clone().ok_or_else(|| Trap::internal("async sleep without a VM worker"))?;
         vm.fibers[fiber].wake_at = vm.clock.saturating_add(duration.as_nanos() as u64);
-        invoke(vm, move || {
-            Box::pin(async move {
-                match timer {
-                    Some(timer) => timer(duration).await,
-                    None => default_timer(duration).await?,
-                }
-                Ok(HostValue::Unit)
-            })
-        })?
+        if let Some(timer) = bridge.settings.timer.clone() {
+            invoke(vm, move || {
+                Box::pin(async move {
+                    timer(duration).await;
+                    Ok(HostValue::Unit)
+                })
+            })?
+        } else {
+            let deadline = Instant::now().checked_add(duration);
+            bridge.state.lock().unwrap().replies.insert(vm.current, Call::Timer(deadline));
+            wait_for_reply(vm, &bridge)?
+        }
     };
     result.map_err(Trap::panic)?;
     vm.clock = vm.clock.max(vm.fibers[fiber].wake_at);
@@ -179,17 +211,11 @@ pub(crate) fn sleep(vm: &mut Vm, duration: Duration) -> VResult<()> {
 }
 
 #[cfg(feature = "tokio-timer")]
-async fn default_timer(duration: Duration) -> Result<(), String> {
-    if tokio::runtime::Handle::try_current().is_err() {
-        return Err("async sleep needs a Tokio runtime with time enabled or an Engine::async_sleep timer".into());
+fn with_tokio_timer(mut settings: Settings) -> Settings {
+    if settings.timer.is_none() && tokio::runtime::Handle::try_current().is_ok() {
+        settings.timer = Some(Arc::new(|duration| Box::pin(tokio::time::sleep(duration))));
     }
-    tokio::time::sleep(duration).await;
-    Ok(())
-}
-
-#[cfg(not(feature = "tokio-timer"))]
-async fn default_timer(_duration: Duration) -> Result<(), String> {
-    Err("async sleep needs the tokio-timer feature or an Engine::async_sleep timer".into())
+    settings
 }
 
 struct CancelOnDrop(Arc<Bridge>);
@@ -203,6 +229,8 @@ impl Drop for CancelOnDrop {
 }
 
 pub(crate) async fn run(program: Arc<Program>, limits: Limits, settings: Settings) -> Outcome {
+    #[cfg(feature = "tokio-timer")]
+    let settings = with_tokio_timer(settings);
     let bridge = Arc::new(Bridge { settings, ..Bridge::default() });
     let _cancel = CancelOnDrop(bridge.clone());
     let worker = bridge.clone();
@@ -243,7 +271,7 @@ pub(crate) async fn run(program: Arc<Program>, limits: Limits, settings: Setting
                 Err(panic) => Err(format!("async host function panicked: {}", panic_message(&panic))),
             };
             let mut state = bridge.state.lock().unwrap();
-            state.replies.insert(*fiber, Some(reply));
+            state.replies.insert(*fiber, Call::Ready(reply));
             state.revision = state.revision.wrapping_add(1);
             bridge.changed.notify_one();
             false

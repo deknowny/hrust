@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(all(unix, feature = "unix-process"))]
+#[path = "hrust_posix.rs"]
+#[allow(unsafe_code)]
+mod posix;
+
 pub type Status = (i32, i32);
 pub type Captured = (i32, i32, Vec<u8>, Vec<u8>);
 
@@ -199,14 +204,7 @@ impl Process {
         }
         #[cfg(all(feature = "unix-process", any(target_os = "linux", target_os = "macos")))]
         {
-            use rustix::process::{waitid, WaitId, WaitIdOptions};
-            let pid = signal_pid(self.child()?.id())?;
-            loop {
-                match waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG) {
-                    Err(rustix::io::Errno::INTR) => continue,
-                    result => return Ok(result?.is_some()),
-                }
-            }
+            posix::peek_exit(self.child()?)
         }
         #[cfg(not(all(feature = "unix-process", any(target_os = "linux", target_os = "macos"))))]
         Err(io::Error::new(io::ErrorKind::Unsupported, "non-reaping process group polling is unavailable"))
@@ -278,32 +276,11 @@ impl Process {
         }
         #[cfg(all(unix, feature = "unix-process"))]
         {
-            use rustix::process::{kill_process, kill_process_group, Signal};
-            let signal = match name {
-                0 => Signal::HUP,
-                1 => Signal::INT,
-                2 => Signal::TERM,
-                3 => Signal::KILL,
-                _ => return Err(invalid("unknown signal")),
-            };
-            let pid = signal_pid(child.id())?;
-            // Only signal a child that has not been reaped. The private group,
-            // when requested, was assigned the child's PID before exec.
-            if group {
-                kill_process_group(pid, signal)?;
-            } else {
-                kill_process(pid, signal)?;
-            }
-            Ok(())
+            posix::signal(child, name, group)
         }
         #[cfg(not(all(unix, feature = "unix-process")))]
         Err(io::Error::new(io::ErrorKind::Unsupported, "Unix signal delivery is unavailable"))
     }
-}
-
-#[cfg(all(unix, feature = "unix-process"))]
-fn signal_pid(id: u32) -> io::Result<rustix::process::Pid> {
-    i32::try_from(id).ok().and_then(rustix::process::Pid::from_raw).filter(|pid| !pid.is_init()).ok_or_else(|| invalid("invalid child PID"))
 }
 
 impl Drop for Process {

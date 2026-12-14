@@ -45,6 +45,7 @@ fn main() {
     assert_eq!(group.stdout.as_mut().unwrap().read(&mut first).unwrap(), 1);
     assert_eq!(first[0], 82);
     assert!(group.id() > 0);
+    assert!(!group.peek_exit().unwrap());
     assert!(group.wait_timeout(Duration::from_millis(5)).unwrap().is_none());
     group.signal_group(Signal::Terminate).unwrap();
     assert_eq!(group.wait_timeout(Duration::from_secs(3)).unwrap().unwrap().code(), Some(43));
@@ -63,11 +64,17 @@ fn main() {
         assert!(start.elapsed().as_secs() < 3);
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(exited.peek_exit().unwrap());
     exited.signal_group(Signal::Terminate).unwrap();
     exited.stdout.as_mut().unwrap().read(&mut byte).unwrap();
     assert_eq!(byte[0], 83);
     assert_eq!(exited.wait().unwrap().code(), Some(17));
     exited.close().unwrap();
+
+    let mut single = Command::new("sh").args(["-c", "exec sleep 60"]).spawn().unwrap();
+    single.signal(Signal::Terminate).unwrap();
+    assert!(!single.wait().unwrap().success());
+    single.close().unwrap();
 
     let mut denied = Command::new("sleep");
     assert!(denied.spawn().is_err());

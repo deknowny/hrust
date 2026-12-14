@@ -1,0 +1,8 @@
+// hrust-args: --allow-net=127.0.0.1
+// The default build reports HTTPS as unsupported before opening a connection.
+fn main() {
+    match ureq::get("https://127.0.0.1:1/").call() {
+        Err(error) => assert!(error.to_string().contains("enable the `tls` feature")),
+        Ok(_) => panic!("HTTPS works without the tls feature"),
+    }
+}

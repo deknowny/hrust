@@ -27,18 +27,17 @@ jobs:
       - name: fmt
         run: cargo fmt -p hrust -p hrust-cli --check
       - name: clippy
-        run: cargo clippy -p hrust -p hrust-cli --all-targets -- -D warnings
-      - name: core library builds without dependencies
-        shell: bash
-        run: |
-          cargo tree -p hrust --no-default-features -e normal,build --prefix none | tee tree.txt
-          test "$(wc -l < tree.txt)" -eq 1
+        run: cargo clippy -p hrust -p hrust-cli --all-targets --all-features -- -D warnings
       - name: CLI builds without signal support
         run: cargo build -p hrust-cli --no-default-features
       - name: hrust-std crates build (std facade, leaf primitives, batteries)
         run: cargo build -p hrust-std -p hrust-std-rt -p hrust-std-serde-json -p hrust-std-regex -p hrust-std-humantime -p hrust-std-ureq
       - name: unit, limit, check, embedding and sandbox tests
         run: cargo test -p hrust --lib --test limits --test check --test embedding --test async_host --test sandbox
+      - name: async host with Tokio timers
+        run: cargo test -p hrust --features tokio-timer --test async_host
+      - name: Unix CLI signals
+        run: cargo test -p hrust-cli --test managed_signals
       - name: snapshots (run, snapshot, resume == full run)
         run: cargo test -p hrust --release --test snapshot
       - name: differential tests (rustc vs hrust)
@@ -49,6 +48,25 @@ jobs:
         run: cargo test --release --test batteries -- --nocapture
       - name: hrust run == cargo build with hrust-std, on every program
         run: cargo test -p hrust-cli --release --test cargo_std -- --nocapture
+      - name: opt-in HTTPS in the CLI and the native runtime
+        run: HRUST_ONLY=https_basics cargo test -p hrust-cli --release --features tls --test cargo_std -- --nocapture
+
+  dependencies:
+    name: zero dependencies by default
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: default workspace build uses only workspace crates on every target
+        shell: bash
+        run: |
+          cargo tree --locked --workspace --target all -e normal,build --prefix none --format '{p}' --color never | tee tree.txt
+          awk -v workspace="($GITHUB_WORKSPACE" 'NF && !index($0, workspace ")") && !index($0, workspace "/") { print "external dependency: " $0; found = 1 } END { exit found }' tree.txt
+      - name: no rustix or its supporting crates with any feature
+        shell: bash
+        run: |
+          cargo tree --locked --workspace --all-features --target all --prefix none --format '{p}' --color never > all-tree.txt
+          if grep -E '^(rustix|bitflags|linux-raw-sys) ' all-tree.txt; then exit 1; fi
 
   package:
     name: package (crates.io layout)

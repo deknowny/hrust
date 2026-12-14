@@ -148,13 +148,19 @@ pub struct SnapshotTrigger {
     pub at: Option<u64>,
     /// when this flag becomes true (Ctrl-C handler, embedding host)
     pub flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// when a process-wide signal handler reports a nonzero signal number
+    pub signal_atomic: Option<&'static std::sync::atomic::AtomicUsize>,
     /// when this file appears
     pub file: Option<std::path::PathBuf>,
 }
 
 impl SnapshotTrigger {
     pub fn is_set(&self) -> bool {
-        self.at.is_some() || self.flag.is_some() || self.file.is_some()
+        self.at.is_some() || self.has_external_trigger()
+    }
+
+    fn has_external_trigger(&self) -> bool {
+        self.flag.is_some() || self.signal_atomic.is_some() || self.file.is_some()
     }
 }
 
@@ -224,6 +230,7 @@ pub struct Host {
     pub fns: Vec<crate::engine::HostFn>,
     pub process_context: Option<ProcessContext>,
     pub signal_flag: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    pub signal_atomic: Option<&'static std::sync::atomic::AtomicUsize>,
     pub interrupt: Option<std::sync::Arc<dyn Fn() -> crate::engine::Interrupt + Send + Sync>>,
 }
 
@@ -1092,7 +1099,8 @@ impl<'p> Vm<'p> {
     fn poll_snapshot(&mut self) {
         use std::sync::atomic::Ordering;
         self.snap_polls = self.snap_polls.wrapping_add(1);
-        let flag = self.snap_trigger.flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+        let flag = self.snap_trigger.flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+            || self.snap_trigger.signal_atomic.is_some_and(|f| f.load(Ordering::SeqCst) != 0);
         let file = self.snap_polls & 1023 == 1 && self.snap_trigger.file.as_ref().is_some_and(|p| p.exists());
         if flag || file {
             self.snap_fuel = u64::MAX;
@@ -1149,6 +1157,9 @@ impl<'p> Vm<'p> {
     /// Give every other runnable fiber one turn. Returns whether anything
     /// progressed (or the virtual clock could be advanced to a sleeper).
     pub fn run_others(&mut self) -> VResult<bool> {
+        if let Some(calls) = &self.async_calls {
+            calls.poll_timers();
+        }
         let before = (self.events, self.fuel);
         let n = self.fibers.len();
         for id in 0..n as u32 {
@@ -1461,7 +1472,7 @@ impl<'p> Vm<'p> {
                                 tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                             }
                             tr!(self.check_interrupt());
-                            if self.snap_trigger.flag.is_some() || self.snap_trigger.file.is_some() {
+                            if self.snap_trigger.has_external_trigger() {
                                 self.poll_snapshot();
                             }
                         }

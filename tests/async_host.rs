@@ -151,7 +151,6 @@ async fn checkpoints_still_enforce_fuel_and_host_interrupts() {
     assert_eq!(engine.run(&spin, &[]).exit, Exit::Interrupted);
 }
 
-#[cfg(feature = "tokio-timer")]
 #[tokio::test]
 async fn real_sleeps_overlap_on_one_tokio_runtime() {
     let mut engine = Engine::new();
@@ -201,7 +200,6 @@ async fn a_parked_sleep_is_cancelled() {
     tokio::time::timeout(WATCHDOG, dropped.notified()).await.unwrap();
 }
 
-#[cfg(feature = "tokio-timer")]
 #[tokio::test]
 async fn timeout_counts_sleep_and_virtual_mode_remains_available() {
     let mut engine = Engine::new();
@@ -264,4 +262,27 @@ async fn channel_receive_waits_for_a_fiber_with_async_host_input() {
     .unwrap();
     assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
     assert_eq!(out.stdout, b"42\n");
+}
+
+#[tokio::test]
+async fn sleep_parks_only_the_calling_fiber() {
+    let engine = Engine::new();
+    let script = compile(
+        &engine,
+        r#"fn main() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let sleeper = std::thread::spawn(move || {
+                send.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                println!("awake");
+            });
+            receive.recv().unwrap();
+            println!("other");
+            sleeper.join().unwrap();
+        }"#,
+        "sleep-fiber.hrs",
+    );
+    let out = tokio::time::timeout(WATCHDOG, engine.run_async(&script, &[])).await.unwrap();
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
+    assert_eq!(out.stdout, b"other\nawake\n");
 }

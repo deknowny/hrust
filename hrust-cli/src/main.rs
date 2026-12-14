@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::io::{BufRead, Write};
 
@@ -202,7 +202,7 @@ fn real_main(mut args: Vec<String>) -> i32 {
     }
     if extra.handle_signals {
         match signals::install_cooperative() {
-            Ok(flag) => limits.host.signal_flag = Some(flag),
+            Ok(flag) => limits.host.signal_atomic = Some(flag),
             Err(error) => {
                 eprintln!("error: {}", error);
                 return 2;
@@ -211,7 +211,7 @@ fn real_main(mut args: Vec<String>) -> i32 {
     }
     if extra.snap_signal {
         match signals::install() {
-            Ok(flag) => limits.snapshot.flag = Some(flag),
+            Ok(flag) => limits.snapshot.signal_atomic = Some(flag),
             Err(e) => {
                 eprintln!("error: {}", e);
                 return 2;

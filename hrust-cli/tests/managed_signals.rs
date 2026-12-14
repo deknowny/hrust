@@ -52,3 +52,75 @@ fn main() -> Result<(), std::io::Error> {
     assert_eq!(host.wait().unwrap().code(), Some(143));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn first_signal_requests_a_snapshot() {
+    let path = std::env::temp_dir().join(format!("hrust-snapshot-signal-{}.hrs", std::process::id()));
+    let snapshot = path.with_extension("hsnap");
+    std::fs::write(&path, r#"fn main() { println!("ready"); std::io::stdout().flush().unwrap(); loop {} }"#).unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_hrust"))
+        .args(["run", "--snapshot-on-signal", "--snapshot-out"])
+        .arg(&snapshot)
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(host.stdout.take().unwrap());
+    let mut greeting = String::new();
+    output.read_line(&mut greeting).unwrap();
+    assert_eq!(greeting.trim(), "ready");
+    send_signal(&host, "-TERM");
+    assert_eq!(wait_for_signal_exit(&mut host), Some(hrust::EXIT_SNAPSHOT));
+    assert!(snapshot.metadata().unwrap().len() > 0);
+    std::fs::remove_file(snapshot).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn second_signal_exits_while_snapshot_waits_for_a_checkpoint() {
+    let path = std::env::temp_dir().join(format!("hrust-second-signal-{}.hrs", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"fn main() {
+            println!("ready");
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+        }"#,
+    )
+    .unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_hrust"))
+        .args(["run", "--snapshot-on-signal"])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(host.stdout.take().unwrap());
+    let mut greeting = String::new();
+    output.read_line(&mut greeting).unwrap();
+    assert_eq!(greeting.trim(), "ready");
+    // Distinct signals cannot coalesce into one pending delivery.
+    send_signal(&host, "-TERM");
+    send_signal(&host, "-INT");
+    assert_eq!(wait_for_signal_exit(&mut host), Some(130));
+    std::fs::remove_file(path).unwrap();
+}
+
+fn send_signal(child: &std::process::Child, signal: &str) {
+    assert!(Command::new("kill").args([signal, &child.id().to_string()]).status().unwrap().success());
+}
+
+fn wait_for_signal_exit(child: &mut std::process::Child) -> Option<i32> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("hrust did not exit after the signal");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

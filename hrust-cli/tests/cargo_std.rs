@@ -97,6 +97,11 @@ fn programs() -> Vec<String> {
             }
         }
     }
+    v.retain(|file| match file.as_str() {
+        "tests/modes/https_basics.hrs" => cfg!(feature = "tls"),
+        "tests/modes/https_disabled.hrs" => !cfg!(feature = "tls"),
+        _ => true,
+    });
     v.sort();
     if let Ok(only) = std::env::var("HRUST_ONLY") {
         v.retain(|p| p.contains(&only));
@@ -237,7 +242,14 @@ fn generate(file: &str, flags: &[String]) -> Result<(PathBuf, String), String> {
     for b in &batteries {
         // the batteries are `hrust-std-<name>` packages, hrust_os is `hrust-os`
         let package = if *b == "hrust_os" { "hrust-os".to_string() } else { format!("hrust-std-{}", b.replace('_', "-")) };
-        manifest.push_str(&format!("{} = {{ package = \"{}\", path = {} }}\n", b, package, toml_str(&std_dir.join(b).to_string_lossy())));
+        let features = if *b == "ureq" && cfg!(feature = "tls") { ", features = [\"tls\"]" } else { "" };
+        manifest.push_str(&format!(
+            "{} = {{ package = \"{}\", path = {}{} }}\n",
+            b,
+            package,
+            toml_str(&std_dir.join(b).to_string_lossy()),
+            features
+        ));
     }
     // overflow checks as in `hrust run` (Rust's debug semantics)
     manifest.push_str("\n[profile.release]\noverflow-checks = true\n\n[workspace]\n");

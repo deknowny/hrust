@@ -6,7 +6,8 @@
 //! tools such as formatters). Items hidden from the documentation are the
 //! implementation used by the `hrust` CLI and the tests; they are not covered
 //! by semantic versioning and change in any release.
-#![forbid(unsafe_code)]
+// The private POSIX process bindings are the only exception.
+#![deny(unsafe_code)]
 // `Diag` carries the source line; boxing it everywhere buys nothing measurable
 #![allow(clippy::result_large_err)]
 

@@ -22,6 +22,7 @@ COPIES = [
     ("batteries/std_net.hrs", "hrust-std/src/std_net.hrs", []),
     ("batteries/hrust_rt.rs", "hrust-std/rt/src/lib.rs", [('#[path = "../src/perms.rs"]', '#[path = "perms.rs"]')]),
     ("src/perms.rs", "hrust-std/rt/src/perms.rs", []),
+    ("batteries/hrust_posix.rs", "hrust-std/rt/src/hrust_posix.rs", []),
     ("batteries/hrust_process_ops.rs", "hrust-std/rt/src/hrust_process_ops.rs", []),
     ("batteries/hrust_fs_ops.rs", "hrust-std/rt/src/hrust_fs_ops.rs", []),
     ("batteries/hrust_tls.rs", "hrust-std/rt/src/hrust_tls.rs", []),

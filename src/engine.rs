@@ -331,7 +331,8 @@ impl Engine {
 
     /// Use a host-supplied timer for `std::thread::sleep` in async runs.
     /// It is created and polled on the executor that drives [`Engine::run_async`].
-    /// The default `tokio-timer` feature uses `tokio::time::sleep`.
+    /// The VM uses its own real timer by default. With `tokio-timer`, it
+    /// uses `tokio::time::sleep` when polled inside a Tokio runtime.
     pub fn async_sleep<F, Fut>(&mut self, timer: F) -> &mut Engine
     where
         F: Fn(Duration) -> Fut + Send + Sync + 'static,
