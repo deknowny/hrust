@@ -30,7 +30,15 @@ pub struct Parser<'a> {
     exp_errors: Vec<Diag>,
     /// recover from errors (off when trying a macro fragment)
     recover: bool,
+    /// nesting of the syntax tree being built (bounded by [`MAX_NESTING`])
+    depth: u32,
 }
+
+/// Deepest syntax tree the parser builds: nested expressions, operator and
+/// method chains, blocks, types, patterns and items count one level each.
+/// The later passes recurse over the tree, so an unbounded tree would
+/// overflow the host's stack; deeper programs are rejected with H010.
+pub const MAX_NESTING: u32 = 512;
 
 /// Where a macro invocation is expanded.
 #[derive(Clone, Copy, PartialEq)]
@@ -127,7 +135,7 @@ pub fn parse_repl(toks: Vec<Token>, first_id: NodeId) -> PResult<(Vec<Item>, Opt
 }
 
 /// Tokens of `ts` a fragment of kind `f` takes from the start, if it matches.
-fn parse_frag(macros: &[Rc<MacroDef>], f: Frag, ts: &[Token]) -> Option<usize> {
+fn parse_frag(macros: &[Rc<MacroDef>], depth: u32, f: Frag, ts: &[Token]) -> Option<usize> {
     let first = &ts.first()?.tok;
     let lit = |t: &Tok| matches!(t, Tok::Int(..) | Tok::Float(..) | Tok::Str(_) | Tok::Char(_) | Tok::Byte(_));
     match f {
@@ -162,6 +170,7 @@ fn parse_frag(macros: &[Rc<MacroDef>], f: Frag, ts: &[Token]) -> Option<usize> {
             let mut p = Parser::new(toks, 0);
             p.recover = false;
             p.macros = macros.to_vec();
+            p.depth = depth;
             let ok = match f {
                 Frag::Expr => p.expr().is_ok(),
                 Frag::Ty => p.ty().is_ok(),
@@ -204,7 +213,27 @@ impl<'a> Parser<'a> {
             errors: vec![],
             exp_errors: vec![],
             recover: true,
+            depth: 0,
         }
+    }
+
+    /// Run `f` one nesting level deeper; past [`MAX_NESTING`] the program is
+    /// rejected instead of recursing further.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        self.deeper(1)?;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    /// Add `n` levels (a chain of operators or postfix forms nests its
+    /// left-hand side); the caller restores `depth`.
+    fn deeper(&mut self, n: u32) -> PResult<()> {
+        if self.depth + n > MAX_NESTING {
+            return Err(Diag::new("H010", format!("the program nests too deeply (more than {} levels)", MAX_NESTING), self.pos()));
+        }
+        self.depth += n;
+        Ok(())
     }
 
     /// Record an error and go on; errors met inside a macro expansion are
@@ -681,7 +710,8 @@ impl<'a> Parser<'a> {
         self.fresh += 1;
         let fresh = self.fresh;
         let macros = self.macros.clone();
-        let mut parse = |f: Frag, ts: &[Token]| parse_frag(&macros, f, ts);
+        let depth = self.depth;
+        let mut parse = |f: Frag, ts: &[Token]| parse_frag(&macros, depth, f, ts);
         let r = if name_tok.gen >= RECURSION_LIMIT {
             Err(Diag::new("H001", format!("recursion limit reached while expanding `{}!`", name), name_tok.orig))
         } else {
@@ -721,6 +751,10 @@ impl<'a> Parser<'a> {
 
     /// An item and whether it is `pub` (any `pub(..)` counts as visible in the crate).
     fn item_vis(&mut self) -> PResult<(Item, bool)> {
+        self.nested(|p| p.item_vis_nested())
+    }
+
+    fn item_vis_nested(&mut self) -> PResult<(Item, bool)> {
         let derives = self.attrs()?;
         let is_pub = self.eat_kw("pub");
         if is_pub && self.is_punct("(") {
@@ -1232,6 +1266,10 @@ impl<'a> Parser<'a> {
     // ---------------------------------------------------------------- types
 
     pub fn ty(&mut self) -> PResult<TypeExpr> {
+        self.nested(|p| p.ty_nested())
+    }
+
+    fn ty_nested(&mut self) -> PResult<TypeExpr> {
         let pos = self.pos();
         if self.eat_punct("&") {
             let mut lt = None;
@@ -1411,6 +1449,10 @@ impl<'a> Parser<'a> {
     // ---------------------------------------------------------------- blocks & statements
 
     fn block(&mut self) -> PResult<Block> {
+        self.nested(|p| p.block_nested())
+    }
+
+    fn block_nested(&mut self) -> PResult<Block> {
         let pos = self.expect_punct("{")?;
         let (stmts, tail) = self.block_body(false)?;
         self.expect_punct("}")?;
@@ -1549,6 +1591,10 @@ impl<'a> Parser<'a> {
     }
 
     fn assign_expr(&mut self) -> PResult<Expr> {
+        self.nested(|p| p.assign_expr_nested())
+    }
+
+    fn assign_expr_nested(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         // prefix-only forms
         if self.is_kw("return") {
@@ -1693,8 +1739,16 @@ impl<'a> Parser<'a> {
         self.binary_rest(lhs, min)
     }
 
-    fn binary_rest(&mut self, mut lhs: Expr, min: u8) -> PResult<Expr> {
+    fn binary_rest(&mut self, lhs: Expr, min: u8) -> PResult<Expr> {
+        let depth = self.depth;
+        let r = self.binary_chain(lhs, min);
+        self.depth = depth;
+        r
+    }
+
+    fn binary_chain(&mut self, mut lhs: Expr, min: u8) -> PResult<Expr> {
         while let Some((op, prec)) = self.bin_prec() {
+            self.deeper(1)?;
             if prec < min {
                 break;
             }
@@ -1710,8 +1764,16 @@ impl<'a> Parser<'a> {
     }
 
     fn cast_expr(&mut self) -> PResult<Expr> {
-        let mut e = self.unary_expr()?;
+        let e = self.unary_expr()?;
+        let depth = self.depth;
+        let r = self.cast_chain(e);
+        self.depth = depth;
+        r
+    }
+
+    fn cast_chain(&mut self, mut e: Expr) -> PResult<Expr> {
         while self.is_kw("as") {
+            self.deeper(1)?;
             self.bump();
             let t = self.ty()?;
             let pos = e.pos;
@@ -1723,27 +1785,27 @@ impl<'a> Parser<'a> {
     fn unary_expr(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         if self.eat_punct("-") {
-            let e = self.unary_expr()?;
+            let e = self.nested(|p| p.unary_expr())?;
             return Ok(self.mk(pos, ExprKind::Unary(UnOp::Neg, Box::new(e))));
         }
         if self.eat_punct("!") {
-            let e = self.unary_expr()?;
+            let e = self.nested(|p| p.unary_expr())?;
             return Ok(self.mk(pos, ExprKind::Unary(UnOp::Not, Box::new(e))));
         }
         if self.eat_punct("*") {
-            let e = self.unary_expr()?;
+            let e = self.nested(|p| p.unary_expr())?;
             return Ok(self.mk(pos, ExprKind::Unary(UnOp::Deref, Box::new(e))));
         }
         if self.is_punct("&&") {
             self.bump();
             let m = self.eat_kw("mut");
-            let e = self.unary_expr()?;
+            let e = self.nested(|p| p.unary_expr())?;
             let inner = self.mk(Pos { col: pos.col + 1, ..pos }, ExprKind::Ref(m, Box::new(e)));
             return Ok(self.mk(pos, ExprKind::Ref(false, Box::new(inner))));
         }
         if self.eat_punct("&") {
             let m = self.eat_kw("mut");
-            let e = self.unary_expr()?;
+            let e = self.nested(|p| p.unary_expr())?;
             return Ok(self.mk(pos, ExprKind::Ref(m, Box::new(e))));
         }
         let e = self.primary()?;
@@ -1761,8 +1823,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn postfix(&mut self, mut e: Expr) -> PResult<Expr> {
+    fn postfix(&mut self, e: Expr) -> PResult<Expr> {
+        let depth = self.depth;
+        let r = self.postfix_chain(e);
+        self.depth = depth;
+        r
+    }
+
+    fn postfix_chain(&mut self, mut e: Expr) -> PResult<Expr> {
         loop {
+            if self.is_punct("?") || self.is_punct(".") || self.is_punct("(") || self.is_punct("[") {
+                self.deeper(1)?;
+            }
             let op_tok = self.toks[self.i].clone();
             let base = self.site(e.pos, &op_tok);
             if self.is_punct("?") {
@@ -2123,7 +2195,7 @@ impl<'a> Parser<'a> {
         let then = self.block_ns()?;
         let els = if self.eat_kw("else") {
             if self.is_kw("if") {
-                Some(Box::new(self.if_expr()?))
+                Some(Box::new(self.nested(|p| p.if_expr())?))
             } else {
                 let bp = self.pos();
                 let b = self.block_ns()?;
@@ -2532,6 +2604,10 @@ impl<'a> Parser<'a> {
     // ---------------------------------------------------------------- patterns
 
     pub fn pattern(&mut self) -> PResult<Pat> {
+        self.nested(|p| p.pattern_nested())
+    }
+
+    fn pattern_nested(&mut self) -> PResult<Pat> {
         let pos = self.pos();
         self.eat_punct("|");
         let first = self.pattern_no_alt()?;
@@ -2591,6 +2667,10 @@ impl<'a> Parser<'a> {
     }
 
     fn pattern_no_alt(&mut self) -> PResult<Pat> {
+        self.nested(|p| p.pattern_no_alt_nested())
+    }
+
+    fn pattern_no_alt_nested(&mut self) -> PResult<Pat> {
         let pos = self.pos();
         match self.peek().clone() {
             Tok::Punct("..") => {
@@ -2777,6 +2857,10 @@ pub fn check_delims(toks: &[Token]) -> PResult<()> {
             Tok::Punct(p @ ("(" | "[" | "{")) => {
                 let _ = p;
                 stack.push(t);
+                if stack.len() > MAX_NESTING as usize {
+                    // token trees are walked recursively (macros, recovery): stop here
+                    return Err(Diag::new("H010", format!("the program nests too deeply (more than {} levels)", MAX_NESTING), t.pos));
+                }
                 continue;
             }
             Tok::Punct(c @ (")" | "]" | "}")) => *c,

@@ -38,6 +38,34 @@ pub fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// `p` (absolute, without `.` and `..`) with the symlinks of its longest
+/// existing prefix resolved and the missing components appended. `None` for a
+/// dangling symlink: the OS would create its target, which may lie anywhere.
+fn resolve(p: &Path) -> Option<PathBuf> {
+    let mut existing = p.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            let mut out = real;
+            for c in missing.iter().rev() {
+                out.push(c);
+            }
+            return Some(out);
+        }
+        if existing.symlink_metadata().is_ok() {
+            // exists but cannot be resolved: a dangling link (or a loop)
+            return None;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return Some(p.to_path_buf()),
+        }
+    }
+}
+
 impl Permissions {
     pub fn all() -> Permissions {
         Permissions {
@@ -62,16 +90,16 @@ impl Permissions {
         if roots.is_empty() {
             return Ok(p);
         }
-        // follow symlinks of existing prefixes so a link cannot escape the root
-        let real = p.canonicalize().unwrap_or_else(|_| match p.parent().and_then(|d| d.canonicalize().ok()) {
-            Some(d) => d.join(p.file_name().unwrap_or_default()),
-            None => p.clone(),
-        });
-        for r in roots {
-            let root = normalize(r);
-            let root_real = root.canonicalize().unwrap_or(root.clone());
-            if p.starts_with(&root) && real.starts_with(&root_real) {
-                return Ok(p);
+        // the file the OS would reach: symlinks of every existing prefix
+        // followed, so neither a link nor a directory created under one can
+        // leave the root
+        if let Some(real) = resolve(&p) {
+            for r in roots {
+                if let Some(root_real) = resolve(&normalize(r)) {
+                    if real.starts_with(&root_real) {
+                        return Ok(p);
+                    }
+                }
             }
         }
         let allowed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
@@ -150,6 +178,10 @@ impl Permissions {
             Some((n, v)) => (n, Some(v)),
             None => (flag, None),
         };
+        // `--allow-fs=$DIR` with an empty variable must not grant everything
+        if matches!(name, "--allow-fs" | "--allow-net" | "--allow-run") && value.is_some_and(|v| v.split(',').all(str::is_empty)) {
+            return Err(format!("{}: an empty value; to grant everything, give the flag without `=`", name));
+        }
         match name {
             "--allow-fs" => {
                 let list = self.fs.get_or_insert_with(Vec::new);

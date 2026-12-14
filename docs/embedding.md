@@ -123,9 +123,17 @@ the source, the arguments and the host functions' answers.
 | wall time of one run | `timeout` | none | 105 |
 | call depth | — | 20 000 frames | 101 |
 
-Run programs on a thread with a large stack (`hrust::with_big_stack`, 512 MiB
-reserved): the VM itself does not recurse deeply, but natives that walk deep
-values (formatting, comparison) do.
+Compile and run on a thread with a large stack: at least 64 MiB
+(`hrust::with_big_stack` reserves 512 MiB). The VM itself does not recurse
+deeply, but natives that walk deep values (formatting, comparison) do, and
+the compiler recurses over the syntax tree. The tree is bounded: deeper than
+`hrust::parser::MAX_NESTING` (512) levels of nested expressions, operator or
+method chains, blocks, types or patterns, or delimiters, a program is
+rejected with H010 instead of overflowing the host's stack.
+
+Compilation has no fuel or time limit; its time grows faster than linearly
+with the length of one function body. Cap the size of untrusted sources
+before compiling (64 KiB compiles in well under a second).
 
 ## Example: a CI runner host
 
