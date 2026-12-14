@@ -1,28 +1,31 @@
 # Changelog
 
-All notable changes. hrust follows [semantic versioning](https://semver.org/) from 1.0: the language subset, the CLI flags and the `Engine` API are stable; the snapshot format, the bytecode and items hidden from the documentation are not.
+hrust follows [semantic versioning](https://semver.org/) from 1.0: the language subset, the CLI flags and the `Engine` API are stable; the snapshot format, the bytecode and the items hidden from the documentation are not.
 
 ## 1.0.0 (unreleased)
 
-The first stable release. It breaks compatibility with the 0.1 development versions once, to make "a program hrust accepts is a Rust program with the same output" hold without exceptions.
+The first stable release. It breaks compatibility with the 0.1 development versions once, so that "a program hrust accepts is a Rust program with the same output" holds without exceptions.
 
 ### Breaking
 
-- **Permissions, Deno's names.** `--allow-fs[=PATH]` is split into `--allow-read[=PATH]` and `--allow-write[=PATH]`; `--allow-env[=NAME,...]` takes a list. `--allow-threads` is gone. An empty value (`--allow-read=`, as from an unset variable) is an error instead of granting everything.
-- **No limits by default in the CLI.** `hrust run` runs to completion like `cargo run`; `--fuel N|unlimited` and `--mem-limit SIZE` are replaced by `--max-steps N` and `--max-memory SIZE`. An embedding `Engine` keeps its default limits.
-- **Library API.** The public API is `engine`, `perms`, `diag` and the new `syntax` module (tokens, for formatters: replaces `hrust::lexer`). The other modules and free functions are hidden and not covered by SemVer. `Outcome` gains `exit: Exit`; `Permissions` gains a builder (`Permissions::new().allow_read("data")`) and `from_flags`; its `fs` field is replaced by `read` and `write`, `env` is a list.
-- `hrust build` hint and `HRUST_DUMP` removed.
+- **std is std.** `std::process` has std's API and signatures: `Child` with `stdin` / `stdout` / `stderr` fields, `ChildStdin: write_all`, `ChildStdout: read / read_to_end / read_to_string`, pipelines through `Stdio::from(child.stdout.take().unwrap())`, `id() -> u32`, `wait_with_output(self)`. What std does not have moved to the new `hrust_os` crate, as extension traits: `CommandExt` (`stderr_to_stdout`, `process_group` — was `new_process_group(true)`, `stdin_file`, `stdout_file`, `stderr_file`), `ChildExt` (`wait_timeout(Duration)` — was milliseconds, `signal`, `signal_group`, `peek_exit`, `close`), `ExitStatusExt::signal`, `Signal`, `pending_signal()`, `hrust_os::fs::{FileLock, write_atomic}`. Removed: `Command::stdin_from_stdout`, `Child::read_stdout` / `read_stderr` / `write_stdin` / `close_stdin`.
+- **`check` is as strict as rustc where it was not:** a `&mut` used by value twice (`let a = r; let b = r;`), struct update syntax (`S { a, ..base }` moves the rest of `base`), a closure consuming a captured variable, and arithmetic on `&&T` are errors, as in rustc.
+- **Unknown `std::fs` functions are errors** (they used to type-check and fail at run time).
+- **Permissions, Deno's names.** `--allow-fs[=PATH]` is split into `--allow-read[=PATH]` and `--allow-write[=PATH]`; `--allow-env[=NAME,...]` takes a list; `--allow-threads` is gone. An empty value (`--allow-read=`, as from an unset variable) is an error instead of everything. `--allow-run=NAME` is the file `NAME` in `PATH`: the script's program is resolved and must be that file (`/tmp/git` no longer passes for `git`).
+- **No limits by default in the CLI.** `hrust run` runs to completion like `cargo run`; `--fuel N|unlimited` and `--mem-limit SIZE` are replaced by `--max-steps N` and `--max-memory SIZE`. An embedding `Engine` keeps its limits.
+- **The contract is `cargo run`:** the differential tests compare with rustc's debug semantics (overflow checks on), not `-O`.
+- **Library API.** The public API is `engine`, `perms`, `diag` and the new `syntax` module (tokens, for formatters; replaces `hrust::lexer`). The other modules and free functions are hidden and not covered by SemVer. `Outcome` gains `exit: Exit`; `Permissions` gains a builder (`Permissions::new().allow_read("data")`) and `from_flags`; its `fs` field is replaced by `read` and `write`, `env` is a list. `Engine::compile*` stop after `compile_timeout` (default 10 s, H030).
+- The `hrust build` hint and `HRUST_DUMP` are gone.
 
 ### Added
 
-- `hrust FILE.hrs` runs a file; a `#!/usr/bin/env -S hrust run --allow-read` line makes a script executable.
-- Compile errors show the source line with a caret under the error, as rustc does.
+- `hrust FILE.hrs` runs a file; a `#!/usr/bin/env -S hrust run --allow-read` first line makes a script executable.
+- Compile errors show the source line with the construct underlined and a `= help:` line, as rustc does; a missing permission says what is missing and which flag grants it.
 - Unknown flags suggest the closest one (and the replacement of a removed flag).
 - `Engine::compile*` and `Engine::run` turn an internal panic into an H900 error instead of unwinding into the host.
-- [SECURITY.md](SECURITY.md): the sandbox model and what it does not protect.
+- `SECURITY.md` (the sandbox model and what it does not protect), `CONTRIBUTING.md`, `RELEASING.md`, a release workflow with prebuilt binaries and `install.sh`, an MSRV (1.89) job, a start-up benchmark against `cargo run` and `rust-script`.
 
-### Fixed (also released as 0.1.x security fixes)
+### Fixed
 
-- `--allow-fs` could be left through symlinks: `create_dir_all` through a link created directories outside the root, and writing through a dangling link created its target anywhere.
-- A grant through a symlinked prefix (`/tmp`, `/var` on macOS) did not match the paths a program used.
-- Deeply nested programs overflowed the host's stack and aborted the process; programs nested deeper than 512 levels are now rejected with H010.
+- Long function bodies and long `else if` chains compiled in quadratic time (20 000 statements: minutes); the borrow checker is now linear in the length of a body.
+- Released earlier as 0.1 sandbox fixes (#54): `--allow-fs` could be left through symlinks; a grant through a symlinked prefix (`/tmp` on macOS) did not match; deeply nested programs aborted the host with a stack overflow (now H010 past 512 levels).
