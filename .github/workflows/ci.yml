@@ -38,7 +38,7 @@ jobs:
       - name: hrust-std crates build (std facade, leaf primitives, batteries)
         run: cargo build -p hrust-std -p hrust-std-rt -p hrust-std-serde-json -p hrust-std-regex -p hrust-std-humantime -p hrust-std-ureq
       - name: unit, limit, check, embedding and sandbox tests
-        run: cargo test -p hrust --lib --test limits --test check --test embedding --test sandbox
+        run: cargo test -p hrust --lib --test limits --test check --test embedding --test async_host --test sandbox
       - name: snapshots (run, snapshot, resume == full run)
         run: cargo test -p hrust --release --test snapshot
       - name: differential tests (rustc vs hrust)
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p hrust -p hrust-cli --all-targets
+      - run: cargo check --locked -p hrust -p hrust-cli --all-targets
 
   bench:
     name: bench (${{ matrix.os }})

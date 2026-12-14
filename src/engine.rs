@@ -25,9 +25,11 @@
 //! of the host function is an ordinary value the program handles (`?`,
 //! `match`, `unwrap` panics as usual). See `docs/embedding.md`.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::async_host::{self, AsyncBody};
 use crate::bytecode::Program;
 use crate::diag::{Diag, Pos};
 use crate::perms::Permissions;
@@ -35,7 +37,7 @@ use crate::types::{FloatTy, IntTy, Ty};
 use crate::value::Value;
 pub use crate::vm::TlsConnector;
 use crate::vm::{Args, Limits, Trap, TrapKind, VResult, Vm};
-pub use crate::{Exit, Outcome, EXIT_FUEL, EXIT_MEMORY, EXIT_PANIC, EXIT_SNAPSHOT, EXIT_TIMEOUT};
+pub use crate::{Exit, Outcome, EXIT_FUEL, EXIT_INTERRUPTED, EXIT_MEMORY, EXIT_PANIC, EXIT_SNAPSHOT, EXIT_TIMEOUT};
 
 /// The type of a host function's parameter or result, as the program sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,12 @@ impl HostValue {
 /// order) to the `Ok` value (of the declared result type) or an error message.
 pub type HostFnBody = dyn Fn(&[HostValue]) -> Result<HostValue, String> + Send + Sync;
 
+#[derive(Clone)]
+enum FunctionBody {
+    Sync(Arc<HostFnBody>),
+    Async(Arc<AsyncBody>),
+}
+
 /// A function the host gives to the programs ([`Engine::register_fn`]).
 #[derive(Clone)]
 pub struct HostFn {
@@ -110,7 +118,7 @@ pub struct HostFn {
     pub path: String,
     pub params: Vec<HostType>,
     pub ret: HostType,
-    pub body: Arc<HostFnBody>,
+    body: FunctionBody,
 }
 
 impl std::fmt::Debug for HostFn {
@@ -146,13 +154,21 @@ pub(crate) fn host_call(vm: &mut Vm, a: Args, x: u32) -> VResult<Value> {
         Some(f) => f.clone(),
         None => return Err(Trap { kind: TrapKind::Internal(format!("no host function #{}", x)), pos: None }),
     };
-    let mut args = Vec::with_capacity(f.params.len());
-    for (i, t) in f.params.iter().enumerate() {
-        args.push(to_host(&vm.arg(a, i)?, *t)?);
-    }
-    // a host call is not free: it counts like a small loop
-    vm.charge(100)?;
-    match (f.body)(&args) {
+    let result = if let Some(reply) = async_host::reply(vm) {
+        reply?
+    } else {
+        let mut args = Vec::with_capacity(f.params.len());
+        for (i, t) in f.params.iter().enumerate() {
+            args.push(to_host(&vm.arg(a, i)?, *t)?);
+        }
+        // A host call is not free: it counts like a small loop.
+        vm.charge(100)?;
+        match &f.body {
+            FunctionBody::Sync(body) => body(&args),
+            FunctionBody::Async(body) => async_host::invoke(vm, body.clone(), args)?,
+        }
+    };
+    match result {
         Ok(v) if v.ty() == f.ret => Ok(Value::ok(from_host(v))),
         Ok(v) => Err(Trap {
             kind: TrapKind::Panic(format!("host function `{}` returned {:?}, declared {:?}", f.path, v.ty(), f.ret)),
@@ -199,7 +215,7 @@ fn from_host(v: HostValue) -> Value {
 
 /// A compiled program, ready to run any number of times ([`Engine::run`]).
 pub struct Script {
-    prog: Program,
+    prog: Arc<Program>,
     name: String,
 }
 
@@ -208,6 +224,13 @@ impl Script {
     pub fn name(&self) -> &str {
         &self.name
     }
+}
+
+/// The action to take at a VM interrupt checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interrupt {
+    Continue,
+    Stop,
 }
 
 /// Compiles and runs hrust programs for a host application: permissions,
@@ -285,6 +308,19 @@ impl Engine {
         self
     }
 
+    /// Check a host interrupt at startup and periodically at fuel checkpoints.
+    /// `Stop` ends the run with [`Exit::Interrupted`]. Applies to both run modes.
+    pub fn set_interrupt(&mut self, hook: impl Fn() -> Interrupt + Send + Sync + 'static) -> &mut Engine {
+        self.limits.host.interrupt = Some(Arc::new(hook));
+        self
+    }
+
+    /// Remove the interrupt hook installed by [`Engine::set_interrupt`].
+    pub fn clear_interrupt(&mut self) -> &mut Engine {
+        self.limits.host.interrupt = None;
+        self
+    }
+
     /// The TLS client behind `https://` of the `ureq` battery (none: an
     /// `io::Error` of kind `Unsupported`).
     pub fn tls(&mut self, connector: Arc<dyn TlsConnector>) -> &mut Engine {
@@ -306,6 +342,21 @@ impl Engine {
     where
         F: Fn(&[HostValue]) -> Result<HostValue, String> + Send + Sync + 'static,
     {
+        self.add_function(path, params, ret, FunctionBody::Sync(Arc::new(body)))
+    }
+
+    /// Register a host function that runs on the executor polling
+    /// [`Engine::run_async`]. It receives owned arguments and its result is
+    /// `Result<ret, String>` in the script. Paths follow [`Engine::register_fn`].
+    pub fn async_fn<F, Fut>(&mut self, path: &str, params: &[HostType], ret: HostType, body: F) -> &mut Engine
+    where
+        F: Fn(Vec<HostValue>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<HostValue, String>> + Send + 'static,
+    {
+        self.add_function(path, params, ret, FunctionBody::Async(Arc::new(move |args| Box::pin(body(args)))))
+    }
+
+    fn add_function(&mut self, path: &str, params: &[HostType], ret: HostType, body: FunctionBody) -> &mut Engine {
         let (module, name) = match path.split_once("::") {
             Some((m, n)) if ident(m) && ident(n) && m.starts_with(|c: char| c.is_ascii_lowercase()) => (m, n),
             _ => panic!("host function path `{}` is not `module::name`", path),
@@ -313,7 +364,7 @@ impl Engine {
         if reserved(module) {
             panic!("host module name `{}` is reserved (std or a battery)", module);
         }
-        let f = HostFn { path: format!("{}::{}", module, name), params: params.to_vec(), ret, body: Arc::new(body) };
+        let f = HostFn { path: format!("{}::{}", module, name), params: params.to_vec(), ret, body };
         match self.limits.host.fns.iter_mut().find(|x| x.path == f.path) {
             Some(x) => *x = f,
             None => self.limits.host.fns.push(f),
@@ -356,7 +407,7 @@ impl Engine {
             })
         }));
         match compiled {
-            Ok(prog) => Ok(Script { prog: prog?, name: name.to_string() }),
+            Ok(prog) => Ok(Script { prog: Arc::new(prog?), name: name.to_string() }),
             Err(panic) => Err(Diag::new("H900", format!("internal compiler error: {}", panic_message(&panic)), Pos::default())),
         }
     }
@@ -366,20 +417,23 @@ impl Engine {
     /// (the program's own, 101 on panic, [`crate::EXIT_FUEL`],
     /// [`crate::EXIT_MEMORY`], [`crate::EXIT_TIMEOUT`]) and the fuel used.
     pub fn run(&self, script: &Script, args: &[&str]) -> Outcome {
+        let limits = self.run_limits(script, args);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_program(&script.prog, &limits, true)))
+            .unwrap_or_else(|panic| vm_panic(panic_message(&panic)))
+    }
+
+    /// Run a script on a worker and drive its host futures on the calling
+    /// executor. Dropping the returned future drops pending host calls and
+    /// tells the worker to stop at the next checkpoint. Blocking synchronous
+    /// calls must return before the worker can stop.
+    pub fn run_async(&self, script: &Script, args: &[&str]) -> impl Future<Output = Outcome> + Send + 'static {
+        async_host::run(script.prog.clone(), self.run_limits(script, args))
+    }
+
+    fn run_limits(&self, script: &Script, args: &[&str]) -> Limits {
         let mut limits = self.limits.clone();
         limits.perms.args = std::iter::once(script.name.clone()).chain(args.iter().map(|s| s.to_string())).collect();
-        // a bug in hrust ends this run (exit 101, H900), not the host
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_program(&script.prog, &limits, true))) {
-            Ok(out) => out,
-            Err(panic) => Outcome {
-                stdout: vec![],
-                stderr: format!("error[H900]: internal VM error: {}\n", panic_message(&panic)),
-                exit: Exit::Panic,
-                code: crate::EXIT_PANIC,
-                snapshot: None,
-                fuel_used: 0,
-            },
-        }
+        limits
     }
 
     /// Compile and run in one step.
@@ -389,9 +443,20 @@ impl Engine {
     }
 }
 
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     match panic.downcast_ref::<&str>() {
         Some(s) => s.to_string(),
         None => panic.downcast_ref::<String>().cloned().unwrap_or_else(|| "panic".to_string()),
+    }
+}
+
+pub(crate) fn vm_panic(message: String) -> Outcome {
+    Outcome {
+        stdout: vec![],
+        stderr: format!("error[H900]: internal VM error: {message}\n"),
+        exit: Exit::Panic,
+        code: crate::EXIT_PANIC,
+        snapshot: None,
+        fuel_used: 0,
     }
 }

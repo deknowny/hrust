@@ -965,6 +965,7 @@ impl<'p> Vm<'p> {
     /// fiber waiting inside a host call)
     pub fn can_snapshot(&self) -> bool {
         self.current == 0
+            && self.async_calls.is_none()
             && !self.processes.live()
             && self.locks.is_empty()
             && self.files.is_empty()
