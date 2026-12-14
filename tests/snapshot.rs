@@ -25,6 +25,12 @@ fn programs() -> Vec<PathBuf> {
 
 fn perms_of(text: &str) -> hrust::perms::Permissions {
     let mut perms = hrust::perms::Permissions::default();
+    // a `#!/usr/bin/env -S hrust run --allow-...` line grants its flags too
+    if let Some(shebang) = text.lines().next().filter(|l| l.starts_with("#!")) {
+        for f in shebang.split_whitespace().filter(|w| w.starts_with("--allow")) {
+            perms.parse_flag(f).unwrap();
+        }
+    }
     for line in text.lines().skip_while(|l| l.starts_with("#!")).take_while(|l| l.starts_with("//")) {
         if let Some(flags) = line.strip_prefix("// hrust-args:") {
             for f in flags.split_whitespace() {
