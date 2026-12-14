@@ -240,7 +240,7 @@ pub(super) fn native(key: &str) -> Option<NativeFn> {
         "path.is_symlink" => n(|vm, a, _| Ok(Value::Bool(readable(vm, a)?.is_some_and(|p| p.is_symlink())))),
         "path.metadata" | "fs::metadata" => n(|vm, a, _| metadata(vm, a, true)),
         "fs::symlink_metadata" => n(|vm, a, _| metadata(vm, a, false)),
-        "path.read_dir" | "fs::read_dir" => n(read_dir),
+        "path.read_dir" | "fs::read_dir" => n(|vm, a, _| read_dir(vm, a)),
         "direntry.path" => n(|vm, a, _| meta_field(vm, a, 0)),
         "direntry.file_name" => n(|vm, a, _| {
             let p = s(&meta_field(vm, a, 0)?)?;
