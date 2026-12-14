@@ -59,6 +59,23 @@ impl From<ChildStdout> for Stdio {
     }
 }
 
+/// What `stdin` / `stdout` / `stderr` accept (std: `T: Into<Stdio>`).
+pub trait IntoStdio {
+    fn into_stdio(self) -> Stdio;
+}
+
+impl IntoStdio for Stdio {
+    fn into_stdio(self) -> Stdio {
+        self
+    }
+}
+
+impl IntoStdio for ChildStdout {
+    fn into_stdio(self) -> Stdio {
+        Stdio { mode: 4, child: self.handle }
+    }
+}
+
 pub struct Command {
     program: String,
     args: Vec<String>,
@@ -137,8 +154,8 @@ impl Command {
         self
     }
 
-    pub fn stdin<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
-        let cfg: Stdio = cfg.into();
+    pub fn stdin<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
         self.input_path = String::new();
         if cfg.mode == 4 {
             self.stdin = 0;
@@ -150,15 +167,15 @@ impl Command {
         self
     }
 
-    pub fn stdout<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
-        let cfg: Stdio = cfg.into();
+    pub fn stdout<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
         self.stdout = cfg.mode;
         self.output_path = String::new();
         self
     }
 
-    pub fn stderr<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
-        let cfg: Stdio = cfg.into();
+    pub fn stderr<T: IntoStdio>(&mut self, cfg: T) -> &mut Command {
+        let cfg: Stdio = cfg.into_stdio();
         self.stderr = cfg.mode;
         self.error_path = String::new();
         self.merge_stderr = false;

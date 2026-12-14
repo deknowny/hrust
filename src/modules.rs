@@ -489,7 +489,7 @@ pub fn flatten(prog: &Program) -> MResult<Flat> {
         if let Item::TypeAlias(t) = it {
             let mut body = match &t.ty {
                 TypeExpr::Path(p) => p.clone(),
-                other => return Err(Diag::new("H010", "a type alias of a non-path type is not supported in v0", other.pos())),
+                other => return Err(Diag::new("H010", "a type alias of a non-path type is not supported", other.pos())),
             };
             // the alias's own parameters stay as they are
             let saved: Vec<String> = t.generics.clone();

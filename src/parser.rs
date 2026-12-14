@@ -535,7 +535,7 @@ impl<'a> Parser<'a> {
                 }
                 self.bump();
             } else {
-                return Err(Diag::new("H010", format!("attribute `#[{}]` is not supported in v0", name), pos));
+                return Err(Diag::new("H010", format!("attribute `#[{}]` is not supported", name), pos));
             }
         }
         Ok(derives)
@@ -821,7 +821,7 @@ impl<'a> Parser<'a> {
                 "const" => Ok(Item::Const(self.const_decl()?)),
                 "use" => self.use_decl(),
                 "trait" => self.trait_decl(),
-                "static" => Err(Diag::new("H010", "`static` items are not supported in v0 (use `const`)", pos)),
+                "static" => Err(Diag::new("H010", "`static` items are not supported (use `const`)", pos)),
                 "type" => {
                     self.expect_kw("type")?;
                     let (name, npos) = self.ident()?;
@@ -832,8 +832,8 @@ impl<'a> Parser<'a> {
                     Ok(Item::TypeAlias(TypeAliasDecl { name, pos: npos, generics, ty }))
                 }
                 "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
-                "macro_rules" => Err(Diag::new("H010", "`macro_rules!` is not supported in v0", pos)),
-                "async" => Err(Diag::new("H010", "`async` is not supported in v0", pos)),
+                "macro_rules" => Err(Diag::new("H010", "`macro_rules!` is not supported", pos)),
+                "async" => Err(Diag::new("H010", "`async` is not supported", pos)),
                 "extern" => Err(Diag::new("H010", "`extern` is not supported in hrust", pos)),
                 _ => self.err(format!("expected item, found {}", self.describe())),
             },
@@ -970,12 +970,12 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.is_kw("const") {
-                return Err(Diag::new("H010", "const generics are not supported in v0", self.pos()));
+                return Err(Diag::new("H010", "const generics are not supported", self.pos()));
             } else {
                 let (name, pos) = self.ident()?;
                 let bounds = if self.eat_punct(":") { self.bound_list()? } else { vec![] };
                 if self.is_punct("=") {
-                    return Err(Diag::new("H010", "default type parameters are not supported in v0", self.pos()));
+                    return Err(Diag::new("H010", "default type parameters are not supported", self.pos()));
                 }
                 out.push(GenericParam { name, bounds, pos });
             }
@@ -1036,7 +1036,7 @@ impl<'a> Parser<'a> {
                 } else if name == "Self" {
                     // `where Self: Sized` on trait methods
                 } else {
-                    return Err(Diag::new("H010", "`where` bounds on types other than generic parameters are not supported in v0", pos));
+                    return Err(Diag::new("H010", "`where` bounds on types other than generic parameters are not supported", pos));
                 }
             }
             if !self.eat_punct(",") {
@@ -1122,7 +1122,7 @@ impl<'a> Parser<'a> {
                 self.expect_punct(";")?;
                 assoc_types.push((n, p));
             } else if self.is_kw("const") {
-                return Err(Diag::new("H010", "associated constants in traits are not supported in v0", self.pos()));
+                return Err(Diag::new("H010", "associated constants in traits are not supported", self.pos()));
             } else {
                 return self.err(format!("expected `fn` or `type` in trait, found {}", self.describe()));
             }
@@ -1226,7 +1226,7 @@ impl<'a> Parser<'a> {
             }
             if self_param.is_some() {
                 if self.eat_punct(":") {
-                    return Err(Diag::new("H010", "typed `self` parameters are not supported in v0", self.pos()));
+                    return Err(Diag::new("H010", "typed `self` parameters are not supported", self.pos()));
                 }
                 if !self.eat_punct(",") && !self.is_punct(")") {
                     return self.err("expected `,` or `)`");
@@ -1384,7 +1384,7 @@ impl<'a> Parser<'a> {
         let rest = self.path(true)?;
         let mut segs = match t {
             TypeExpr::Path(p) => p.segs,
-            other => return Err(Diag::new("H010", "qualified paths are supported for named types in v0", other.pos())),
+            other => return Err(Diag::new("H010", "qualified paths are supported for named types", other.pos())),
         };
         segs.extend(rest.segs);
         Ok(Path { segs, pos })
@@ -1513,10 +1513,10 @@ impl<'a> Parser<'a> {
                     self.hoisted.push(Item::Fn(f));
                     return Ok(false);
                 }
-                return Err(Diag::new("H010", "items inside function bodies are not supported in v0", self.pos()));
+                return Err(Diag::new("H010", "items inside function bodies are not supported", self.pos()));
             }
             if self.is_kw("use") {
-                return Err(Diag::new("H010", "`use` inside function bodies is not supported in v0; put it at the top level", self.pos()));
+                return Err(Diag::new("H010", "`use` inside function bodies is not supported; put it at the top level", self.pos()));
             }
             if self.is_kw("let") {
                 let pos = self.bump().pos;
@@ -1851,9 +1851,9 @@ impl<'a> Parser<'a> {
                         e = self.mk(p, ExprKind::TupleField(Box::new(e), n as usize));
                     }
                     Tok::Float(_, None) => {
-                        return self.err("nested tuple fields like `.0.1` must be written `.0 .1` in v0");
+                        return self.err("nested tuple fields like `.0.1` must be written `.0 .1`");
                     }
-                    Tok::Ident(name) if name == "await" => return Err(Diag::new("H010", "`.await` is not supported in v0", self.pos())),
+                    Tok::Ident(name) if name == "await" => return Err(Diag::new("H010", "`.await` is not supported", self.pos())),
                     Tok::Ident(name) => {
                         let name_pos = self.bump().pos;
                         let mut generics = Vec::new();
@@ -1982,7 +1982,7 @@ impl<'a> Parser<'a> {
                 if self.is_kw("loop") || self.is_kw("while") || self.is_kw("for") {
                     self.loop_expr(label)
                 } else if self.is_punct("{") {
-                    Err(Diag::new("H010", "labeled blocks are not supported in v0", pos))
+                    Err(Diag::new("H010", "labeled blocks are not supported", pos))
                 } else {
                     self.err("expected loop after label")
                 }
@@ -2107,7 +2107,7 @@ impl<'a> Parser<'a> {
                 }
                 "loop" | "while" | "for" => self.loop_expr(None),
                 "unsafe" => Err(Diag::new("H010", "`unsafe` is not supported in hrust", pos)),
-                "async" => Err(Diag::new("H010", "`async` is not supported in v0", pos)),
+                "async" => Err(Diag::new("H010", "`async` is not supported", pos)),
                 _ => {
                     if KEYWORDS.contains(&k.as_str()) && k != "self" && k != "Self" && k != "crate" && k != "super" {
                         return self.err(format!("expected expression, found keyword `{}`", k));
@@ -2322,7 +2322,7 @@ impl<'a> Parser<'a> {
                 self.eat_punct(",");
                 Ok(MacroCall::Matches(Box::new(e), p, g))
             }
-            _ if STD_MACROS.contains(&name) => Err(Diag::new("H010", format!("macro `{}!` is not supported in v0", name), pos)),
+            _ if STD_MACROS.contains(&name) => Err(Diag::new("H010", format!("macro `{}!` is not supported", name), pos)),
             _ => Err(Diag::new("H002", format!("cannot find macro `{}` in this scope", name), pos)),
         }
     }

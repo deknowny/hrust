@@ -906,7 +906,7 @@ impl<'p> Vm<'p> {
                 let inner = inner.clone();
                 self.sub_next_back(&inner)
             }
-            _ => Err(Trap::internal("this iterator cannot be reversed in hrust v0")),
+            _ => Err(Trap::internal("this iterator cannot be reversed")),
         }
     }
 }
