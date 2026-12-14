@@ -15,7 +15,8 @@ fn on_host_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T
 /// Compile `src` with an engine that denies everything; the error codes, or
 /// an empty list when it compiles.
 fn compile_errors(src: String) -> Vec<String> {
-    on_host_stack(move || match Engine::new().compile(&src, "deep.hrs") {
+    // no compile budget: a debug build of the tests is slow
+    on_host_stack(move || match Engine::new().compile_timeout(None).compile(&src, "deep.hrs") {
         Ok(_) => vec![],
         Err(d) => d.all().iter().map(|e| e.code.to_string()).collect(),
     })

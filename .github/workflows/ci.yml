@@ -133,6 +133,13 @@ jobs:
           echo '```' >> profile.md
           ( time target/release/hrust run benches/text_scan.hrs ) >> profile.md 2>&1 || true
           echo '```' >> profile.md
+          echo "## check: 200-arm else-if chain (inclusive)" >> profile.md
+          python3 -c "print('fn main() {\n    let n = 3;\n    if n == 0 {}' + ''.join(' else if n == %d {}' % i for i in range(1, 200)) + '\n}')" > elif.hrs
+          ( time target/release/hrust check elif.hrs ) >> profile.md 2>&1 || true
+          valgrind --tool=callgrind --callgrind-out-file=cg-elif.out target/release/hrust check elif.hrs > /dev/null 2>&1 || true
+          echo '```' >> profile.md
+          callgrind_annotate --inclusive=yes --threshold=99 cg-elif.out 2>/dev/null | grep -E '^ *[0-9,]+ \(' | head -60 >> profile.md || true
+          echo '```' >> profile.md
           echo "## fib: hottest source lines" >> profile.md
           echo '```' >> profile.md
           callgrind_annotate --auto=yes --show-percs=yes cg-fib.out src/vm.rs 2>/dev/null | grep -E '^ *[0-9,]{9,} ' | sort -t'(' -k2 -rn | head -60 >> profile.md || true
