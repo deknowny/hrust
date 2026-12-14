@@ -63,8 +63,8 @@ jobs:
           set -e
           for p in hrust hrust-cli hrust-std hrust-std-rt hrust-std-serde-json hrust-std-regex hrust-std-humantime hrust-std-ureq hrust-os; do
             echo "== $p"
-            cargo package --list --allow-dirty -p "$p" | tee "list-$p.txt"
-            if grep -E '^\.\./|^/' "list-$p.txt"; then echo "$p packages a file outside its directory"; exit 1; fi
+            cargo package --list --allow-dirty -p "$p" | tee "$RUNNER_TEMP/list-$p.txt"
+            if grep -E '^\.\./|^/' "$RUNNER_TEMP/list-$p.txt"; then echo "$p packages a file outside its directory"; exit 1; fi
           done
 
   msrv:
