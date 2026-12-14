@@ -83,6 +83,13 @@ fn main() -> io::Result<()> {
     }
     entries.sort();
     println!("{:#?}", entries);
+    let relative = dir.join("sub").join("..").join("sub");
+    let mut listed = Vec::new();
+    for entry in fs::read_dir(&relative)? {
+        let entry: fs::DirEntry = entry?;
+        listed.push(entry.path().parent().unwrap().as_os_str() == relative.as_os_str());
+    }
+    println!("entry parents: {:?}", listed);
     let mut paths: Vec<PathBuf> = dir.read_dir()?.map(|e| e.unwrap().path()).collect();
     paths.sort();
     println!("{:?}", paths);

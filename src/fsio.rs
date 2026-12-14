@@ -248,7 +248,16 @@ pub(super) fn native(key: &str) -> Option<NativeFn> {
         }),
         "direntry.metadata" | "direntry.file_type" => n(|vm, a, _| {
             let p = s(&meta_field(vm, a, 1)?)?;
-            Ok(io_res(std::fs::symlink_metadata(&p).map(|m| meta_value(&m))))
+            let path = Path::new(&p);
+            let Some(parent) = path.parent().and_then(Path::to_str) else {
+                return Err(crate::vm::Trap::internal("DirEntry has no parent"));
+            };
+            let directory = match checked_path(vm, parent, Access::Read) {
+                Ok(directory) => directory,
+                Err(m) => return Ok(denied(m)),
+            };
+            let resolved = directory.join(path.file_name().unwrap_or_default());
+            Ok(io_res(std::fs::symlink_metadata(resolved).map(|m| meta_value(&m))))
         }),
         "metadata.is_dir" | "filetype.is_dir" => n(|vm, a, _| meta_field(vm, a, 0)),
         "metadata.is_file" | "filetype.is_file" => n(|vm, a, _| meta_field(vm, a, 1)),

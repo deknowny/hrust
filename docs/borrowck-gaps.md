@@ -98,7 +98,8 @@ program of `tests/programs`. This file lists where it is known to differ.
 - **`==` and `Hash` of `Path` / `PathBuf` compare the text**, std compares
   components: `a//b` and `a/./b` equal `a/b` in std, not in hrust. Ordering
   (`<`, `sort`, `BTreeMap`) is by components, as std.
-- **`Path::exists`, `is_file`, `is_dir`, `is_symlink` in a cargo build** are
-  std's and not checked against `--allow-read=PATH` (`hrust run` answers
-  `false` outside the grant); `File`, `read_dir` and `metadata` are checked
-  in both.
+- **Directory iteration is eager in the VM.** `read_dir` collects entries and
+  per-entry errors before it returns. Use a sort when you need stable order.
+- **Methods on `Path` in a native build** use std directly. The `hrust-std`
+  wrappers check `fs::read_dir`, `fs::metadata` and `File::open` against
+  `--allow-read`. Native builds run with the host's permissions.

@@ -98,10 +98,48 @@ pub mod fs {
         readable(path)?.try_exists()
     }
 
-    /// The entries of a directory (`--allow-read`); their paths start with `path`, as std's.
+    /// The entries of a directory, opened at the path checked by `--allow-read`.
     pub fn read_dir<P: AsRef<Path>>(path: P) -> io::Result<ReadDir> {
-        readable(&path)?;
-        ::std::fs::read_dir(path)
+        let inner = ::std::fs::read_dir(readable(&path)?)?;
+        Ok(ReadDir { inner, original: ::std::sync::Arc::new(path.as_ref().to_path_buf()) })
+    }
+
+    #[derive(Debug)]
+    pub struct ReadDir {
+        inner: ::std::fs::ReadDir,
+        original: ::std::sync::Arc<PathBuf>,
+    }
+
+    impl Iterator for ReadDir {
+        type Item = io::Result<DirEntry>;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.inner.next().map(|entry| entry.map(|inner| DirEntry { inner, original: self.original.clone() }))
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct DirEntry {
+        inner: ::std::fs::DirEntry,
+        original: ::std::sync::Arc<PathBuf>,
+    }
+
+    impl DirEntry {
+        pub fn path(&self) -> PathBuf {
+            self.original.join(self.file_name())
+        }
+
+        pub fn file_name(&self) -> ::std::ffi::OsString {
+            self.inner.file_name()
+        }
+
+        pub fn metadata(&self) -> io::Result<Metadata> {
+            self.inner.metadata()
+        }
+
+        pub fn file_type(&self) -> io::Result<FileType> {
+            self.inner.file_type()
+        }
     }
 
     pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
