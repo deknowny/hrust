@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-#[path = "../../batteries/hrust_tls.rs"]
+#[path = "hrust_tls.rs"]
 mod hrust_tls;
 
 struct Rustls;

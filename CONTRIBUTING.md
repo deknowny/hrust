@@ -5,3 +5,4 @@
 - `cargo fmt -p hrust -p hrust-cli` and `cargo clippy -p hrust -p hrust-cli --all-targets -- -D warnings` must be clean.
 - The core crate has no dependencies; CI checks that.
 - Breaking changes to the language subset, the CLI flags or the `Engine` API wait for a major version; say so in CHANGELOG.md under "Breaking".
+- `batteries/` and `src/perms.rs` are copied into the crates under `hrust-std/` (and `hrust-cli/src/hrust_tls.rs`): after editing them run `python3 scripts/sync-std.py`; CI checks the copies.
