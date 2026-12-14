@@ -109,20 +109,18 @@ Not yet: `std::path`, `std::fs::File`, `read_dir`, `Drop` impls, async, `i128`. 
 
 ## Speed
 
-<!-- startup table: from the `bench` job of CI (benches/startup.py), filled in before the release -->
+From the command to the output of a small script, median of 5 runs on a Linux CI runner ([benches/startup.py](benches/startup.py), run by CI on every change; "first time" is a fresh build with the crates already downloaded):
 
-Median wall time of a 25-line config-report script ([benches/startup_script.hrs](benches/startup_script.hrs)), from the command to its output; CI runner, `benches/startup.py`:
+| | std only ([script](benches/startup_script.hrs)) | with `regex` ([script](benches/startup_regex.hrs)) |
+|---|---:|---:|
+| `hrust run` | **5 ms** | **37 ms** |
+| `cargo run`, first time | 159 ms | 2 798 ms |
+| `cargo run`, again | 13 ms | 19 ms |
+| `rust-script`, first time | 217 ms | 5 851 ms |
+| `rust-script`, again (cached binary) | 2 ms | 3 ms |
+| `python3`, the same program | 9 ms | — |
 
-| way to run the script | ms |
-|---|---:|
-| `hrust run` | — |
-| `cargo run`, first time | — |
-| `cargo run`, again | — |
-| `rust-script`, first time | — |
-| `rust-script`, again | — |
-| `python3`, the same program | — |
-
-hrust is an interpreter: on long computations a compiled binary is much faster. Steady-state numbers against CPython and Lua are in [docs/perf.md](docs/perf.md). When a script needs native speed, compile the same file with cargo against [`hrust-std`](hrust-std), which keeps its permissions ([how](docs/reference.md#6-modes-and-permissions)).
+hrust wins whenever a script is new or just edited: there is nothing to compile and no crate to build. A cached `rust-script` binary starts faster, and as an interpreter hrust is much slower than a compiled binary on long computations. Steady-state numbers against CPython and Lua are in [docs/perf.md](docs/perf.md). When a script needs native speed, compile the same file with cargo against [`hrust-std`](hrust-std), which keeps its permissions ([how](docs/reference.md#6-modes-and-permissions)).
 
 ## Embedding
 
