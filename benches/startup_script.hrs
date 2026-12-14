@@ -1,0 +1,23 @@
+// A small ops-style script: parse a config, compute a report.
+use std::collections::BTreeMap;
+
+const CONFIG: &str = "
+web  = 4 cpu, 2048 mb
+db   = 8 cpu, 16384 mb
+jobs = 2 cpu, 1024 mb
+";
+
+fn main() {
+    let mut total_cpu = 0;
+    let mut services = BTreeMap::new();
+    for line in CONFIG.lines().filter(|l| !l.trim().is_empty()) {
+        let (name, spec) = line.split_once('=').expect("name = spec");
+        let parts: Vec<u32> = spec.split(',').map(|p| p.trim().split(' ').next().unwrap().parse().unwrap()).collect();
+        total_cpu += parts[0];
+        services.insert(name.trim().to_string(), (parts[0], parts[1]));
+    }
+    for (name, (cpu, mb)) in &services {
+        println!("{:<5} {:>2} cpu {:>6} MB", name, cpu, mb);
+    }
+    println!("total {} cpu", total_cpu);
+}

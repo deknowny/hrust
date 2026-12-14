@@ -83,6 +83,12 @@ jobs:
         run: |
           python3 benches/run.py target/release/hrust 5 > bench-${{ matrix.os }}.md
           cat bench-${{ matrix.os }}.md >> "$GITHUB_STEP_SUMMARY"
+      - name: install rust-script
+        run: cargo install rust-script --locked
+      - name: start-up against cargo run and rust-script
+        run: |
+          python3 benches/startup.py target/release/hrust 5 > startup-${{ matrix.os }}.md
+          cat startup-${{ matrix.os }}.md | tee -a bench-${{ matrix.os }}.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.os }}
