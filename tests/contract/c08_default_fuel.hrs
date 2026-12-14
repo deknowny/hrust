@@ -1,0 +1,11 @@
+// Contract probe: a valid, terminating program longer than the default fuel (10^9 steps).
+// rustc: prints the sum in well under a second; `hrust run` (no --fuel): exit 102.
+fn main() {
+    let mut s: u64 = 0;
+    let mut i: u64 = 0;
+    while i < 600_000_000 {
+        s = s.wrapping_add(i ^ (s >> 3));
+        i += 1;
+    }
+    println!("{}", s);
+}

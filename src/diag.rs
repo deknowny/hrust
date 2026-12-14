@@ -40,6 +40,8 @@ pub struct Diag {
     pub file: Option<String>,
     /// further errors reported together with this one (in order)
     pub more: Vec<Diag>,
+    /// the source line at `pos`, when the source is known
+    pub line_text: Option<String>,
 }
 
 impl Diag {
@@ -48,7 +50,7 @@ impl Diag {
         if msg.contains(crate::macros::HYGIENE_MARK) {
             msg = crate::macros::strip_marks(&msg);
         }
-        Diag { code, msg, pos, file: None, more: vec![] }
+        Diag { code, msg, pos, file: None, more: vec![], line_text: None }
     }
 
     /// One diagnostic carrying several errors (the first is the primary one).
@@ -70,7 +72,24 @@ impl Diag {
 
     fn render_one(&self, file: &str) -> String {
         let file = self.file.as_deref().unwrap_or(file);
-        format!("error[{}]: {}\n --> {}:{}:{}\n", self.code, self.msg, file, self.pos.line, self.pos.col)
+        let line = self.pos.line.to_string();
+        let pad = " ".repeat(line.len());
+        let mut out = format!("error[{}]: {}\n{}--> {}:{}:{}\n", self.code, self.msg, pad, file, self.pos.line, self.pos.col);
+        if let Some(text) = &self.line_text {
+            let text = text.trim_end();
+            // the caret under the token at the column (tabs kept, so it lines up)
+            let col = (self.pos.col as usize).saturating_sub(1);
+            let lead: String = text.chars().take(col).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
+            let rest: Vec<char> = text.chars().skip(col).collect();
+            let word = |c: &char| c.is_alphanumeric() || *c == '_';
+            let len = match rest.first() {
+                Some(c) if word(c) => rest.iter().take_while(|c| word(c)).count(),
+                Some(_) => 1,
+                None => 1,
+            };
+            out.push_str(&format!("{} |\n{} | {}\n{} | {}{}\n", pad, line, text, pad, lead, "^".repeat(len)));
+        }
+        out
     }
 
     /// Every error, then `error: aborting due to N previous error(s)` as rustc does.

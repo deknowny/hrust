@@ -1,4 +1,4 @@
-// Without --allow-fs both modes reject the program before it runs (H013).
+// Without --allow-read / --allow-write both modes reject the program before it runs (H013).
 use std::fs;
 
 fn main() {

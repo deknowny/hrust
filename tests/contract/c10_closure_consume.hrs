@@ -1,0 +1,8 @@
+// Contract probe: non-move closure that consumes a capture (rustc captures by value).
+// rustc: E0382 borrow of moved value `s` (after calling the closure).
+fn main() {
+    let s = String::from("x");
+    let f = || drop(s);
+    f();
+    println!("{}", s);
+}

@@ -5,7 +5,9 @@
 //! parts the VM gates or overlays, which go through the leaf primitives of
 //! `hrust_rt` with the same permission checks as `hrust run`:
 //!
-//! - `fs`: every function the VM provides checks its paths (`--allow-fs`);
+//! - `fs`: every function the VM provides checks its paths (`--allow-read`,
+//!   `--allow-write`);
+//! - `env`: `var` and `vars` see only the variables `--allow-env` grants;
 //! - `env`: `args()` starts with the script path, `vars()` is sorted (as in the VM);
 //! - `time`: `Instant` / `SystemTime` on the virtual clock without `--allow-time`;
 //! - `thread::sleep`: moves the virtual clock without `--allow-time`;
@@ -45,54 +47,58 @@ pub mod fs {
     use ::std::io;
     use ::std::path::{Path, PathBuf};
 
-    fn checked<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
-        hrust_rt::check_path(&p.as_ref().to_string_lossy())
+    fn readable<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
+        hrust_rt::check_read(&p.as_ref().to_string_lossy())
+    }
+
+    fn writable<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
+        hrust_rt::check_write(&p.as_ref().to_string_lossy())
     }
 
     pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<String> {
-        ::std::fs::read_to_string(checked(path)?)
+        ::std::fs::read_to_string(readable(path)?)
     }
 
     pub fn read<P: AsRef<Path>>(path: P) -> io::Result<Vec<u8>> {
-        ::std::fs::read(checked(path)?)
+        ::std::fs::read(readable(path)?)
     }
 
     pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result<()> {
-        ::std::fs::write(checked(path)?, contents)
+        ::std::fs::write(writable(path)?, contents)
     }
 
     pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
-        ::std::fs::create_dir(checked(path)?)
+        ::std::fs::create_dir(writable(path)?)
     }
 
     pub fn create_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
-        ::std::fs::create_dir_all(checked(path)?)
+        ::std::fs::create_dir_all(writable(path)?)
     }
 
     pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
-        ::std::fs::remove_file(checked(path)?)
+        ::std::fs::remove_file(writable(path)?)
     }
 
     pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
-        ::std::fs::remove_dir(checked(path)?)
+        ::std::fs::remove_dir(writable(path)?)
     }
 
     pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
-        ::std::fs::remove_dir_all(checked(path)?)
+        ::std::fs::remove_dir_all(writable(path)?)
     }
 
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
-        let from = checked(from)?;
-        ::std::fs::rename(from, checked(to)?)
+        let from = writable(from)?;
+        ::std::fs::rename(from, writable(to)?)
     }
 
     pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
-        let from = checked(from)?;
-        ::std::fs::copy(from, checked(to)?)
+        let from = readable(from)?;
+        ::std::fs::copy(from, writable(to)?)
     }
 
     pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool> {
-        checked(path)?.try_exists()
+        readable(path)?.try_exists()
     }
 }
 
@@ -104,9 +110,18 @@ pub mod env {
         hrust_rt::args().into_iter()
     }
 
-    /// The environment, sorted by name (as in `hrust run`).
+    /// A variable, if `--allow-env` grants it (else: not present, as in `hrust run`).
+    pub fn var<K: AsRef<::std::ffi::OsStr>>(key: K) -> Result<String, VarError> {
+        let key = key.as_ref();
+        if !hrust_rt::env_allowed(&key.to_string_lossy()) {
+            return Err(VarError::NotPresent);
+        }
+        ::std::env::var(key)
+    }
+
+    /// The environment granted by `--allow-env`, sorted by name (as in `hrust run`).
     pub fn vars() -> ::std::vec::IntoIter<(String, String)> {
-        let mut v: Vec<(String, String)> = ::std::env::vars().collect();
+        let mut v: Vec<(String, String)> = ::std::env::vars().filter(|(k, _)| hrust_rt::env_allowed(k)).collect();
         v.sort();
         v.into_iter()
     }

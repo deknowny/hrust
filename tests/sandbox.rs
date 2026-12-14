@@ -1,5 +1,5 @@
 //! The sandbox holds against hostile programs: a program never crashes the
-//! host, and `--allow-fs` cannot be left through symlinks.
+//! host, and `--allow-read` / `--allow-write` cannot be left through symlinks.
 
 use hrust::engine::Engine;
 use hrust::perms::Permissions;
@@ -94,7 +94,7 @@ fn nesting_below_the_limit_compiles() {
     assert_eq!(compile_errors(format!("fn main() {{\n    let n = 3;\n    if n == 0 {{}}{}\n}}\n", arms)), Vec::<String>::new());
 }
 
-// --- --allow-fs and symlinks -------------------------------------------------
+// --- --allow-read / --allow-write and symlinks ----------------------------------------------
 
 #[cfg(unix)]
 mod fs {
@@ -114,7 +114,8 @@ mod fs {
 
     fn perms(root: &std::path::Path) -> Permissions {
         let mut p = Permissions::default();
-        p.parse_flag(&format!("--allow-fs={}", root.display())).unwrap();
+        p.parse_flag(&format!("--allow-read={}", root.display())).unwrap();
+        p.parse_flag(&format!("--allow-write={}", root.display())).unwrap();
         p
     }
 

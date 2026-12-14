@@ -1,0 +1,11 @@
+// Contract probe: `&mut` used by value twice. rustc: E0382 (use of moved value).
+// docs/borrowck-gaps.md lists this as "more lenient" (a bug).
+fn main() {
+    let mut v = vec![1];
+    let r = &mut v;
+    let a = r;
+    let b = r;
+    a.push(2);
+    b.push(3);
+    println!("{:?}", v);
+}

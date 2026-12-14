@@ -33,8 +33,9 @@ use crate::diag::{Diag, Pos};
 use crate::perms::Permissions;
 use crate::types::{FloatTy, IntTy, Ty};
 use crate::value::Value;
-use crate::vm::{Args, Limits, TlsConnector, Trap, TrapKind, VResult, Vm};
-use crate::Outcome;
+pub use crate::vm::TlsConnector;
+use crate::vm::{Args, Limits, Trap, TrapKind, VResult, Vm};
+pub use crate::{Exit, Outcome, EXIT_FUEL, EXIT_MEMORY, EXIT_PANIC, EXIT_SNAPSHOT, EXIT_TIMEOUT};
 
 /// The type of a host function's parameter or result, as the program sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +315,7 @@ impl Engine {
     }
 
     /// The limits a run gets (permissions, fuel, memory, wall time, host).
+    #[doc(hidden)]
     pub fn limits(&self) -> &Limits {
         &self.limits
     }
@@ -334,9 +336,15 @@ impl Engine {
 
     /// [`Engine::compile`] reading module files through `read`.
     pub fn compile_with(&self, src: &str, name: &str, read: &crate::SourceReader) -> Result<Script, Diag> {
-        let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
-        let prog = crate::compile_checked(&ck, name)?;
-        Ok(Script { prog, name: name.to_string() })
+        // a bug in hrust is an error of this compilation, not a panic of the host
+        let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ck = crate::check_with_reader(src, name, &self.limits.perms, &self.limits.host, read)?;
+            crate::compile_checked(&ck, name)
+        }));
+        match compiled {
+            Ok(prog) => Ok(Script { prog: prog?, name: name.to_string() }),
+            Err(panic) => Err(Diag::new("H900", format!("internal compiler error: {}", panic_message(&panic)), Pos::default())),
+        }
     }
 
     /// Run a script with its output captured: `env::args()` is the script's
@@ -346,12 +354,30 @@ impl Engine {
     pub fn run(&self, script: &Script, args: &[&str]) -> Outcome {
         let mut limits = self.limits.clone();
         limits.perms.args = std::iter::once(script.name.clone()).chain(args.iter().map(|s| s.to_string())).collect();
-        crate::run_program(&script.prog, &limits, true)
+        // a bug in hrust ends this run (exit 101, H900), not the host
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::run_program(&script.prog, &limits, true))) {
+            Ok(out) => out,
+            Err(panic) => Outcome {
+                stdout: vec![],
+                stderr: format!("error[H900]: internal VM error: {}\n", panic_message(&panic)),
+                exit: Exit::Panic,
+                code: crate::EXIT_PANIC,
+                snapshot: None,
+                fuel_used: 0,
+            },
+        }
     }
 
     /// Compile and run in one step.
     pub fn eval(&self, src: &str, name: &str, args: &[&str]) -> Result<Outcome, Diag> {
         let script = self.compile(src, name)?;
         Ok(self.run(&script, args))
+    }
+}
+
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    match panic.downcast_ref::<&str>() {
+        Some(s) => s.to_string(),
+        None => panic.downcast_ref::<String>().cloned().unwrap_or_else(|| "panic".to_string()),
     }
 }

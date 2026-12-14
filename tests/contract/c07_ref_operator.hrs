@@ -1,0 +1,8 @@
+// Contract probe: operators on references (spec §1 "still lenient").
+// rustc: E0369 cannot add `{integer}` to `&&{integer}`.
+fn main() {
+    let a = 1;
+    let r = &&a;
+    let s = r + 2;
+    println!("{}", s);
+}

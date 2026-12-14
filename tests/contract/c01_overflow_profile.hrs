@@ -1,0 +1,10 @@
+// Contract probe: integer overflow. hrust panics (debug semantics);
+// the CI reference `rustc -O` wraps. Expected: hrust == rustc (debug), != rustc -O.
+fn main() {
+    let base: u8 = 250 + std::env::args().count() as u8; // 251 at run time
+    let mut x = base;
+    for _ in 0..10 {
+        x += 1;
+    }
+    println!("{}", x);
+}

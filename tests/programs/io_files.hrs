@@ -1,4 +1,4 @@
-// hrust-args: --allow-fs=target/hrust-io-test --allow-time
+// hrust-args: --allow-read=target/hrust-io-test --allow-write=target/hrust-io-test --allow-time
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

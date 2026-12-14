@@ -80,7 +80,7 @@ fn run_rustc(src: &Path, out_dir: &Path) -> Result<Run, String> {
 fn run_hrust(src: &Path) -> Result<Run, String> {
     let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     let file = src.to_string_lossy().to_string();
-    // `// hrust-args: --allow-fs=...` lines grant permissions to the hrust run
+    // `// hrust-args: --allow-read=...` lines grant permissions to the hrust run
     let mut perms = hrust::perms::Permissions::default();
     for line in text.lines().take_while(|l| l.starts_with("//")) {
         if let Some(flags) = line.strip_prefix("// hrust-args:") {

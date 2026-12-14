@@ -1,4 +1,4 @@
-// hrust-args: --allow-fs=io-test-lock --allow-run=cat,sh
+// hrust-args: --allow-read=io-test-lock --allow-write=io-test-lock --allow-run=cat,sh
 use std::fs;
 use std::process::Command;
 

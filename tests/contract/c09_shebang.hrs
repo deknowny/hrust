@@ -1,0 +1,5 @@
+#!/usr/bin/env hrust
+// Contract probe: shebang line. rustc accepts `#!` on line 1; hrust?
+fn main() {
+    println!("ok");
+}

@@ -731,8 +731,8 @@ impl Checker {
     /// Check that a capability was granted (`--allow-*`), else H013.
     fn require(&self, cap: &str, what: &str, pos: Pos) -> CResult<()> {
         let ok = match cap {
-            "fs" => self.perms.fs.is_some(),
-            "env" => self.perms.env,
+            "fs" => self.perms.any_fs(),
+            "env" => self.perms.env.is_some(),
             "time" => self.perms.time,
             "net" => self.perms.net.is_some(),
             "run" => self.perms.run.is_some(),
@@ -741,7 +741,8 @@ impl Checker {
         if ok {
             Ok(())
         } else {
-            Err(Diag::new("H013", format!("`{}` requires --allow-{}", what, cap), pos))
+            let flag = if cap == "fs" { "--allow-read or --allow-write".to_string() } else { format!("--allow-{}", cap) };
+            Err(Diag::new("H013", format!("`{}` requires {}", what, flag), pos))
         }
     }
 

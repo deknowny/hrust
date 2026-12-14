@@ -35,10 +35,20 @@ fn denied(msg: String) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)
 }
 
-/// Check a path against `--allow-fs` (as the VM does on every `std::fs` call):
-/// the normalized path, or `PermissionDenied`.
-pub fn check_path(path: &str) -> std::io::Result<std::path::PathBuf> {
-    grant().check_path(path).map_err(denied)
+/// Check a path the program reads against `--allow-read` (as the VM does on
+/// every `std::fs` call): the normalized path, or `PermissionDenied`.
+pub fn check_read(path: &str) -> std::io::Result<std::path::PathBuf> {
+    grant().check_path(path, perms::Access::Read).map_err(denied)
+}
+
+/// Check a path the program writes, creates or removes against `--allow-write`.
+pub fn check_write(path: &str) -> std::io::Result<std::path::PathBuf> {
+    grant().check_path(path, perms::Access::Write).map_err(denied)
+}
+
+/// `--allow-env[=NAME,..]`: whether the program may read the variable.
+pub fn env_allowed(name: &str) -> bool {
+    grant().check_env(name)
 }
 
 /// `std::env::args()`: the script path, then the arguments after it.
@@ -140,8 +150,11 @@ pub fn process_spawn(
     merge_stderr: bool,
 ) -> std::io::Result<u64> {
     grant().check_run(&program).map_err(denied)?;
-    let checked = |path: String| if path.is_empty() { Ok(None) } else { check_path(&path).map(Some) };
-    let files = [checked(paths.0)?, checked(paths.1)?, checked(paths.2)?];
+    let checked = |path: String, check: fn(&str) -> std::io::Result<std::path::PathBuf>| {
+        if path.is_empty() { Ok(None) } else { check(&path).map(Some) }
+    };
+    // stdin reads its file, stdout and stderr write theirs
+    let files = [checked(paths.0, check_read)?, checked(paths.1, check_write)?, checked(paths.2, check_write)?];
     let launch = process_ops::Launch { program, args, envs, removed, clear, dir, modes, group, input, files, merge_stderr };
     processes().lock().unwrap_or_else(|e| e.into_inner()).spawn(launch)
 }
@@ -206,7 +219,7 @@ fn locks() -> &'static Mutex<fs_ops::Locks> {
 }
 
 pub fn lock_open(path: String) -> std::io::Result<u64> {
-    let path = check_path(&path)?;
+    let path = check_write(&path)?;
     locks().lock().unwrap_or_else(|e| e.into_inner()).open(&path)
 }
 
@@ -225,7 +238,7 @@ pub fn lock_close(token: u64) -> std::io::Result<()> {
 }
 
 pub fn write_atomic(path: String, data: Vec<u8>) -> std::io::Result<()> {
-    fs_ops::write_atomic(&check_path(&path)?, &data)
+    fs_ops::write_atomic(&check_write(&path)?, &data)
 }
 
 // ------------------------------------------------------------------ TCP and TLS
