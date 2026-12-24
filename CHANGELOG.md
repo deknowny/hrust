@@ -32,6 +32,7 @@ The first stable release aligns the supported APIs and execution behavior with R
 
 ### Fixed
 
+- `{:?}` of `std::process::ExitStatus` prints the status in words too, as std does since Rust 1.101: `ExitStatus(unix_wait_status(0, "exit status: 0"))`.
 - On Unix, process polling, process signals and CLI signal handling use the system ABI. `rustix` and `signal-hook` are no longer Cargo dependencies.
 - Long function bodies and long `else if` chains compiled in quadratic time (20 000 statements: minutes); the borrow checker is now linear in the length of a body.
 - Released earlier as 0.1 sandbox fixes (#54): `--allow-fs` could be left through symlinks; a grant through a symlinked prefix (`/tmp` on macOS) did not match; deeply nested programs aborted the host with a stack overflow (now H010 past 512 levels).

@@ -478,7 +478,7 @@ impl fmt::Display for ExitStatus {
 
 impl fmt::Debug for ExitStatus {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "ExitStatus(unix_wait_status({}))", self.raw)
+        write!(f, "ExitStatus(unix_wait_status({}, \"{}\"))", self.raw, self)
     }
 }
 
