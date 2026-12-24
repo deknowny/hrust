@@ -1,0 +1,10 @@
+fn set(a: &mut [[i32; 2]; 2], i: usize, j: usize) {
+    a[i][j] += 1;
+}
+
+fn main() {
+    let mut a = [[0; 2]; 2];
+    set(&mut a, 1, 1);
+    println!("{:?}", a);
+    set(&mut a, 1, 2);
+}

@@ -1,0 +1,10 @@
+fn get(part: &[i32], i: usize) -> i32 {
+    let x = 1 + part[i];
+    x
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    println!("{}", get(&v[1..], 1));
+    println!("{}", get(&v[1..], 2));
+}
