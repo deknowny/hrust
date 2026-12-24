@@ -192,10 +192,11 @@ use hrust::perms::Permissions;
 use std::time::Duration;
 
 fn ci_engine(repo: &str) -> Engine {
-    let mut perms = Permissions::default();
-    perms.parse_flag(&format!("--allow-fs={}", repo)).unwrap();  // std::fs, only inside the checkout
-    perms.parse_flag("--allow-env").unwrap();
-    perms.parse_flag("--allow-time").unwrap();                    // real clock for durations in reports
+    let perms = Permissions::new()
+        .allow_read(repo)                          // std::fs, only inside the checkout
+        .allow_write(repo)
+        .allow_env_all()
+        .allow_time();                             // real clock for durations in reports
     let mut e = Engine::new();
     e.permissions(perms).fuel(u64::MAX).memory(1 << 30).timeout(Duration::from_secs(30 * 60));
     // run an allow-listed tool with its own timeout: [program, args...] -> combined output, or an error with the status
@@ -223,8 +224,8 @@ Choices behind it:
   script between calls; the tool's own deadline stops the tool) and its
   output size cap. `std::process` remains available for hosts that prefer it
   (`--allow-run=cargo,git`), but then the per-call timeout is the tool's.
-- Files through `std::fs` limited to the checkout (`--allow-fs=REPO`); a path
-  outside is a `PermissionDenied` error the script reports.
+- Files through `std::fs` limited to the checkout (`--allow-read=REPO`,
+  `--allow-write=REPO`); a path outside is a `PermissionDenied` error the script reports.
 - `fuel(u64::MAX)` and a wall-time limit: checks are long and trusted, so
   time, not steps, is the budget.
 - Output: `Outcome::stdout`/`stderr` is the log of the check, `code` its
