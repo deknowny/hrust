@@ -648,12 +648,15 @@ impl<'p> Vm<'p> {
             };
             if let Value::Ref(inner) = cur {
                 let mut np = (**inner).clone();
-                np.path.extend(place.path.iter().cloned());
+                np.extend(&place.path);
                 place = np;
                 continue;
             }
             let mut found = None;
             for (i, el) in place.path.iter().enumerate() {
+                if let PathElem::Slice(..) = el {
+                    break;
+                }
                 cur = match step(cur, el) {
                     Some(v) => v,
                     None => return Err(Trap::panic("dangling reference")),
@@ -667,7 +670,7 @@ impl<'p> Vm<'p> {
                 None => return Ok(place),
                 Some((i, inner)) => {
                     let mut np = (*inner).clone();
-                    np.path.extend(place.path[i + 1..].iter().cloned());
+                    np.extend(&place.path[i + 1..]);
                     place = np;
                 }
             }
@@ -722,17 +725,47 @@ impl<'p> Vm<'p> {
         let place = self.flatten_place(p)?;
         if let Some(c) = &place.cell {
             let g = c.v.try_borrow().map_err(|_| Trap::panic("already mutably borrowed: BorrowError"))?;
-            let mut cur: &Value = &g;
-            for el in &place.path {
-                cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+            return read_path(&g, &place.path);
+        }
+        read_path(&self.stk(place.fiber)[place.root], &place.path)
+    }
+
+    /// The place of a `&mut v[a..b]` (through references to it), if `p` is one:
+    /// its elements and length are read without copying the slice.
+    fn slice_place(&self, p: &Rc<Place>) -> Option<(Rc<Place>, usize)> {
+        let mut p = p;
+        for _ in 0..64 {
+            if let Some(PathElem::Slice(lo, hi)) = p.path.last() {
+                return Some((p.clone(), hi - lo));
             }
-            return Ok(cur.clone());
+            if p.cell.is_some() || !p.path.is_empty() {
+                return None;
+            }
+            match self.stk(p.fiber).get(p.root) {
+                Some(Value::Ref(inner)) => p = inner,
+                _ => return None,
+            }
         }
-        let mut cur = &self.stk(place.fiber)[place.root];
-        for el in &place.path {
-            cur = step(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
+        None
+    }
+
+    /// Length of the vector or slice behind a place.
+    pub(crate) fn vec_len(&self, p: &Place) -> VResult<usize> {
+        if let Some(PathElem::Slice(lo, hi)) = p.path.last() {
+            return Ok(hi - lo);
         }
-        Ok(cur.clone())
+        match self.deref(&self.load_place(p)?)? {
+            Value::Vec(h) => Ok(h.v.len()),
+            v => Err(type_err("vec", &v)),
+        }
+    }
+
+    /// Length of the slice in a register that holds a `&mut v[a..b]`.
+    fn slice_len(&self, v: &Value) -> Option<usize> {
+        match v {
+            Value::Ref(p) => self.slice_place(p).map(|(_, len)| len),
+            _ => None,
+        }
     }
 
     /// Field `i` of the value behind a place (without cloning the whole value).
@@ -759,17 +792,9 @@ impl<'p> Vm<'p> {
         let place = self.flatten_place(p)?;
         if let Some(c) = &place.cell {
             let mut g = c.v.try_borrow_mut().map_err(|_| Trap::panic("already borrowed: BorrowMutError"))?;
-            let mut cur: &mut Value = &mut g;
-            for el in &place.path {
-                cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
-            }
-            return f(cur);
+            return write_path(&mut g, &place.path, f);
         }
-        let mut cur: &mut Value = &mut self.stk_mut(place.fiber)[place.root];
-        for el in &place.path {
-            cur = step_mut(cur, el).ok_or_else(|| Trap::panic("dangling reference"))?;
-        }
-        f(cur)
+        write_path(&mut self.stk_mut(place.fiber)[place.root], &place.path, f)
     }
 
     /// Store into field `i` of a local register's value, or of what it refers to.
@@ -959,6 +984,9 @@ impl<'p> Vm<'p> {
     #[cold]
     #[inline(never)]
     fn len_slow(&self, abs: usize) -> VResult<usize> {
+        if let Some(len) = self.slice_len(&self.stack[abs]) {
+            return Ok(len);
+        }
         match self.deref(&self.stack[abs])? {
             Value::Vec(h) => Ok(h.v.len()),
             Value::Str(x) => Ok(x.s.len()),
@@ -2306,7 +2334,7 @@ impl<'p> Vm<'p> {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => {
                         let mut np = (**p).clone();
-                        np.path.push(PathElem::Field(i));
+                        np.push(PathElem::Field(i));
                         Some(Value::Ref(Rc::new(np)))
                     }
                     Value::Tuple(h) | Value::Enum(_, h) => h.v.get(i as usize).cloned(),
@@ -2338,6 +2366,17 @@ impl<'p> Vm<'p> {
             }
             Op::Index(d, b, i) => {
                 let idx = tr!(self.int_at(r!(i))) as u64 as usize;
+                let slice = match &self.stack[r!(b)] {
+                    Value::Ref(p) => self.slice_place(p),
+                    _ => None,
+                };
+                if let Some((place, len)) = slice {
+                    let mut element = (*place).clone();
+                    tr!(check_index(len, idx));
+                    element.push(PathElem::Index(idx));
+                    self.stack[r!(d)] = tr!(self.load_place(&element));
+                    return Ok(());
+                }
                 let v = match &self.stack[r!(b)] {
                     Value::Vec(h) => index_vec(&h.v, idx),
                     v @ (Value::Ref(_) | Value::Rc(_)) => {
@@ -2355,13 +2394,10 @@ impl<'p> Vm<'p> {
             Op::ProjIndex(d, s, i, from_end) => {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => {
-                        let len = match tr!(self.load_place(p)) {
-                            Value::Vec(h) => h.v.len(),
-                            _ => 0,
-                        };
+                        let len = tr!(self.vec_len(p));
                         let idx = if from_end { len - 1 - i as usize } else { i as usize };
                         let mut np = (**p).clone();
-                        np.path.push(PathElem::Index(idx));
+                        np.push(PathElem::Index(idx));
                         Value::Ref(Rc::new(np))
                     }
                     Value::Vec(h) => {
@@ -2384,12 +2420,7 @@ impl<'p> Vm<'p> {
                 self.stack[r!(d)] = out;
             }
             Op::Len(d, s) => {
-                let v = tr!(self.deref(&self.stack[r!(s)]));
-                let n = match &v {
-                    Value::Vec(h) => h.v.len(),
-                    Value::Str(s) => s.s.len(),
-                    v => tr!(Err(type_err("vec", v))),
-                };
+                let n = tr!(self.len_slow(r!(s)));
                 self.stack[r!(d)] = Value::Int(n as i64);
             }
             Op::RefLocal(d, s) => {
@@ -2403,7 +2434,7 @@ impl<'p> Vm<'p> {
                 let v = match &self.stack[r!(s)] {
                     Value::Ref(p) => {
                         let mut np = (**p).clone();
-                        np.path.push(PathElem::Field(i));
+                        np.push(PathElem::Field(i));
                         Value::Ref(Rc::new(np))
                     }
                     v => tr!(Err(type_err("reference", v))),
@@ -2412,19 +2443,15 @@ impl<'p> Vm<'p> {
             }
             Op::RefIndex(d, s, i) => {
                 let idx = tr!(self.int_at(r!(i))) as u64 as usize;
-                let p = match &self.stack[r!(s)] {
-                    Value::Ref(p) => (**p).clone(),
+                let (mut np, len) = match &self.stack[r!(s)] {
+                    Value::Ref(p) => match self.slice_place(p) {
+                        Some((slice, len)) => ((*slice).clone(), len),
+                        None => ((**p).clone(), tr!(self.vec_len(p))),
+                    },
                     v => tr!(Err(type_err("reference", v))),
                 };
-                let len = match tr!(self.load_place(&p)) {
-                    Value::Vec(h) => h.v.len(),
-                    v => tr!(Err(type_err("vec", &v))),
-                };
-                if idx >= len {
-                    tr!(Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", len, idx))));
-                }
-                let mut np = p;
-                np.path.push(PathElem::Index(idx));
+                tr!(check_index(len, idx));
+                np.push(PathElem::Index(idx));
                 self.stack[r!(d)] = Value::Ref(Rc::new(np));
             }
             Op::StoreRef(rr, s) => {
@@ -2513,10 +2540,52 @@ impl<'p> Vm<'p> {
 }
 
 fn index_vec(v: &[Value], idx: usize) -> VResult<Value> {
-    match v.get(idx) {
-        Some(x) => Ok(x.clone()),
-        None => Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", v.len(), idx))),
+    check_index(v.len(), idx)?;
+    Ok(v[idx].clone())
+}
+
+fn check_index(len: usize, idx: usize) -> VResult<()> {
+    if idx >= len {
+        return Err(Trap::panic(format!("index out of bounds: the len is {} but the index is {}", len, idx)));
     }
+    Ok(())
+}
+
+fn dangling() -> Trap {
+    Trap::panic("dangling reference")
+}
+
+/// The value at the end of a path without references inside it.
+fn read_path(mut cur: &Value, path: &[PathElem]) -> VResult<Value> {
+    for el in path {
+        if let (Value::Vec(h), PathElem::Slice(lo, hi)) = (cur, el) {
+            return Ok(Value::vec(h.v.get(*lo..*hi).ok_or_else(dangling)?.to_vec()));
+        }
+        cur = step(cur, el).ok_or_else(dangling)?;
+    }
+    Ok(cur.clone())
+}
+
+/// Change the value at the end of a path. A slice is lent as a vector of its
+/// own: its elements move out, `f` works on them and they move back. (`f` may
+/// also take that vector and put it back in a second call, see `CallSwap`.)
+fn write_path<R>(mut cur: &mut Value, path: &[PathElem], f: impl FnOnce(&mut Value) -> VResult<R>) -> VResult<R> {
+    for el in path {
+        if let PathElem::Slice(lo, hi) = el {
+            let Value::Vec(h) = cur else { return Err(dangling()) };
+            let window = Rc::make_mut(h).v.get_mut(*lo..*hi).ok_or_else(dangling)?;
+            let mut part = Value::vec(window.iter_mut().map(std::mem::take).collect());
+            let result = f(&mut part);
+            if let Value::Vec(h) = &mut part {
+                for (slot, v) in window.iter_mut().zip(&mut Rc::make_mut(h).v) {
+                    *slot = std::mem::take(v);
+                }
+            }
+            return result;
+        }
+        cur = step_mut(cur, el).ok_or_else(dangling)?;
+    }
+    f(cur)
 }
 
 /// Does a value (shallowly) contain something whose drop is observable?

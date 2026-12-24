@@ -96,7 +96,7 @@ fn place_of(v: &Value) -> VResult<Place> {
 }
 fn sub_ref(p: &Place, e: PathElem) -> Value {
     let mut np = p.clone();
-    np.path.push(e);
+    np.push(e);
     Value::Ref(Rc::new(np))
 }
 fn charge_mem(bytes: u64) -> VResult<()> {
@@ -2416,6 +2416,14 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 v => Err(type_err("slice", v)),
             }
         }),
+        "index.slice_mut" => n(|vm, a, _| {
+            let r = vm.raw(a, 0);
+            let place = place_of(&r)?;
+            let len = vm.vec_len(&place)?;
+            let (lo, hi) = range_bounds(&vm.arg(a, 1)?, len)?;
+            check_slice_range(lo, hi, len)?;
+            Ok(sub_ref(&place, PathElem::Slice(lo, hi)))
+        }),
         "index.map" => n(|vm, a, _| {
             let m = vm.arg(a, 0)?;
             let k = vm.arg(a, 1)?;
@@ -3384,22 +3392,113 @@ fn slice_native(m: &str) -> Option<NativeFn> {
             }
             Ok(Value::vec(out))
         }),
-        "copy_from_slice" | "clone_from_slice" => n(|vm, a, _| {
+        "copy_from_slice" | "clone_from_slice" => {
+            fn f(vm: &mut Vm, a: Args, mismatch: fn(usize, usize) -> String) -> VResult<Value> {
+                let r = vm.raw(a, 0);
+                let src = vv(&vm.arg(a, 1)?)?;
+                vm.charge(src.v.len() as u64 / 8)?;
+                vec_mut(vm, &r, |v| {
+                    if v.len() != src.v.len() {
+                        return Err(Trap::panic(mismatch(src.v.len(), v.len())));
+                    }
+                    v.clone_from_slice(&src.v);
+                    Ok(())
+                })?;
+                Ok(Value::Unit)
+            }
+            if m == "copy_from_slice" {
+                n(|vm, a, _| {
+                    f(vm, a, |src, dst| {
+                        format!("copy_from_slice: source slice length ({src}) does not match destination slice length ({dst})")
+                    })
+                })
+            } else {
+                n(|vm, a, _| f(vm, a, |_, _| "destination and source slices have different lengths".to_string()))
+            }
+        }
+        "copy_within" => n(|vm, a, _| {
             let r = vm.raw(a, 0);
-            let src = vv(&vm.arg(a, 1)?)?;
+            let range = vm.arg(a, 1)?;
+            let dest = usz(&vm.arg(a, 2)?)?;
+            let len = vm.vec_len(&place_of(&r)?)?;
+            let (lo, hi) = range_bounds(&range, len)?;
+            check_slice_range(lo, hi, len)?;
+            if dest > len - (hi - lo) {
+                return Err(Trap::panic("dest is out of bounds"));
+            }
+            vm.charge((hi - lo) as u64 / 8)?;
             vec_mut(vm, &r, |v| {
-                if v.len() != src.v.len() {
-                    return Err(Trap::panic(format!(
-                        "source slice length ({}) does not match destination slice length ({})",
-                        src.v.len(),
-                        v.len()
-                    )));
-                }
-                v.clone_from_slice(&src.v);
+                let moved = v[lo..hi].to_vec();
+                v[dest..dest + moved.len()].clone_from_slice(&moved);
                 Ok(())
             })?;
             Ok(Value::Unit)
         }),
+        "swap_with_slice" => n(|vm, a, _| {
+            let (r, other) = (vm.raw(a, 0), vm.raw(a, 1));
+            let theirs = vv(&vm.deref(&other)?)?;
+            vm.charge(theirs.v.len() as u64 / 4)?;
+            let ours = vec_mut(vm, &r, |v| {
+                if v.len() != theirs.v.len() {
+                    return Err(Trap::panic("destination and source slices have different lengths"));
+                }
+                Ok(std::mem::replace(v, theirs.v.clone()))
+            })?;
+            vec_mut(vm, &other, |v| {
+                *v = ours;
+                Ok(())
+            })?;
+            Ok(Value::Unit)
+        }),
+        "as_mut_slice" => n(|vm, a, _| Ok(vm.raw(a, 0))),
+        "split_at_mut" => n(|vm, a, _| {
+            let place = place_of(&vm.raw(a, 0))?;
+            let mid = usz(&vm.arg(a, 1)?)?;
+            let len = vm.vec_len(&place)?;
+            if mid > len {
+                return Err(Trap::panic("mid > len"));
+            }
+            Ok(Value::tuple(vec![sub_ref(&place, PathElem::Slice(0, mid)), sub_ref(&place, PathElem::Slice(mid, len))]))
+        }),
+        "split_first_mut" | "split_last_mut" => {
+            fn f(vm: &mut Vm, a: Args, last: bool) -> VResult<Value> {
+                let place = place_of(&vm.raw(a, 0))?;
+                let len = vm.vec_len(&place)?;
+                if len == 0 {
+                    return Ok(Value::none());
+                }
+                let (one, rest) = if last { (len - 1, (0, len - 1)) } else { (0, (1, len)) };
+                Ok(Value::some(Value::tuple(vec![
+                    sub_ref(&place, PathElem::Index(one)),
+                    sub_ref(&place, PathElem::Slice(rest.0, rest.1)),
+                ])))
+            }
+            if m == "split_last_mut" {
+                n(|vm, a, _| f(vm, a, true))
+            } else {
+                n(|vm, a, _| f(vm, a, false))
+            }
+        }
+        "chunks_mut" | "chunks_exact_mut" => {
+            fn f(vm: &mut Vm, a: Args, exact: bool) -> VResult<Value> {
+                let place = place_of(&vm.raw(a, 0))?;
+                let size = usz(&vm.arg(a, 1)?)?;
+                if size == 0 {
+                    return Err(Trap::panic("chunk size must be non-zero"));
+                }
+                let len = vm.vec_len(&place)?;
+                let count = if exact { len / size } else { len.div_ceil(size) };
+                vm.charge(count as u64)?;
+                charge_mem((count as u64).saturating_mul(4 * SLOT as u64))?;
+                let chunk = |i: usize| sub_ref(&place, PathElem::Slice(i * size, len.min((i + 1) * size)));
+                Ok(seq((0..count).map(chunk).collect()))
+            }
+            if m == "chunks_exact_mut" {
+                n(|vm, a, _| f(vm, a, true))
+            } else {
+                n(|vm, a, _| f(vm, a, false))
+            }
+        }
         "join" => n(|vm, a, _| {
             let v = vv(&vm.arg(a, 0)?)?;
             let sep = sv(&vm.arg(a, 1)?)?;

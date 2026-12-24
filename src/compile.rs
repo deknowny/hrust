@@ -1160,6 +1160,17 @@ impl<'a> Compiler<'a> {
                 if matches!(bt, Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _)) {
                     return Err(Diag::new("H006", "cannot assign through an index of a map (use `get_mut` or `entry`)", e.pos));
                 }
+                if matches!(i.kind, ExprKind::Range(..)) && !matches!(bt, Ty::Str | Ty::App(Con::String, _)) {
+                    // `v[a..b]` as a place: a reference to that part of the vector
+                    let base = self.alloc_n(2);
+                    let br = self.place_ref(b)?;
+                    self.emit(Op::Move(base, br));
+                    self.expr(i, base + 1)?;
+                    let r = self.alloc();
+                    let id = self.nat("index.slice_mut", *bpos)?;
+                    self.emit_at(Op::Native(id, base, 2, r, 0), *bpos);
+                    return Ok(PlaceC::Ref(r));
+                }
                 let br = self.place_ref(b)?;
                 let ir = self.expr_tmp(i)?;
                 let r = self.alloc();

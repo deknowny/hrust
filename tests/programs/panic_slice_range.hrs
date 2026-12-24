@@ -1,0 +1,5 @@
+fn main() {
+    let mut v = vec![0u8; 3];
+    let end = v.len() + 2;
+    v[2..end].fill(1);
+}

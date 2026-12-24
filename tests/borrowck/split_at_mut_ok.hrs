@@ -1,0 +1,12 @@
+// rustc: ok
+fn main() {
+    let mut v = vec![1, 2, 3, 4];
+    let (left, right) = v.split_at_mut(2);
+    left[0] = right[0];
+    right[1] = left[1];
+    v.push(5);
+    for part in v.chunks_mut(2) {
+        part[0] = 0;
+    }
+    println!("{:?}", v);
+}

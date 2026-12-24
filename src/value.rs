@@ -402,6 +402,9 @@ pub enum PathElem {
     Field(u32),
     Index(usize),
     Key(Value),
+    /// Elements `lo..hi` of a vector: what `&mut v[lo..hi]` refers to. Always
+    /// the last element of a path (see `Place::push`).
+    Slice(usize, usize),
 }
 
 /// `&mut` reference: an absolute stack slot (or, when `cell` is set, the
@@ -421,6 +424,27 @@ impl Place {
     }
     pub fn of_cell(c: Rc<HCell>) -> Place {
         Place { root: 0, fiber: 0, path: vec![], cell: Some(c) }
+    }
+    /// Go one step further into the place. A step inside a slice becomes a
+    /// step inside the vector it is part of.
+    #[inline]
+    pub fn push(&mut self, el: PathElem) {
+        if let Some(PathElem::Slice(lo, _)) = self.path.last() {
+            let el = match el {
+                PathElem::Index(i) => PathElem::Index(lo + i),
+                PathElem::Slice(from, to) => PathElem::Slice(lo + from, lo + to),
+                other => other,
+            };
+            self.path.pop();
+            self.path.push(el);
+            return;
+        }
+        self.path.push(el);
+    }
+    pub fn extend(&mut self, path: &[PathElem]) {
+        for el in path {
+            self.push(el.clone());
+        }
     }
 }
 

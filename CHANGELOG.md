@@ -31,6 +31,7 @@ The first stable release aligns the supported APIs and execution behavior with R
 
 ### Fixed
 
+- `&mut v[a..b]` is a reference to that part of the vector or array. Changing it (`v[1..3].copy_from_slice(..)`, `.sort()`, `.fill(..)`, `for x in &mut v[1..]`, passing it to a function) used to stop the run with an internal error. Added `split_at_mut`, `split_first_mut`, `split_last_mut`, `chunks_mut`, `chunks_exact_mut`, `copy_within`, `swap_with_slice` and `as_mut_slice`.
 - On Unix, process polling, process signals and CLI signal handling use the system ABI. `rustix` and `signal-hook` are no longer Cargo dependencies.
 - Long function bodies and long `else if` chains compiled in quadratic time (20 000 statements: minutes); the borrow checker is now linear in the length of a body.
 - Released earlier as 0.1 sandbox fixes (#54): `--allow-fs` could be left through symlinks; a grant through a symlinked prefix (`/tmp` on macOS) did not match; deeply nested programs aborted the host with a stack overflow (now H010 past 512 levels).
