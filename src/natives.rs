@@ -297,9 +297,8 @@ fn denied_io(message: String) -> Value {
 
 fn child_op(vm: &mut Vm, args: Args, operation: impl FnOnce(&mut crate::process_ops::Process) -> std::io::Result<Value>) -> VResult<Value> {
     let token = int(&vm.arg(args, 0)?)? as u64;
-    let result = vm.off_cpu(|vm| {
-        vm.processes.get(token).and_then(|process| operation(&mut process.lock().unwrap_or_else(|e| e.into_inner())))
-    })?;
+    let result =
+        vm.off_cpu(|vm| vm.processes.get(token).and_then(|process| operation(&mut process.lock().unwrap_or_else(|e| e.into_inner()))))?;
     Ok(io_res(result))
 }
 

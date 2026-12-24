@@ -33,7 +33,11 @@ pub(crate) struct Settings {
 
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("AsyncSettings").field("custom_timer", &self.timer.is_some()).field("virtual_sleep", &self.virtual_sleep).field("pool", &self.pool).finish()
+        f.debug_struct("AsyncSettings")
+            .field("custom_timer", &self.timer.is_some())
+            .field("virtual_sleep", &self.virtual_sleep)
+            .field("pool", &self.pool)
+            .finish()
     }
 }
 
