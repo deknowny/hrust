@@ -295,9 +295,11 @@ fn denied_io(message: String) -> Value {
     Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, message)))
 }
 
-fn child_op(vm: &Vm, args: Args, operation: impl FnOnce(&mut crate::process_ops::Process) -> std::io::Result<Value>) -> VResult<Value> {
+fn child_op(vm: &mut Vm, args: Args, operation: impl FnOnce(&mut crate::process_ops::Process) -> std::io::Result<Value>) -> VResult<Value> {
     let token = int(&vm.arg(args, 0)?)? as u64;
-    let result = vm.processes.get(token).and_then(|process| operation(&mut process.lock().unwrap_or_else(|e| e.into_inner())));
+    let result = vm.off_cpu(|vm| {
+        vm.processes.get(token).and_then(|process| operation(&mut process.lock().unwrap_or_else(|e| e.into_inner())))
+    })?;
     Ok(io_res(result))
 }
 
@@ -1168,13 +1170,15 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             cmd.stdout(if mout == 3 { Stdio::null() } else { Stdio::piped() });
             cmd.stderr(if merr == 3 { Stdio::null() } else { Stdio::piped() });
             vm.flush();
-            let out = cmd.spawn().and_then(|mut child| {
-                if let Some(mut w) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = w.write_all(&stdin);
-                }
-                child.wait_with_output()
-            });
+            let out = vm.off_cpu(|_| {
+                cmd.spawn().and_then(|mut child| {
+                    if let Some(mut w) = child.stdin.take() {
+                        use std::io::Write;
+                        let _ = w.write_all(&stdin);
+                    }
+                    child.wait_with_output()
+                })
+            })?;
             let out = match out {
                 Ok(o) => o,
                 Err(e) => return Ok(Value::err(io_err(&e))),
@@ -1333,7 +1337,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 return Ok(Value::err(io_err(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, m))));
             }
             vm.charge(10_000)?;
-            Ok(match tcp_connect(&host, port, ms) {
+            Ok(match vm.off_cpu(|_| tcp_connect(&host, port, ms))? {
                 Ok(s) => Value::ok(Value::Int(add_socket(vm, Sock::Tcp(s)) as i64)),
                 Err(e) => Value::err(io_err(&e)),
             })
@@ -1354,7 +1358,8 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                 }
             };
             vm.charge(100_000)?;
-            Ok(match tcp_connect(&host, port, ms).and_then(|s| tls.connect(host.trim_start_matches('[').trim_end_matches(']'), s)) {
+            let server = host.trim_start_matches('[').trim_end_matches(']');
+            Ok(match vm.off_cpu(|_| tcp_connect(&host, port, ms).and_then(|s| tls.connect(server, s)))? {
                 Ok(t) => Value::ok(Value::Int(add_socket(vm, Sock::Tls(t)) as i64)),
                 Err(e) => Value::err(io_err(&e)),
             })
@@ -1364,10 +1369,10 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let data: Vec<u8> = vv(&vm.arg(a, 1)?)?.v.iter().map(|x| int(x).map(|b| b as u8)).collect::<VResult<_>>()?;
             vm.charge(data.len() as u64 / 16 + 100)?;
             use std::io::Write;
-            let r = match vm.sockets.get_mut(&id) {
+            let r = vm.off_cpu(|vm| match vm.sockets.get_mut(&id) {
                 Some(s) => s.write_all(&data).map(|_| data.len()),
                 None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
-            };
+            })?;
             Ok(io_res(r.map(|n| Value::Int(n as i64))))
         }),
         "rt.tcp_read" => n(|vm, a, _| {
@@ -1375,7 +1380,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let max = (int(&vm.arg(a, 1)?)? as usize).min(1 << 20);
             vm.charge(max as u64 / 16 + 100)?;
             use std::io::Read;
-            let r = match vm.sockets.get_mut(&id) {
+            let r = vm.off_cpu(|vm| match vm.sockets.get_mut(&id) {
                 Some(s) => {
                     let mut buf = vec![0u8; max];
                     s.read(&mut buf).map(|n| {
@@ -1384,7 +1389,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
                     })
                 }
                 None => Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "socket is closed")),
-            };
+            })?;
             match r {
                 Ok(b) => {
                     charge_mem((b.len() * SLOT) as u64)?;
@@ -1478,7 +1483,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             let r = vm.raw(a, 1);
             vm.flush();
             let mut line = String::new();
-            let res = std::io::stdin().read_line(&mut line);
+            let res = vm.off_cpu(|_| std::io::stdin().read_line(&mut line))?;
             match res {
                 Ok(nr) => {
                     str_mut(vm, &r, |s| {
@@ -1494,7 +1499,7 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
             use std::io::Read;
             let r = vm.raw(a, 1);
             let mut all = String::new();
-            let res = std::io::stdin().read_to_string(&mut all);
+            let res = vm.off_cpu(|_| std::io::stdin().read_to_string(&mut all))?;
             match res {
                 Ok(nr) => {
                     str_mut(vm, &r, |s| {
@@ -1509,14 +1514,12 @@ pub fn lookup(key: &str) -> Option<NativeFn> {
         "stdin.lines" => n(|vm, _, _| {
             use std::io::BufRead;
             vm.flush();
-            let mut items = vec![];
-            for l in std::io::stdin().lock().lines() {
-                items.push(match l {
-                    Ok(s) => Value::ok(Value::str(s)),
-                    Err(e) => Value::err(io_err(&e)),
-                });
-            }
-            Ok(seq(items))
+            let lines: Vec<_> = vm.off_cpu(|_| std::io::stdin().lock().lines().collect())?;
+            let items = lines.into_iter().map(|l| match l {
+                Ok(s) => Value::ok(Value::str(s)),
+                Err(e) => Value::err(io_err(&e)),
+            });
+            Ok(seq(items.collect()))
         }),
         "stdin.lock" | "stdout.lock" => n(|_, _, _| Ok(Value::Unit)),
         "stdout.flush" => n(|vm, _, _| {

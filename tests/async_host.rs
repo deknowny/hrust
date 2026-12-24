@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hrust::engine::{Engine, Exit, HostType, HostValue, Interrupt, Script};
+use hrust::engine::{CpuPool, Engine, Exit, HostType, HostValue, Interrupt, Script};
 use tokio::sync::{Barrier, Notify};
 
 const WATCHDOG: Duration = Duration::from_secs(10);
@@ -285,4 +285,133 @@ async fn sleep_parks_only_the_calling_fiber() {
     let out = tokio::time::timeout(WATCHDOG, engine.run_async(&script, &[])).await.unwrap();
     assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
     assert_eq!(out.stdout, b"other\nawake\n");
+}
+
+#[tokio::test]
+async fn a_cpu_pool_bounds_how_many_scripts_compute() {
+    let pool = CpuPool::new(2).quantum(1_000);
+    let mut engine = Engine::new();
+    engine.cpu_pool(&pool);
+    let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let seen = most.clone();
+    // a synchronous host function runs during the script's turn
+    engine.register_fn("host::compute", &[], HostType::Unit, move |_| {
+        seen.fetch_max(inside.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(2));
+        inside.fetch_sub(1, Ordering::SeqCst);
+        Ok(HostValue::Unit)
+    });
+    let script = compile(
+        &engine,
+        r#"fn main() {
+            let mut sum = 0u64;
+            for round in 0..5u64 {
+                host::compute().unwrap();
+                for i in 0..5_000u64 { sum += i ^ round; }
+            }
+            println!("{}", sum);
+        }"#,
+        "ceiling.hrs",
+    );
+    let expected = engine.run(&script, &[]);
+    most.store(0, Ordering::SeqCst);
+    let tasks = (0..8).map(|_| tokio::spawn(engine.run_async(&script, &[]))).collect::<Vec<_>>();
+    for task in tasks {
+        let out = tokio::time::timeout(WATCHDOG, task).await.unwrap().unwrap();
+        assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
+        assert_eq!((out.stdout, out.fuel_used), (expected.stdout.clone(), expected.fuel_used));
+    }
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_endless_loop_shares_its_turn() {
+    let mut engine = Engine::new();
+    engine.fuel(u64::MAX).cpu_pool(&CpuPool::new(1).quantum(10_000));
+    let started = Arc::new(Notify::new());
+    let entered = started.clone();
+    engine.register_fn("host::started", &[], HostType::Unit, move |_| {
+        entered.notify_one();
+        Ok(HostValue::Unit)
+    });
+    let spin = compile(&engine, "fn main() { host::started().unwrap(); loop {} }", "spin.hrs");
+    let short = compile(&engine, r#"fn main() { let mut n = 0; while n < 100_000 { n += 1; } println!("{}", n); }"#, "short.hrs");
+    let endless = tokio::spawn(engine.run_async(&spin, &[]));
+    tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
+    let out = tokio::time::timeout(WATCHDOG, engine.run_async(&short, &[])).await.unwrap();
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.stderr);
+    assert_eq!(out.stdout, b"100000\n");
+    assert!(!endless.is_finished());
+    endless.abort();
+}
+
+#[tokio::test]
+async fn a_waiting_script_holds_no_turn() {
+    let mut engine = Engine::new();
+    engine.cpu_pool(&CpuPool::new(1));
+    let (started, open) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (entered, opened) = (started.clone(), open.clone());
+    engine.async_fn("host::wait", &[], HostType::Int, move |_| {
+        let (entered, opened) = (entered.clone(), opened.clone());
+        async move {
+            entered.notify_one();
+            opened.notified().await;
+            Ok(HostValue::Int(7))
+        }
+    });
+    // parked at the top level and inside a native callback
+    let waits = compile(
+        &engine,
+        r#"fn main() {
+            let first = host::wait().unwrap();
+            let rest: Vec<i64> = vec![1i64].into_iter().map(|n| n + host::wait().unwrap()).collect();
+            println!("{} {:?}", first, rest);
+        }"#,
+        "waits.hrs",
+    );
+    let quick = compile(&engine, r#"fn main() { println!("quick"); }"#, "quick.hrs");
+    let parked = tokio::spawn(engine.run_async(&waits, &[]));
+    for _ in 0..2 {
+        tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
+        let out = tokio::time::timeout(WATCHDOG, engine.run_async(&quick, &[])).await.unwrap();
+        assert_eq!(out.stdout, b"quick\n", "{}", out.stderr);
+        open.notify_one();
+    }
+    let out = tokio::time::timeout(WATCHDOG, parked).await.unwrap().unwrap();
+    assert_eq!(out.stdout, b"7 [8]\n", "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn a_queued_script_can_time_out_or_be_cancelled() {
+    let mut engine = Engine::new();
+    engine.cpu_pool(&CpuPool::new(1));
+    let started = Arc::new(Notify::new());
+    let entered = started.clone();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    engine.register_fn("host::hold", &[], HostType::Unit, move |_| {
+        entered.notify_one();
+        gate.lock().unwrap().recv().map(|()| HostValue::Unit).map_err(|error| error.to_string())
+    });
+    let hold = compile(&engine, "fn main() { host::hold().unwrap(); }", "hold.hrs");
+    let quick = compile(&engine, r#"fn main() { println!("quick"); }"#, "quick.hrs");
+    let holder = tokio::spawn(engine.run_async(&hold, &[]));
+    tokio::time::timeout(WATCHDOG, started.notified()).await.unwrap();
+
+    let mut limited = engine.clone();
+    limited.timeout(Duration::from_millis(50));
+    let out = tokio::time::timeout(WATCHDOG, limited.run_async(&quick, &[])).await.unwrap();
+    assert_eq!((out.exit, out.fuel_used), (Exit::Timeout, 0), "{}", out.stderr);
+    assert!(out.stdout.is_empty());
+
+    let queued = tokio::spawn(engine.run_async(&quick, &[]));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!queued.is_finished());
+    queued.abort();
+    assert!(queued.await.unwrap_err().is_cancelled());
+
+    open.send(()).unwrap();
+    assert_eq!(tokio::time::timeout(WATCHDOG, holder).await.unwrap().unwrap().exit, Exit::Code(0));
+    let out = tokio::time::timeout(WATCHDOG, engine.run_async(&quick, &[])).await.unwrap();
+    assert_eq!(out.stdout, b"quick\n", "{}", out.stderr);
 }

@@ -29,6 +29,7 @@ impl Engine {
     pub fn fuel(&mut self, steps: u64) -> &mut Engine;               // u64::MAX = unlimited
     pub fn memory(&mut self, bytes: u64) -> &mut Engine;
     pub fn timeout(&mut self, limit: Duration) -> &mut Engine;
+    pub fn cpu_pool(&mut self, pool: &CpuPool) -> &mut Engine;       // run_async: how many scripts compute at once
     pub fn tls(&mut self, connector: Arc<dyn TlsConnector>) -> &mut Engine;
     pub fn register_fn<F>(&mut self, path: &str, params: &[HostType], ret: HostType, body: F) -> &mut Engine
     where
@@ -144,6 +145,38 @@ own channel. `stdin`, sockets and synchronous host functions still perform
 blocking I/O on the VM worker. Such a call must return before the worker can
 stop. `.hsnap` snapshots are available through the synchronous runner. Async
 runs do not serialize live host futures or timer waits.
+
+### Limiting CPU use
+
+By default every async run computes as soon as it can, so many busy scripts can
+use every core. A `CpuPool` sets a ceiling. Clones share it, so one pool can
+cover several engines:
+
+```rust
+use hrust::engine::{CpuPool, Engine};
+
+let pool = CpuPool::new(2).quantum(200_000); // two scripts compute at once
+let mut engine = Engine::new();
+engine.cpu_pool(&pool);
+```
+
+- A script that has used its quantum of fuel steps (1 000 000 by default) lets
+  the next one in the queue compute. An endless loop slows the others down but
+  does not stop them.
+- A script holds no turn while it sleeps, awaits an `async_fn`, waits for a
+  child process, or blocks on a socket or stdin. Its variables and call stack
+  stay in place, also inside a callback such as `iter.map(..)`.
+- A synchronous host function runs during the script's turn. Use `async_fn` for
+  calls that wait.
+- The queue is first come, first served across all runs. It has no priorities
+  or per-user shares. `Outcome::fuel_used` is there for your own accounting.
+- Queueing counts towards `Engine::timeout` and spends no fuel. Dropping the
+  run's future removes it from the queue.
+
+The turn passes at the same checkpoints as the other limits, so one long
+built-in call, such as sorting a large vector, can overrun its quantum. Each
+run still has its own worker thread. Limit the number of runs in the host if
+you expect thousands. `Engine::run` ignores the pool.
 
 ### Permissions
 
