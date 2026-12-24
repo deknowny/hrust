@@ -3468,10 +3468,7 @@ fn slice_native(m: &str) -> Option<NativeFn> {
                     return Ok(Value::none());
                 }
                 let (one, rest) = if last { (len - 1, (0, len - 1)) } else { (0, (1, len)) };
-                Ok(Value::some(Value::tuple(vec![
-                    sub_ref(&place, PathElem::Index(one)),
-                    sub_ref(&place, PathElem::Slice(rest.0, rest.1)),
-                ])))
+                Ok(Value::some(Value::tuple(vec![sub_ref(&place, PathElem::Index(one)), sub_ref(&place, PathElem::Slice(rest.0, rest.1))])))
             }
             if m == "split_last_mut" {
                 n(|vm, a, _| f(vm, a, true))
