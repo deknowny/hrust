@@ -195,6 +195,3 @@ and a snapshot safe point, which the native callback path is not.
 - **fib** (1.1× CPython, runner-dependent). Calls: frame push/pop, fuel at
   entry, register clearing. P7 (unboxed scalar registers) is the remaining
   lever.
-- Natives still compare `Value::Int` as `i64`: `max`/`min`, `sort_by_key`
-  with u64 keys above `i64::MAX` and BTreeMap order of such keys are wrong
-  (pre-existing; `sort` is fixed).

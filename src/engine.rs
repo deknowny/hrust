@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use crate::async_host::{self, AsyncBody};
 use crate::bytecode::Program;
+pub use crate::cpu::CpuPool;
 use crate::diag::{Diag, Pos};
 use crate::perms::Permissions;
 use crate::types::{FloatTy, IntTy, Ty};
@@ -345,6 +346,15 @@ impl Engine {
     /// Advance the virtual clock immediately in async runs, as in [`Engine::run`].
     pub fn virtual_async_sleep(&mut self, enabled: bool) -> &mut Engine {
         self.async_settings.virtual_sleep = enabled;
+        self
+    }
+
+    /// Compute only while `pool` has a free turn, in [`Engine::run_async`].
+    /// Scripts that sleep, await a host function or block in the operating
+    /// system hold no turn. Waiting for a turn counts towards
+    /// [`Engine::timeout`] and spends no fuel. [`Engine::run`] ignores the pool.
+    pub fn cpu_pool(&mut self, pool: &CpuPool) -> &mut Engine {
+        self.async_settings.pool = Some(pool.clone());
         self
     }
 

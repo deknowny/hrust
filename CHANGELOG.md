@@ -21,6 +21,7 @@ The first stable release aligns the supported APIs and execution behavior with R
 ### Added
 
 - `Engine::run_async` and `Engine::async_fn` for host futures, async `std::thread::sleep`, and `Engine::set_interrupt` for both run modes. The VM supplies a real timer by default. Embeddings can supply their own timer, enable `tokio-timer`, or opt into virtual sleep. [Async embedding](docs/embedding.md#async-host-functions)
+- `CpuPool` and `Engine::cpu_pool` limit how many async runs compute at once. Scripts take turns by fuel steps and hold no turn while they wait. [Limiting CPU use](docs/embedding.md#limiting-cpu-use)
 - `std::path` (`Path`, `PathBuf`, `StripPrefixError`), `std::ffi` (`OsStr`, `OsString`), `std::fs::File` with `io::Read` / `io::Write` (and `write!` / `writeln!`), `io::BufReader<File>` with `read_line` / `lines`, `fs::read_dir` (`DirEntry`), `fs::metadata` / `symlink_metadata` (`Metadata`, `FileType`); every `std::fs` function takes any `AsRef<Path>`. `File::open`, `read_dir`, `metadata` and `Path::exists` & co. need `--allow-read`, `File::create` `--allow-write`; in a cargo build `hrust-std` checks `File`, `read_dir` and `metadata` too. [Filesystem API](docs/reference.md#6-modes-and-permissions)
 - H013 names the access a `std::fs` call needs: a read needs `--allow-read`, a write `--allow-write` (it used to accept either flag for both).
 - `hrust FILE.hrs` runs a file; a `#!/usr/bin/env -S hrust run --allow-read` first line makes a script executable.

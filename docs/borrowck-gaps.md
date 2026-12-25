@@ -1,6 +1,6 @@
 # Borrow checker: known differences from rustc
 
-The borrow checker (`src/borrowck.rs` over `src/mir.rs`, spec §3.2) aims to
+The borrow checker (`src/borrowck.rs` over `src/mir.rs`) aims to
 give rustc's verdict on every program of `tests/borrowck` and to accept every
 program of `tests/programs`. This file lists where it is known to differ.
 **Stricter** = hrust rejects a program rustc accepts (allowed if listed here);
@@ -21,14 +21,6 @@ program of `tests/programs`. This file lists where it is known to differ.
 
 ## More lenient than rustc
 
-- **`&mut` references are treated as `Copy`** when used by value. rustc
-  inserts implicit reborrows in most of these positions; `let a = r; let b = r;`
-  with `r: &mut T` is accepted by hrust and rejected by rustc (E0382).
-- **Closure captures** are by shared or mutable reference (non-`move`) or by
-  value (`move`). A non-`move` closure that consumes a captured variable
-  (rustc captures it by value) is modelled as borrowing it.
-- **Struct update syntax** `S { a, ..base }` reads `base` instead of moving its
-  remaining non-`Copy` fields.
 - **Or-patterns** bind from their first alternative.
 - **Reference levels inside built-in containers** are partly lost when a
   reference is stored in a type variable that was first bound to the value
@@ -36,7 +28,7 @@ program of `tests/programs`. This file lists where it is known to differ.
 
 ## Other differences
 
-- **Coherence** (E0119, spec §3.1): overlap is checked by unifying impl
+- **Coherence** (E0119): overlap is checked by unifying impl
   headers, as rustc does. Bounds with generic trait arguments
   (`T: Conv<i32>`) are compared by trait only, and a std-trait bound on a
   type with parameters (`Vec<U>: Display`) is assumed to possibly hold, so
@@ -61,8 +53,8 @@ program of `tests/programs`. This file lists where it is known to differ.
   there). As everywhere, `check` reports the first type error of a function
   body only, so a body with an error in an argument and another in the macro
   body gives one error where rustc gives both.
-- **Syntax errors** are all reported with rustc's main recoveries (see spec
-  §8); rustc has more special cases (`if` without a block, a missing `,`
+- **Syntax errors** are all reported with rustc's main recoveries;
+  rustc has more special cases (`if` without a block, a missing `,`
   between struct fields or match arms followed by more of them, ...), where
   hrust may report a different number of errors. Messages of the form
   "expected one of ..." list rustc's tokens only where rustc's list is known

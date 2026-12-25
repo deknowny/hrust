@@ -27,6 +27,7 @@ pub mod bytecode;
 pub mod check;
 #[doc(hidden)]
 pub mod compile;
+mod cpu;
 pub mod diag;
 pub mod engine;
 #[doc(hidden)]
