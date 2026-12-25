@@ -6,7 +6,6 @@ description = "The hrust_os battery of hrust (batteries/hrust_os.hrs) as a Rust 
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/deknowny/hrust"
 rust-version = "1.89"
-publish = false
 
 [lib]
 name = "hrust_os"

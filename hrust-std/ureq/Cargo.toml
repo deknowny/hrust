@@ -6,7 +6,6 @@ description = "The ureq battery of hrust (batteries/ureq.hrs) as a Rust crate"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/deknowny/hrust"
 rust-version = "1.89"
-publish = false
 
 [lib]
 name = "ureq"
