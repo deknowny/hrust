@@ -2,7 +2,7 @@
 
 hrust follows [semantic versioning](https://semver.org/) from 1.0: the language subset, the CLI flags and the `Engine` API are stable; the snapshot format, the bytecode and the items hidden from the documentation are not.
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-25)
 
 The first stable release aligns the supported APIs and execution behavior with Rust. [Known differences](docs/borrowck-gaps.md).
 

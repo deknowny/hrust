@@ -10,8 +10,6 @@ readme = "README.md"
 keywords = ["rust", "interpreter", "sandbox", "scripting", "embedded"]
 categories = ["development-tools", "compilers"]
 exclude = ["benches/", "tests/", ".github/"]
-# published by hand after the owner's "ok"
-publish = false
 
 [features]
 tokio-timer = ["dep:tokio"]

@@ -7,12 +7,12 @@
 
 ## Try it
 
-Build the current 1.0 development version with Rust 1.89 or newer.
+Install with Rust 1.89 or newer, and take the examples from the repository.
 
 ```sh
+cargo install --locked hrust-cli
 git clone https://github.com/deknowny/hrust.git
 cd hrust
-cargo install --locked --path hrust-cli
 ```
 
 Run the word-count example with read access to a single file. [Script source](examples/count.hrs)
@@ -48,9 +48,15 @@ error: aborting due to 1 previous error
 
 ## Install
 
-The source build above works on Linux, macOS and Windows. The 1.0 release workflow targets Linux x86_64 and aarch64, macOS Apple silicon and Intel, and Windows x86_64. The release page is where the prebuilt archives and `install.sh` will appear. A prebuilt `hrust` runs without a Rust toolchain. [Releases](https://github.com/deknowny/hrust/releases)
+`cargo install --locked hrust-cli` works on Linux, macOS and Windows. A prebuilt `hrust` runs without a Rust toolchain. On Linux and macOS, x86_64 and aarch64:
 
-For HTTPS in `ureq`, build the CLI with `cargo install --locked --path hrust-cli --features tls`. The `tls` feature adds 15 external crates on Linux and macOS and 14 on Windows x86_64, including build dependencies. For a native script build, enable `tls` on `hrust-std-ureq`.
+```sh
+curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh
+```
+
+The archive for Windows x86_64 is on the release page. [Releases](https://github.com/deknowny/hrust/releases)
+
+For HTTPS in `ureq`, build the CLI with `cargo install --locked hrust-cli --features tls`. The `tls` feature adds 15 external crates on Linux and macOS and 14 on Windows x86_64, including build dependencies. For a native script build, enable `tls` on `hrust-std-ureq`.
 
 ## Usage
 
