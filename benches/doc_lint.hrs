@@ -1028,7 +1028,7 @@ mod registry {
         let registry_path = crate::REGISTRY;
         let mut roots = crate::rules::path_roots();
         roots.push("AGENTS.md");
-        roots.push("telenok/");
+        roots.push("clients/");
         let mut found = Vec::new();
         let mut n = 0;
         for line in registry.lines() {
