@@ -1,22 +1,53 @@
 name: Release
 
-# A tag `vX.Y.Z` builds the `hrust` binary for every platform and opens a
-# *draft* GitHub release with the archives, checksums and install.sh. The
-# draft is published by hand; crates.io publishing is a separate manual step.
+# A tag `vX.Y.Z` builds the `hrust` binary for every platform, installs each
+# archive on a machine without the repository, packages every crate as
+# crates.io would, and opens a *draft* GitHub release with the archives,
+# checksums and install.sh. The draft is published by hand; crates.io
+# publishing is a separate manual step.
+#
+# Started by hand on a branch it is a rehearsal: the same steps, no release.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        run: |
+          version=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml says $version, the tag $GITHUB_REF_NAME"; exit 1; }
+            grep -qE "^## ${version#v} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$" CHANGELOG.md || { echo "CHANGELOG.md has no date for $version"; exit 1; }
+          fi
+
+  crates:
+    name: crates.io dry run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      # Only the release commit drops `publish = false`; a rehearsal of another
+      # branch drops it here, so the packages are checked either way.
+      - run: git grep -lE '^publish = false$' -- '*Cargo.toml' | xargs -r sed -i '/^publish = false$/d'
+      - run: cargo publish --workspace --dry-run --locked --allow-dirty
+
   build:
     name: build (${{ matrix.target }})
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -46,7 +77,7 @@ jobs:
       - name: package
         shell: bash
         run: |
-          name=hrust-${GITHUB_REF_NAME}-${{ matrix.target }}
+          name=hrust-${{ needs.version.outputs.version }}-${{ matrix.target }}
           mkdir "$name"
           cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$name"/
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -66,7 +97,8 @@ jobs:
           name: ${{ env.ASSET }}
           path: ${{ env.ASSET }}
 
-  release:
+  dist:
+    name: checksums
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -75,13 +107,94 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: checksums
-        run: |
+      - run: |
           cp install.sh dist/
-          cd dist && sha256sum * > SHA256SUMS
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  # Each archive on a machine that has no repository; the Linux ones in a bare
+  # Debian without a Rust toolchain.
+  clean:
+    name: clean machine (${{ matrix.name }})
+    needs: [version, dist]
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-latest, container: "debian:stable-slim" }
+          - { name: Linux aarch64, os: ubuntu-24.04-arm, container: "debian:stable-slim" }
+          - { name: macOS Apple silicon, os: macos-latest }
+          - { name: macOS Intel, os: macos-15-intel }
+          - { name: Windows x86_64, os: windows-latest }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: curl
+        if: matrix.container
+        run: apt-get update >/dev/null && apt-get install -y --no-install-recommends curl ca-certificates >/dev/null
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: |
+          HRUST_VERSION="$VERSION" HRUST_INSTALL="$PWD/bin" HRUST_DOWNLOAD="file://$PWD/dist" sh dist/install.sh
+      - name: unpack
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          name=hrust-$VERSION-x86_64-pc-windows-msvc
+          (cd dist && grep " \*\?$name.zip\$" SHA256SUMS | sha256sum -c -)
+          7z x "dist/$name.zip" >/dev/null
+          mkdir bin && cp "$name/hrust.exe" bin/
+      - name: run
+        shell: bash
+        run: |
+          cat > words.hrs <<'EOF'
+          use std::collections::BTreeMap;
+
+          fn main() {
+              let text = std::fs::read_to_string("words.txt").unwrap();
+              let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+              for word in text.split_whitespace() {
+                  *counts.entry(word.to_string()).or_insert(0) += 1;
+              }
+              for (word, n) in &counts {
+                  println!("{} {}", n, word);
+              }
+          }
+          EOF
+          printf 'the dog the fox\n' > words.txt
+          bin/hrust --version
+          bin/hrust --version | grep -F "${VERSION#v}"
+          bin/hrust run --allow-read=words.txt words.hrs | tr -d '\r' > out.txt
+          printf '1 dog\n1 fox\n2 the\n' | diff - out.txt
+          if bin/hrust run words.hrs 2> denied.txt; then echo "ran without a permission"; exit 1; fi
+          grep -F H013 denied.txt
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, crates, clean]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-            --title "hrust $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          awk -v v="${VERSION#v}" '/^## /{on=($2==v); next} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$VERSION" dist/* --draft --verify-tag --title "hrust $VERSION" --notes-file notes.md

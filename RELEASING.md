@@ -8,11 +8,13 @@ publishing to crates.io or Homebrew.
    `hrust-cli`) match.
 2. CI is green on `main`, including the `bench` job; copy the start-up table
    of `benches/startup.py` from the job summary into the README.
-3. Tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow builds the
+3. Rehearse: run the `Release` workflow by hand on the release branch. It builds
+   every archive, installs each on a clean machine and does a crates.io dry run;
+   it creates no release.
+   Then tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow builds the
    binaries (Linux musl x86_64 / aarch64, macOS arm64 / x86_64, Windows),
-   checksums and `install.sh`, and opens a **draft** release. Check the
-   archives on a clean machine (`install.sh`, `hrust run examples/hello.hrs`),
-   then publish the draft. The default archives have zero external Cargo dependencies. HTTPS is available in a source build made with `--features tls`.
+   checksums and `install.sh`, and opens a **draft** release. The same
+   checks run before the draft appears. Publish the draft by hand. The default archives have zero external Cargo dependencies. HTTPS is available in a source build made with `--features tls`.
 4. crates.io, in dependency order: `hrust`, then `hrust-cli`. Remove
    `publish = false` in the same commit as the version bump.
 5. Then the std crates, each after its dependencies: `hrust-std-rt`, `hrust-std`,
