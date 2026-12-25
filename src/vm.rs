@@ -95,6 +95,8 @@ pub struct Vm<'p> {
     pub prog: &'p Program,
     consts: Vec<Value>,
     pub(crate) async_calls: Option<std::sync::Arc<crate::async_host::Bridge>>,
+    /// this run's claim on a [`crate::engine::CpuPool`]
+    pub(crate) turn: Option<crate::cpu::Turn>,
     pub stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
     pub fuel: u64,
@@ -515,6 +517,7 @@ impl<'p> Vm<'p> {
             prog,
             consts,
             async_calls: None,
+            turn: None,
             stack: Vec::new(),
             frames: Vec::new(),
             fuel: limits.fuel,
@@ -1277,11 +1280,38 @@ impl<'p> Vm<'p> {
             return Ok(true);
         }
         if let (Some(calls), Some(revision)) = (&self.async_calls, revision) {
-            let changed = calls.wait_for_change(revision, self.current, self.deadline);
+            let calls = calls.clone();
+            let changed = self.off_cpu(|vm| calls.wait_for_change(revision, vm.current, vm.deadline))?;
             self.check_interrupt()?;
             return Ok(changed);
         }
         Ok(false)
+    }
+
+    /// Do something that waits instead of computing, without a turn of the
+    /// CPU pool. The error is a limit or a cancellation met while queueing for
+    /// the next turn.
+    pub(crate) fn off_cpu<R>(&mut self, wait: impl FnOnce(&mut Vm<'p>) -> R) -> VResult<R> {
+        if let Some(turn) = &mut self.turn {
+            turn.release();
+        }
+        let result = wait(self);
+        self.queue_for_turn(crate::cpu::Turn::acquire)?;
+        Ok(result)
+    }
+
+    /// Get a turn (`Turn::acquire`) or pass it on (`Turn::pass`).
+    pub(crate) fn queue_for_turn(
+        &mut self,
+        queue: impl FnOnce(&mut crate::cpu::Turn, u64, Option<std::time::Instant>, &dyn Fn() -> bool) -> bool,
+    ) -> VResult<()> {
+        let Some(turn) = &mut self.turn else { return Ok(()) };
+        let calls = &self.async_calls;
+        if queue(turn, self.fuel, self.deadline, &|| calls.as_ref().is_some_and(|calls| calls.cancelled())) {
+            return Ok(());
+        }
+        self.check_interrupt()?;
+        Err(Trap::internal("the CPU pool gave no turn"))
     }
 
     fn check_interrupt(&self) -> VResult<()> {
@@ -1472,6 +1502,9 @@ impl<'p> Vm<'p> {
                                 tr!(Err(Trap { kind: TrapKind::Memory, pos: None }));
                             }
                             tr!(self.check_interrupt());
+                            if self.turn.as_ref().is_some_and(|turn| turn.expired(self.fuel)) {
+                                tr!(self.queue_for_turn(crate::cpu::Turn::pass));
+                            }
                             if self.snap_trigger.has_external_trigger() {
                                 self.poll_snapshot();
                             }

@@ -11,6 +11,7 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use crate::bytecode::Program;
+use crate::cpu::{CpuPool, Turn};
 use crate::engine::{panic_message, vm_panic, HostValue};
 use crate::vm::{Limits, Trap, TrapKind, VResult, Vm};
 use crate::Outcome;
@@ -27,11 +28,16 @@ pub(crate) type SleepBody = dyn Fn(Duration) -> SleepFuture + Send + Sync;
 pub(crate) struct Settings {
     pub(crate) timer: Option<Arc<SleepBody>>,
     pub(crate) virtual_sleep: bool,
+    pub(crate) pool: Option<CpuPool>,
 }
 
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("AsyncSettings").field("custom_timer", &self.timer.is_some()).field("virtual_sleep", &self.virtual_sleep).finish()
+        f.debug_struct("AsyncSettings")
+            .field("custom_timer", &self.timer.is_some())
+            .field("virtual_sleep", &self.virtual_sleep)
+            .field("pool", &self.pool)
+            .finish()
     }
 }
 
@@ -222,9 +228,14 @@ struct CancelOnDrop(Arc<Bridge>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
-        let _state = self.0.state.lock().unwrap();
-        self.0.cancelled.store(true, Ordering::Release);
-        self.0.changed.notify_one();
+        {
+            let _state = self.0.state.lock().unwrap();
+            self.0.cancelled.store(true, Ordering::Release);
+            self.0.changed.notify_one();
+        }
+        if let Some(pool) = &self.0.settings.pool {
+            pool.recheck();
+        }
     }
 }
 
@@ -241,7 +252,8 @@ pub(crate) async fn run(program: Arc<Program>, limits: Limits, settings: Setting
             let mut vm = Vm::new(&program, &limits, crate::sink(true));
             vm.capture_err = true;
             vm.async_calls = Some(worker.clone());
-            let result = vm.run_main();
+            vm.turn = worker.settings.pool.clone().map(Turn::new);
+            let result = vm.queue_for_turn(Turn::acquire).and_then(|()| vm.run_main());
             crate::finish(vm, result, &limits)
         }))
         .unwrap_or_else(|panic| vm_panic(panic_message(&panic)));
