@@ -252,6 +252,14 @@ slice fn into_iter(self) -> Iter<T>
 slice fn as_slice(&self) -> &[T]
 slice fn copy_from_slice(&mut self, s: &[T])
 slice fn clone_from_slice(&mut self, s: &[T])
+slice fn copy_within(&mut self, r: Range<usize>, dest: usize)
+slice fn swap_with_slice(&mut self, o: &mut [T])
+slice fn split_at_mut(&mut self, i: usize) -> (&mut [T], &mut [T])
+slice fn split_first_mut(&mut self) -> Option<(&mut T, &mut [T])>
+slice fn split_last_mut(&mut self) -> Option<(&mut T, &mut [T])>
+slice fn chunks_mut(&mut self, n: usize) -> Iter<&mut [T]>
+slice fn chunks_exact_mut(&mut self, n: usize) -> Iter<&mut [T]>
+slice fn as_mut_slice(&mut self) -> &mut [T]
 vec fn push(&mut self, x: T)
 vec fn pop(&mut self) -> Option<T>
 vec fn insert(&mut self, i: usize, x: T)

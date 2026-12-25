@@ -401,7 +401,7 @@ impl<'p> Vm<'p> {
                     return Ok(None);
                 }
                 let mut p = place.clone();
-                p.path.push(PathElem::Index(*front));
+                p.push(PathElem::Index(*front));
                 *front += 1;
                 Ok(Some(Value::Ref(Rc::new(p))))
             }
@@ -412,7 +412,7 @@ impl<'p> Vm<'p> {
                 let k = keys[*front].clone();
                 *front += 1;
                 let mut p = place.clone();
-                p.path.push(PathElem::Key(k.clone()));
+                p.push(PathElem::Key(k.clone()));
                 let r = Value::Ref(Rc::new(p));
                 Ok(Some(if *pairs { Value::tuple(vec![k, r]) } else { r }))
             }
@@ -748,7 +748,7 @@ impl<'p> Vm<'p> {
                 }
                 *back -= 1;
                 let mut p = place.clone();
-                p.path.push(PathElem::Index(*back));
+                p.push(PathElem::Index(*back));
                 Ok(Some(Value::Ref(Rc::new(p))))
             }
             IterObj::MapMut { place, keys, front, back, pairs } => {
@@ -758,7 +758,7 @@ impl<'p> Vm<'p> {
                 *back -= 1;
                 let k = keys[*back].clone();
                 let mut p = place.clone();
-                p.path.push(PathElem::Key(k.clone()));
+                p.push(PathElem::Key(k.clone()));
                 let r = Value::Ref(Rc::new(p));
                 Ok(Some(if *pairs { Value::tuple(vec![k, r]) } else { r }))
             }

@@ -20,7 +20,7 @@ use crate::value::*;
 use crate::vm::{Extra, Fiber, FiberState, Frame, Vm, NATIVE_RET};
 
 pub const MAGIC: &[u8; 8] = b"HRSNAP\0\0";
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// bump whenever the bytecode or value layout changes
 pub const BYTECODE_FORMAT: u32 = 2;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -281,6 +281,11 @@ impl W {
                 PathElem::Key(k) => {
                     self.u8(2);
                     self.value(k);
+                }
+                PathElem::Slice(lo, hi) => {
+                    self.u8(3);
+                    self.uv(*lo as u64);
+                    self.uv(*hi as u64);
                 }
             }
         }
@@ -745,7 +750,8 @@ impl<'a> R<'a> {
             path.push(match self.u8()? {
                 0 => PathElem::Field(self.uv()? as u32),
                 1 => PathElem::Index(self.us()?),
-                _ => PathElem::Key(self.value()?),
+                2 => PathElem::Key(self.value()?),
+                _ => PathElem::Slice(self.us()?, self.us()?),
             });
         }
         Ok(Place { root, fiber, path, cell })

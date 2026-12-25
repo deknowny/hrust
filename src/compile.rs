@@ -246,6 +246,15 @@ fn has_ref_mut_binding(p: &Pat) -> bool {
     }
 }
 
+/// Where rustc reports an index out of bounds: the whole expression for the
+/// built-in index of a slice or array, the bracket for `Vec`'s `Index` impl.
+fn index_pos(base: &Ty, expr: Pos, bracket: Pos) -> Pos {
+    match base {
+        Ty::App(Con::Slice, _) | Ty::Array(..) => expr,
+        _ => bracket,
+    }
+}
+
 impl<'a> Compiler<'a> {
     pub fn new(ck: &'a Checked) -> Compiler<'a> {
         Compiler {
@@ -1160,10 +1169,21 @@ impl<'a> Compiler<'a> {
                 if matches!(bt, Ty::App(Con::HashMap, _) | Ty::App(Con::BTreeMap, _)) {
                     return Err(Diag::new("H006", "cannot assign through an index of a map (use `get_mut` or `entry`)", e.pos));
                 }
+                if matches!(i.kind, ExprKind::Range(..)) && !matches!(bt, Ty::Str | Ty::App(Con::String, _)) {
+                    // `v[a..b]` as a place: a reference to that part of the vector
+                    let base = self.alloc_n(2);
+                    let br = self.place_ref(b)?;
+                    self.emit(Op::Move(base, br));
+                    self.expr(i, base + 1)?;
+                    let r = self.alloc();
+                    let id = self.nat("index.slice_mut", *bpos)?;
+                    self.emit_at(Op::Native(id, base, 2, r, 0), *bpos);
+                    return Ok(PlaceC::Ref(r));
+                }
                 let br = self.place_ref(b)?;
                 let ir = self.expr_tmp(i)?;
                 let r = self.alloc();
-                self.emit_at(Op::RefIndex(r, br, ir), *bpos);
+                self.emit_at(Op::RefIndex(r, br, ir), index_pos(&bt, e.pos, *bpos));
                 Ok(PlaceC::Ref(r))
             }
             ExprKind::Unary(UnOp::Deref, inner) if self.alias_path(inner) => match self.local_slot(self.local_of(inner).unwrap()) {
@@ -1634,7 +1654,7 @@ impl<'a> Compiler<'a> {
                         self.emit_at(Op::Native(id, base, 2, dst, 0), *bpos);
                     }
                     _ => {
-                        self.emit_at(Op::Index(dst, base, base + 1), *bpos);
+                        self.emit_at(Op::Index(dst, base, base + 1), index_pos(&bt, e.pos, *bpos));
                     }
                 }
             }

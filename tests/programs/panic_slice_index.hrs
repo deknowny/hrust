@@ -1,0 +1,10 @@
+fn set(part: &mut [i32], i: usize) {
+    part[i] = 1;
+}
+
+fn main() {
+    let mut v = [0; 5];
+    set(&mut v[1..4], 2);
+    println!("{:?}", v);
+    set(&mut v[1..4], 3);
+}

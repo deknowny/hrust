@@ -32,6 +32,8 @@ The first stable release aligns the supported APIs and execution behavior with R
 
 ### Fixed
 
+- An index out of bounds of a slice or array is reported at the start of the expression, as rustc does; for a `Vec` it stays at the bracket.
+- `&mut v[a..b]` is a reference to that part of the vector or array. Changing it (`v[1..3].copy_from_slice(..)`, `.sort()`, `.fill(..)`, `for x in &mut v[1..]`, passing it to a function) used to stop the run with an internal error. Added `split_at_mut`, `split_first_mut`, `split_last_mut`, `chunks_mut`, `chunks_exact_mut`, `copy_within`, `swap_with_slice` and `as_mut_slice`.
 - `{:?}` of `std::process::ExitStatus` prints the status in words too, as std does since Rust 1.101: `ExitStatus(unix_wait_status(0, "exit status: 0"))`.
 - On Unix, process polling, process signals and CLI signal handling use the system ABI. `rustix` and `signal-hook` are no longer Cargo dependencies.
 - Long function bodies and long `else if` chains compiled in quadratic time (20 000 statements: minutes); the borrow checker is now linear in the length of a body.
