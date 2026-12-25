@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install the latest hrust release: curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh
-# HRUST_VERSION=v1.0.0 picks a version; HRUST_INSTALL=DIR the directory (default ~/.local/bin).
+# HRUST_VERSION=v1.0.0 picks a version; HRUST_INSTALL=DIR the directory (default ~/.local/bin);
+# HRUST_DOWNLOAD=URL the place of the archives (the release rehearsal uses a file:// directory).
 set -eu
 
 repo=deknowny/hrust
@@ -23,7 +24,7 @@ else
     version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 fi
 name="hrust-$version-$arch-$os"
-url="https://github.com/$repo/releases/download/$version"
+url=${HRUST_DOWNLOAD:-"https://github.com/$repo/releases/download/$version"}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
