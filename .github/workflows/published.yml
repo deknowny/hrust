@@ -24,7 +24,6 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: ${{ runner.temp }}
     steps:
       - name: crates.io
         if: matrix.from == 'crates.io'
