@@ -24,6 +24,6 @@ publishing to crates.io or Homebrew.
    the `package` CI job runs `cargo package --list` for every crate.
 6. Homebrew: the formula in the `deknowny/homebrew-tap` repository points at
    the release archives and their SHA-256 sums.
-7. Verify `cargo install hrust-cli`, the packaged binary and `install.sh` on
-   clean machines. Add public installation commands to the README as each
+7. Run the `Published` workflow: it installs the latest release from crates.io,
+   Homebrew and `install.sh` and runs a script with each. Add public installation commands to the README as each
    channel is available. Link the Homebrew formula after it is live.

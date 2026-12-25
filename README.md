@@ -7,12 +7,12 @@
 
 ## Try it
 
-Build with Rust 1.89 or newer, or install a [prebuilt binary](#install).
+Install with Rust 1.89 or newer, or take a [prebuilt binary](#install). The examples are in the repository.
 
 ```sh
+cargo install --locked hrust-cli
 git clone https://github.com/deknowny/hrust.git
 cd hrust
-cargo install --locked --path hrust-cli
 ```
 
 Run the word-count example with read access to a single file. [Script source](examples/count.hrs)
@@ -54,9 +54,15 @@ A prebuilt `hrust` runs without a Rust toolchain. On Linux and macOS, x86_64 and
 curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | sh
 ```
 
-The archive for Windows x86_64 is on the release page. The source build above works on all three systems. [Releases](https://github.com/deknowny/hrust/releases)
+With Homebrew:
 
-For HTTPS in `ureq`, build the CLI with `cargo install --locked --path hrust-cli --features tls`. The `tls` feature adds 15 external crates on Linux and macOS and 14 on Windows x86_64, including build dependencies. For a native script build, enable `tls` on `hrust-std-ureq`.
+```sh
+brew install deknowny/tap/hrust
+```
+
+The archive for Windows x86_64 is on the release page. `cargo install --locked hrust-cli` works on all three systems. [Releases](https://github.com/deknowny/hrust/releases) · [crates.io](https://crates.io/crates/hrust-cli)
+
+For HTTPS in `ureq`, build the CLI with `cargo install --locked hrust-cli --features tls`. The `tls` feature adds 15 external crates on Linux and macOS and 14 on Windows x86_64, including build dependencies. For a native script build, enable `tls` on `hrust-std-ureq`.
 
 ## Usage
 

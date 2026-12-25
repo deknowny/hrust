@@ -1,0 +1,62 @@
+name: Published
+
+# Installs the published release the way a user does: crates.io, Homebrew,
+# install.sh. Run it by hand after a release.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/published.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.from }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        from: [crates.io, Homebrew, install.sh]
+        include:
+          - { os: windows-latest, from: crates.io }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: crates.io
+        if: matrix.from == 'crates.io'
+        run: |
+          cargo install --locked hrust-cli --root installed
+          echo "$PWD/installed/bin" >> "$GITHUB_PATH"
+      - name: Homebrew
+        if: matrix.from == 'Homebrew'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew install deknowny/tap/hrust
+          brew test deknowny/tap/hrust
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - name: install.sh
+        if: matrix.from == 'install.sh'
+        run: |
+          curl -fsSL https://github.com/deknowny/hrust/releases/latest/download/install.sh | HRUST_INSTALL="$PWD/bin" sh
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: run a script
+        run: |
+          hrust --version
+          printf 'fn main() {\n    println!("{}", std::fs::read_to_string("in.txt").unwrap().trim());\n}\n' > cat.hrs
+          echo hello > in.txt
+          test "$(hrust run --allow-read=in.txt cat.hrs | tr -d '\r')" = hello
+          if hrust run cat.hrs 2> denied.txt; then exit 1; fi
+          grep -F H013 denied.txt
+
+  # A native build against the published std crates.
+  std:
+    name: hrust-std from crates.io
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cargo new --vcs none probe && cd probe
+          cargo add hrust-std hrust-std-rt hrust-std-serde-json hrust-std-regex hrust-std-humantime hrust-std-ureq hrust-os
+          cargo build
