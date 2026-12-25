@@ -21,8 +21,15 @@ esac
 if [ -n "${HRUST_VERSION:-}" ]; then
     version=$HRUST_VERSION
 else
-    version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+    # The page of the latest release redirects to its tag. The API would do too, but
+    # it refuses an address after 60 requests an hour.
+    latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+    version=${latest##*/}
 fi
+case "$version" in
+    v[0-9]*) ;;
+    *) echo "hrust: cannot find the latest release; set HRUST_VERSION, for example v1.0.0" >&2; exit 1 ;;
+esac
 name="hrust-$version-$arch-$os"
 url=${HRUST_DOWNLOAD:-"https://github.com/$repo/releases/download/$version"}
 
